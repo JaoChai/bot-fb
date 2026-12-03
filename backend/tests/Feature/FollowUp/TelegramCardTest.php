@@ -52,6 +52,7 @@ class TelegramCardTest extends TestCase
 
     private const DRAFT_CLEAN = "สวัสดีครับพี่ เมื่อวานที่คุยเรื่องบัญชีโฆษณาไว้\nมีจุดไหนให้ช่วยดูเพิ่มไหมครับ";
 
+    /** golden บัตรร่าง (b6a) ตัดบรรทัด "เปิดห้อง:" ออกตามคำสั่งเจ้านาย 3 ธ.ค. — จบที่บรรทัดหมดอายุ */
     private const GOLDEN_CLEAN_TEXT = <<<'TEXT'
 🔔 <b>ตามลูกค้าที่เงียบไป</b> · #123
 บอท: Line - Adsvance
@@ -66,9 +67,9 @@ class TelegramCardTest extends TestCase
 
 ตรวจข้อความ: ✅ ผ่าน
 หมดอายุ: 16/11 22:12 (12 ชั่วโมง)
-เปิดห้อง: https://admin.example.test/chat?botId=26&amp;conversationId=1317
 TEXT;
 
+    /** golden บัตรร่าง (b6a) ตัดบรรทัด "เปิดห้อง:" ออกตามคำสั่งเจ้านาย 3 ธ.ค. — จบที่บรรทัดหมดอายุ */
     private const GOLDEN_FLAGGED_TEXT = <<<'TEXT'
 🔔 <b>ตามลูกค้าที่เงียบไป</b> · #123
 บอท: Line - Adsvance
@@ -84,7 +85,6 @@ TEXT;
 ตรวจข้อความ: ⚠️ เตือน: สัญญาผลหรือเวลา · พูดถึงราคาหรือสต็อก
 เจ้านายยังกดส่งได้ แต่ข้อความนี้มีคำเตือน
 หมดอายุ: 16/11 22:12 (12 ชั่วโมง)
-เปิดห้อง: https://admin.example.test/chat?botId=26&amp;conversationId=1317
 TEXT;
 
     /** ข้อความแจ้งเจ้านายหลังส่งเอง (B2) — คำตายตามการ์ด, dynamic หลุดเป็น entity หมด (ไม่มีบรรทัดลิงก์ห้องตามคำสั่งเจ้านาย 27 พ.ย.) */
@@ -1025,17 +1025,15 @@ TEXT;
     }
 
     #[Test]
-    public function draft_card_keeps_room_link_line(): void
+    public function draft_card_has_no_room_link_line(): void
     {
-        // กติกาเจ้านาย 27 พ.ย.: ตัดบรรทัด "เปิดห้อง:" เฉพาะข้อความแจ้งอัตโนมัติ (B2) —
-        // บัตรร่างที่มีปุ่ม ส่ง/ข้าม/แก้ข้อความ ต้องยังมีบรรทัดลิงก์ห้องอยู่ครบ
+        // กติกาเจ้านาย 3 ธ.ค.: บัตรร่างที่มีปุ่ม ส่ง/ข้าม/แก้ข้อความ ต้องไม่มีบรรทัดลิงก์ห้อง
+        // (ต่อยอด #350 ที่ตัดเฉพาะข้อความแจ้งอัตโนมัติ B2 เมื่อ 27 พ.ย.)
         $seed = $this->seedGolden('G3', 0.86, self::CLEAN_CHECK);
         [, $requests] = $this->publishCapturing($seed['approval_id'], $this->okStub());
 
-        self::assertStringContainsString(
-            'เปิดห้อง: https://admin.example.test/chat?botId=26&amp;conversationId=',
-            $requests[0]['text'],
-        );
+        self::assertStringNotContainsString('เปิดห้อง:', $requests[0]['text']);
+        self::assertStringNotContainsString('https://', $requests[0]['text']);
     }
 
     #[Test]
@@ -1211,7 +1209,8 @@ TEXT;
 
         [, $requests] = $this->publishCapturing($seed['approval_id'], $this->okStub());
 
-        self::assertStringContainsString('หมดอายุ: 05/12 08:07 (12 ชั่วโมง)'."\n", $requests[0]['text']);
+        // ตัดบรรทัด "เปิดห้อง:" ออกแล้ว (เจ้านาย 3 ธ.ค.) — บรรทัดหมดอายุเป็นบรรทัดท้ายของการ์ด
+        self::assertStringEndsWith('หมดอายุ: 05/12 08:07 (12 ชั่วโมง)', $requests[0]['text']);
     }
 
     #[Test]
