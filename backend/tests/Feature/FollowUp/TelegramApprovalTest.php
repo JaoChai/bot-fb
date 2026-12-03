@@ -77,7 +77,7 @@ class TelegramApprovalTest extends TestCase
 
     private const EXPIRES = '2026-11-16 22:12:00';
 
-    /** golden texts จาก b6b-strings.json (sha256 9e1f610e…) — คัดลอกมาแบบคำต่อคำ */
+    /** golden texts จาก b6b-strings.json (sha256 9e1f610e…) — คัดลอกมาแบบคำต่อคำ ตัดบรรทัด "เปิดห้อง:" ออกตามคำสั่งเจ้านาย 3 ธ.ค. */
     private const GOLDEN_AFTER_SEND = <<<'TEXT'
 🔔 <b>ตามลูกค้าที่เงียบไป</b> · #123
 บอท: Line - Adsvance
@@ -92,7 +92,6 @@ class TelegramApprovalTest extends TestCase
 
 ตรวจข้อความ: ✅ ผ่าน
 หมดอายุ: 16/11 22:12 (12 ชั่วโมง)
-เปิดห้อง: https://admin.example.test/chat?botId=26&amp;conversationId=1317
 
 ⏳ กดส่งแล้ว กำลังส่งให้ลูกค้า
 TEXT;
@@ -111,7 +110,6 @@ TEXT;
 
 ตรวจข้อความ: ✅ ผ่าน
 หมดอายุ: 16/11 22:12 (12 ชั่วโมง)
-เปิดห้อง: https://admin.example.test/chat?botId=26&amp;conversationId=1317
 
 ⏭ ข้ามแล้ว ไม่ได้ส่ง
 TEXT;
@@ -130,7 +128,6 @@ TEXT;
 
 ตรวจข้อความ: ✅ ผ่าน
 หมดอายุ: 16/11 22:12 (12 ชั่วโมง)
-เปิดห้อง: https://admin.example.test/chat?botId=26&amp;conversationId=1317
 
 🚫 ยกเลิก ไม่ได้ส่ง (ลูกค้าพิมพ์เข้ามาแล้ว)
 TEXT;
