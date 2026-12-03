@@ -1209,7 +1209,8 @@ TEXT;
 
         [, $requests] = $this->publishCapturing($seed['approval_id'], $this->okStub());
 
-        self::assertStringContainsString('หมดอายุ: 05/12 08:07 (12 ชั่วโมง)'."\n", $requests[0]['text']);
+        // ตัดบรรทัด "เปิดห้อง:" ออกแล้ว (เจ้านาย 3 ธ.ค.) — บรรทัดหมดอายุเป็นบรรทัดท้ายของการ์ด
+        self::assertStringEndsWith('หมดอายุ: 05/12 08:07 (12 ชั่วโมง)', $requests[0]['text']);
     }
 
     #[Test]

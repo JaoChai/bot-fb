@@ -554,7 +554,7 @@ class SendJobTest extends TestCase
             .self::TEXT."\n"
             ."\n"
             ."ตรวจข้อความ: ✅ ผ่าน\n"
-            ."หมดอายุ: 16/11 12:00 (12 ชั่วโมง)";
+            .'หมดอายุ: 16/11 12:00 (12 ชั่วโมง)';
         $this->assertCount(1, $this->editTexts(), 'การแจ้งเป็น sendMessage — ไม่โผล่ใน editTexts');
         $this->assertSame($cardText."\n\n".'✅ ส่งให้ลูกค้าแล้ว', $this->editTexts()[0], 'repaint ของแถวอนุมัติโดยคนต้องเท่าเดิมทุกไบต์');
     }
