@@ -41,8 +41,9 @@ wrangler secret put TELEGRAM_ALERT_WEBHOOK_SECRET  # config/services.php (webhoo
 | `DB_CONNECTION` | `pgsql` (**บังคับ** — ค่าปริยายของ config คือ `sqlite` ถ้าไม่ตั้ง) | `pgsql` |
 | `BROADCAST_CONNECTION` | `reverb` (**บังคับ** — ค่าปริยายคือ `null` จึงไม่มี realtime) | `reverb` |
 | `QUEUE_CONNECTION` | `database` | `database` |
-| `CACHE_STORE` | `database` | `database` |
-| `SESSION_DRIVER` | `database` | `database` |
+| `CACHE_STORE` | `file` (**ประกาศใน `wrangler.jsonc` แล้ว** — ตัดรอบไป Neon ของ cache/rate-limit: container เดียว `max_instances: 1` ใช้ดิสก์ร่วมกันหมด (php-fpm + scheduler + queue workers) mutex ของ scheduler และควบคุม restart worker ยังล็อกที่ store `database` แยกต่างหากในโค้ดอยู่แล้ว ไม่ได้รับผล) | `file` (ค่าเดียวกัน) |
+| `SESSION_DRIVER` | `cookie` (**ประกาศใน `wrangler.jsonc` แล้ว** — แอปเป็น API-only ใช้ Sanctum Bearer อยู่แล้ว ตัด query session ไป Neon ออก 100%) | `cookie` (ค่าเดียวกัน) |
+| `REGISTRATION_OPEN` | `true` (**ประกาศใน `wrangler.jsonc` env.staging แล้ว เฉพาะ staging เพื่อให้ QA สร้างบัญชีทดสอบได้ ตั้งค่าปิดเมื่อเลิกใช้**) | `false` / ไม่ตั้ง (**ห้ามเปิด** — ปิดรับสมัครเป็นค่าเริ่มต้น) |
 | `FILESYSTEM_DISK` | `local` (**ชั่วคราว** — ไม่มีกุญแจ R2 ของ staging ตอนนี้ ตั้งใน `wrangler.jsonc` env.staging ไฟล์อยู่บนดิสก์ container และ**หายเมื่อ container รีสตาร์ต** ยอมรับได้เฉพาะ staging) | `r2` (**บังคับ** — boot guard ปฏิเสธค่าอื่นเมื่อ APP_ENV=production) |
 | `CACHE_PREFIX` | `botfb_cf_staging_` | `botfb_cf_` (กันชน key กับ Railway ช่วง parallel) |
 | `APP_ENV` | `staging` | `production` |
@@ -56,6 +57,8 @@ wrangler secret put TELEGRAM_ALERT_WEBHOOK_SECRET  # config/services.php (webhoo
 | `ENABLE_SCHEDULER` | **`false` รอบแรก** (เปิดหลัง sanitize เสร็จ — ด้านล่าง) | `false` จนถึง Phase 5 cutover → `true` |
 | `ENABLE_QUEUE_WORKERS` | **`false` รอบแรก** (เปิดหลัง sanitize เสร็จ — ด้านล่าง) | `false` จนถึง Phase 5 cutover → `true` |
 | `RUN_MIGRATIONS_ON_BOOT` | `false` | `false` (migrate รันเองด้วย `wrangler` exec ตอน deploy schema) |
+
+**การ deploy ที่ตามมาด้วย vars ในไฟล์:** `CACHE_STORE` / `SESSION_DRIVER` / `REGISTRATION_OPEN` เป็นค่าฝั่ง Cloudflare เท่านั้น **ห้ามเอาไปแตะค่าเดียวกันบน Railway** (ระบบจริงใช้ Redis และคนละสถาปัตยกรรม) ทั้ง `wrangler.jsonc` ของ backend และ reverb ตั้ง `keep_vars: true` ไว้แล้ว เพื่อให้ deploy ไม่ลบ vars ที่ตั้งไว้บน dashboard (APP_ENV, DB_CONNECTION, BROADCAST_CONNECTION, REVERB_HOST ฯลฯ ซึ่งยังอยู่บน dashboard ไม่ได้อยู่ในไฟล์) — ถ้าวันหนึ่งจะย้ายทุก var เข้าไฟล์ให้ลบ keep_vars ทิ้งพร้อมกันทั้งสองตัว
 
 **Staging รอบแรกต้องขึ้นด้วย `ENABLE_SCHEDULER=false` + `ENABLE_QUEUE_WORKERS=false`** จนกว่าจะล้างข้อมูล
 ตาม §3 เสร็จแล้ว จึงค่อยตั้ง `true` และ restart container ถ้า `DB_URL` ชี้ผิดไป production จะชนระบบจริงทันที

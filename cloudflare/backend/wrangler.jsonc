@@ -7,6 +7,19 @@
   // Cron keep-warm: ping GET /up inside the container every minute so LINE
   // webhooks never hit a cold start (see src/index.ts scheduled()).
   "triggers": { "crons": ["* * * * *"] },
+  // Cache and session must not round-trip to the Neon database on every
+  // request (Tech Lead 2026-12-09: +3.6s/request while the container sat in
+  // US-East; still wasteful in APAC). The file cache and cookie sessions live
+  // inside the single container (max_instances: 1) — schedule mutexes and
+  // worker restart control stay on the "database" store, they are pinned in
+  // code (routes/console.php, WorkerControlQueueManager) and are unaffected.
+  // Same values must NOT be changed on Railway: that system runs Redis and
+  // its config is separate.
+  "vars": { "CACHE_STORE": "file", "SESSION_DRIVER": "cookie" },
+  // Keep plain-text vars that exist only on the dashboard (APP_ENV,
+  // DB_CONNECTION, BROADCAST_CONNECTION, ...) — a deploy would otherwise
+  // delete every dashboard var that is not listed above.
+  "keep_vars": true,
   "containers": [
     {
       "class_name": "BackendContainer",
@@ -16,7 +29,11 @@
       // out. This field belongs inside each containers[] entry.
       "image_build_context": "../..",
       "instance_type": "basic",
-      "max_instances": 1
+      "max_instances": 1,
+      // Run the container in APAC, next to the Neon database (ap-southeast-1)
+      // and the Thai users. Only "default" scheduling policy supports region
+      // constraints (verified in node_modules/wrangler/config-schema.json).
+      "constraints": { "regions": ["APAC"] }
     }
   ],
   "durable_objects": {
@@ -36,20 +53,32 @@
   "env": {
     "staging": {
       "name": "bot-fb-backend-staging",
-      // FILESYSTEM_DISK=local (temporary): no R2 keys exist for staging, so
-      // uploads go to the container's local disk and are LOST on container
-      // restart — acceptable for staging tests only. Production must keep r2
-      // (its value is attached separately and untouched here; the boot guard
-      // refuses any other value when APP_ENV=production).
-      "vars": { "FILESYSTEM_DISK": "local" },
+      "vars": {
+        // FILESYSTEM_DISK=local (temporary): no R2 keys exist for staging, so
+        // uploads go to the container's local disk and are LOST on container
+        // restart — acceptable for staging tests only. Production must keep r2
+        // (its value is attached separately and untouched here; the boot guard
+        // refuses any other value when APP_ENV=production).
+        "FILESYSTEM_DISK": "local",
+        // Cache/session off the database: same rationale as production above.
+        "CACHE_STORE": "file",
+        "SESSION_DRIVER": "cookie",
+        // Staging only: let QA create test accounts (auth.registration_open).
+        // Production must NEVER open self-registration.
+        "REGISTRATION_OPEN": "true"
+      },
       "triggers": { "crons": ["* * * * *"] },
+      // envs do not inherit keep_vars: repeat it here so a staging deploy also
+      // keeps the dashboard-managed vars.
+      "keep_vars": true,
       "containers": [
         {
           "class_name": "BackendContainer",
           "image": "./Dockerfile",
           "image_build_context": "../..",
           "instance_type": "basic",
-          "max_instances": 1
+          "max_instances": 1,
+          "constraints": { "regions": ["APAC"] }
         }
       ],
       "durable_objects": {

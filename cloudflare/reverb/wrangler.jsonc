@@ -20,9 +20,15 @@
       // out. This field belongs inside each containers[] entry.
       "image_build_context": "../..",
       "instance_type": "lite",
-      "max_instances": 1
+      "max_instances": 1,
+      // Run in APAC near the backend container and Neon (see backend worker).
+      "constraints": { "regions": ["APAC"] }
     }
   ],
+  // Keep plain-text vars that exist only on the dashboard (REVERB_HOST,
+  // REVERB_ALLOWED_ORIGINS, ...) — a deploy would otherwise delete every
+  // dashboard var that is not listed above.
+  "keep_vars": true,
   "durable_objects": {
     "bindings": [
       { "name": "CONTAINER", "class_name": "ReverbContainer" }
@@ -51,9 +57,12 @@
           "image": "./Dockerfile",
           "image_build_context": "../..",
           "instance_type": "lite",
-          "max_instances": 1
+          "max_instances": 1,
+          "constraints": { "regions": ["APAC"] }
         }
       ],
+      // envs do not inherit keep_vars: repeat it here.
+      "keep_vars": true,
       "durable_objects": {
         "bindings": [
           { "name": "CONTAINER", "class_name": "ReverbContainer" }
