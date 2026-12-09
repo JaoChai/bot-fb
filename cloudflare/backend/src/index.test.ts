@@ -231,3 +231,71 @@ describe("BackendContainer", () => {
     expect(String(errorSpy.mock.calls[0]?.[0])).toContain("unavailable");
   });
 });
+
+describe("container request rewrite (B1)", () => {
+  let errorSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  afterEach(() => errorSpy.mockRestore());
+
+  it("rewrites https to plain http for the container port, keeping host/path/query (B1)", async () => {
+    const { container, portFetch } = fakeContainer();
+    const instance = new BackendContainer(fakeCtx(container), {} as Env);
+
+    await instance.fetch(new Request(`${BASE_URL}/api/webhook/line?sig=abc`));
+
+    expect(portFetch).toHaveBeenCalledTimes(1);
+    const forwarded = portFetch.mock.calls[0][0] as Request;
+    const url = new URL(forwarded.url);
+    // Port 8080 inside the container speaks plain HTTP: an https:// URL makes
+    // the runtime attempt TLS and fail every attempt (503 on every request).
+    expect(url.protocol).toBe("http:");
+    expect(url.host).toBe("api.botjao.com");
+    expect(url.pathname + url.search).toBe("/api/webhook/line?sig=abc");
+    // Laravel trusts all proxies (backend/app/Http/Middleware/TrustProxies.php)
+    // and rebuilds its URLs from this header.
+    expect(forwarded.headers.get("x-forwarded-proto")).toBe("https");
+  });
+
+  it("passes WebSocket upgrades through on http with the upgrade headers intact (B1)", async () => {
+    const { container, portFetch } = fakeContainer();
+    const instance = new BackendContainer(fakeCtx(container), {} as Env);
+
+    await instance.fetch(new Request(`${BASE_URL}/api/broadcasting/auth`, {
+      headers: { Upgrade: "websocket", Connection: "Upgrade" },
+    }));
+
+    const forwarded = portFetch.mock.calls[0][0] as Request;
+    expect(new URL(forwarded.url).protocol).toBe("http:");
+    expect(forwarded.headers.get("upgrade")).toBe("websocket");
+    expect(forwarded.headers.get("connection")).toBe("Upgrade");
+  });
+
+  it("retries a POST after a failed attempt with an intact body (B1 used-body)", async () => {
+    const { container, portFetch } = fakeContainer();
+    // The first attempt reads the body and dies (cold start / TLS failure):
+    // the retry must deliver the full payload, never a consumed body.
+    portFetch.mockImplementationOnce(async (r: Request) => {
+      await r.arrayBuffer();
+      throw new Error("port not ready");
+    });
+    const env = { BACKEND_FORWARD_TIMEOUT_MS: "400" } as unknown as Env;
+    const instance = new BackendContainer(fakeCtx(container), env);
+
+    const res = await instance.fetch(new Request(`${BASE_URL}/api/broadcasting/auth`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ socket_id: "1" }),
+    }));
+
+    expect(res.status).toBe(200);
+    expect(portFetch).toHaveBeenCalledTimes(2);
+    const second = portFetch.mock.calls[1][0] as Request;
+    expect(second.method).toBe("POST");
+    expect(second.headers.get("content-type")).toBe("application/json");
+    expect(await second.text()).toBe(JSON.stringify({ socket_id: "1" }));
+  });
+});

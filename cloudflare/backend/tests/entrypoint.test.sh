@@ -14,6 +14,9 @@
 #         envs must never start background work without the sentinel)
 # Case 10: APP_ENV unset/empty + flags true WITHOUT sentinel -> forced off (QA N1)
 # Case 11: APP_ENV typo ("stagging") + flags true WITHOUT sentinel -> forced off (QA N1)
+# Case 12: entrypoint recreates /run/nginx before exec supervisord (B2: Cloudflare
+#          mounts /run as a fresh tmpfs on every boot, so the build-time
+#          mkdir -p /run/nginx is gone and nginx crash-loops on its pid path)
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -221,6 +224,18 @@ if [ -f "$CONF11" ] \
   ok "case11 generated conf has autostart=false for APP_ENV typo without sentinel"
 else
   fail "case11 generated conf must set autostart=false for APP_ENV typo without sentinel"
+fi
+
+# ---- Case 12: /run dirs recreated at boot (B2: tmpfs /run on Cloudflare) -----
+# nginx's compiled-in pid path is /run/nginx/nginx.pid; on Cloudflare /run is a
+# fresh tmpfs at boot, so only a runtime mkdir in the entrypoint can save it.
+# The mkdir must also happen on the non-dry-run path BEFORE exec supervisord.
+RUN_MKDIR_LINE="$(grep -n 'mkdir -p /run/nginx' "$ENTRYPOINT" | cut -d: -f1 | head -1)"
+EXEC_LINE="$(grep -n '^exec supervisord' "$ENTRYPOINT" | cut -d: -f1 | head -1)"
+if [ -n "$RUN_MKDIR_LINE" ] && [ -n "$EXEC_LINE" ] && [ "$RUN_MKDIR_LINE" -lt "$EXEC_LINE" ]; then
+  ok "case12 entrypoint recreates /run/nginx before exec supervisord (B2 tmpfs /run)"
+else
+  fail "case12 entrypoint must recreate /run/nginx BEFORE exec supervisord (mkdir at line '${RUN_MKDIR_LINE:-none}', exec at '${EXEC_LINE:-none}')"
 fi
 
 echo

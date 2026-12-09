@@ -169,3 +169,50 @@ describe("ReverbContainer", () => {
     expect(elapsedMs).toBeLessThan(2_000);
   });
 });
+
+describe("container request rewrite (B1)", () => {
+  it("rewrites https to plain http for the container port, keeping host/path/query and upgrade headers (B1)", async () => {
+    const { container, portFetch } = fakeContainer();
+    const instance = new ReverbContainer(fakeCtx(container), {} as Env);
+
+    await instance.fetch(new Request(`${BASE_URL}/app/fake-key?protocol=7&client=js`, {
+      headers: { Upgrade: "websocket", Connection: "Upgrade" },
+    }));
+
+    expect(portFetch).toHaveBeenCalledTimes(1);
+    const forwarded = portFetch.mock.calls[0][0] as Request;
+    const url = new URL(forwarded.url);
+    // Port 8080 inside the container speaks plain HTTP: an https:// URL makes
+    // the runtime attempt TLS and fail every attempt (503 on every request).
+    expect(url.protocol).toBe("http:");
+    expect(url.host).toBe("ws.botjao.com");
+    expect(url.pathname + url.search).toBe("/app/fake-key?protocol=7&client=js");
+    expect(forwarded.headers.get("x-forwarded-proto")).toBe("https");
+    expect(forwarded.headers.get("upgrade")).toBe("websocket");
+    expect(forwarded.headers.get("connection")).toBe("Upgrade");
+  });
+
+  it("retries a POST after a failed attempt with an intact body (B1 used-body)", async () => {
+    const { container, portFetch } = fakeContainer();
+    // The first attempt reads the body and dies (cold start / TLS failure):
+    // the retry must deliver the full payload, never a consumed body.
+    portFetch.mockImplementationOnce(async (r: Request) => {
+      await r.arrayBuffer();
+      throw new Error("port not ready");
+    });
+    const env = { REVERB_FORWARD_TIMEOUT_MS: "400" } as unknown as Env;
+    const instance = new ReverbContainer(fakeCtx(container), env);
+
+    const res = await instance.fetch(new Request(`${BASE_URL}/apps/fake-app-id/events`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event: "ping" }),
+    }));
+
+    expect(res.status).toBe(200);
+    expect(portFetch).toHaveBeenCalledTimes(2);
+    const second = portFetch.mock.calls[1][0] as Request;
+    expect(second.method).toBe("POST");
+    expect(await second.text()).toBe(JSON.stringify({ event: "ping" }));
+  });
+});
