@@ -97,7 +97,7 @@ describe("ReverbContainer", () => {
     expect(container.setInactivityTimeout).toHaveBeenCalledWith(10 * 60 * 1000);
   });
 
-  it("retries the inactivity timeout on the next request when arming throws after start()", async () => {
+  it("answers the cold-start request even when arming throws, then retries on the next request (QA N6)", async () => {
     const { container } = fakeContainer();
     container.running = false;
     container.setInactivityTimeout.mockRejectedValueOnce(new Error("arm failed"));
@@ -105,19 +105,25 @@ describe("ReverbContainer", () => {
     container.start.mockImplementation(() => {
       container.running = true;
     });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const instance = new ReverbContainer(fakeCtx(container), {} as Env);
 
-    await expect(instance.ensureRunning()).rejects.toThrow("arm failed");
+    // The request that woke the container must not fail because arming failed:
+    // idle WebSocket clients must still get their upgrade (QA N6).
+    const res = await instance.fetch(new Request(`${BASE_URL}/app/fake-key`));
+    expect(res.status).toBe(200);
     expect(container.start).toHaveBeenCalledTimes(1);
-    expect(container.running).toBe(true);
+    expect(container.setInactivityTimeout).toHaveBeenCalledTimes(1);
 
-    // The next request must try again: idle WebSocket upgrades must never be
-    // accepted while the container has no inactivity timeout (QA N4).
+    // The next request must still re-arm: the container must never keep
+    // running without a timeout (QA N4).
     await instance.ensureRunning();
 
     expect(container.start).toHaveBeenCalledTimes(1); // still the same container
     expect(container.setInactivityTimeout).toHaveBeenCalledTimes(2);
     expect(container.setInactivityTimeout).toHaveBeenLastCalledWith(10 * 60 * 1000);
+
+    errorSpy.mockRestore();
   });
 
   it("keeps serving traffic while arming keeps failing and arms again when it recovers", async () => {
