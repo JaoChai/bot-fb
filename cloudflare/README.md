@@ -116,14 +116,26 @@ curl -fsS https://cf-app.botjao.com/health          # {"status":"ok"}
 
 ```sh
 # 1) สร้าง branch cf-staging จาก production บน Neon แล้วตั้ง STAGING_DB_URL (env เท่านั้น)
-# 2) สร้าง sentinel ของ guard บน branch เท่านั้น
+# 2) สร้าง sentinel ของ guard บน branch เท่านั้น — **ห้ามสร้าง sentinel บน production DB เด็ดขาด**
+#    (sentinel คือหลักฐานเดียวว่าสคริปต์ล้างข้อมูลและ entrypoint กำลังชี้ branch จริง)
 psql "$STAGING_DB_URL" -c "CREATE TABLE cloudflare_staging_guard (marker text NOT NULL); INSERT INTO cloudflare_staging_guard (marker) VALUES ('cf-staging');"
-# 3) ล้างข้อมูลจริง/งานค้างครบ 6 ตาราง (มี guard ปฏิเสธถ้าไม่ใช่ staging)
+# 3) ล้างข้อมูลจริง/งานค้าง + ข้อมูลส่วนตัวลูกค้า (มี guard ปฏิเสธถ้าไม่ใช่ staging):
+#    - ปิด/ล้าง credentials: bots (token/secret/webhook_url/webhook_forwarder_enabled),
+#      flow_plugins (telegram), bot_settings, bot_hitl_settings.lead_recovery_enabled, user_settings
+#    - TRUNCATE ข้อมูลลูกค้า + งานค้าง: conversations, messages, customer_profiles,
+#      lead_recovery_logs, follow_up_approvals, follow_up_sales_signals,
+#      message_aggregation_groups, conversation_response_leases, orders, order_items,
+#      slip_verifications, account_deliveries(+items), injection_attempts_log, rag_cache,
+#      reply_phase_timings, activity_logs, notifications, idempotency_keys,
+#      failed_jobs, job_batches, cache, cache_locks, jobs
+#      (ชื่อตาราง/คอลัมน์ตรวจจาก migrations จริง; qa_evaluation_logs และ second_ai_logs
+#      ถูก migration ลบทิ้งไปแล้วจึงไม่อยู่ในรายการ)
 psql "$STAGING_DB_URL" -v ON_ERROR_STOP=1 -f cloudflare/scripts/sanitize-staging-db.sql
 # 4) ตรวจ: SELECT verification ท้ายสคริปต์ต้องเป็น 0 ทุกแถว
 ```
-สคริปต์ยืนยันแล้วบน Postgres จำลอง: guard abort เมื่อชื่อ DB มีคำว่า prod / ไม่มี
-sentinel table และไม่แก้ข้อมูลใด ๆ เมื่อ abort (rollback ทั้ง transaction)
+สคริปต์ยืนยันแล้วบน Postgres จำลอง (pgvector, schema จาก `php artisan migrate` จริง): ล้าง/ทำให้ระบุตัว
+ไม่ได้ครบทุกตาราง (verification เหลือ 0 ทุกแถว), guard abort เมื่อชื่อ DB มีคำว่า prod / ไม่มี sentinel /
+ค่า sentinel ไม่ใช่ `cf-staging` และไม่แก้ข้อมูลใด ๆ เมื่อ abort (rollback ทั้ง transaction)
 
 ---
 

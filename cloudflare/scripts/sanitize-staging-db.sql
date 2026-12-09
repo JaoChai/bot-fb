@@ -1,19 +1,28 @@
--- sanitize-staging-db.sql — bot-fb Cloudflare migration (Plan Task 6)
+-- sanitize-staging-db.sql — bot-fb Cloudflare migration (Plan Task 6, แก้ตาม QA review I3)
 --
 -- ล้างข้อมูลจริง/งานค้างบน Neon Branch `cf-staging` หลังสร้าง branch จาก
--- production เพื่อให้ระบบทดสอบส่งข้อความถึงลูกค้าจริง/กลุ่ม Telegram จริง
--- ไม่ได้ ครบทั้ง 6 ตาราง (Design Spec §6.2):
+-- production เพื่อให้ระบบทดสอบ "ส่งข้อความถึงลูกค้าจริง/กลุ่ม Telegram จริง
+-- ไม่ได้" และ "ไม่มีข้อมูลส่วนตัวของลูกค้าจริงหลงเหลือ" (PDPA)
+--
+-- ชื่อตาราง/คอลัมน์ทั้งหมดตรวจจาก migration และ model จริงของ repo
+-- (database/migrations/*) ไม่ใช่การเดา:
 --   1. bots                          : ล้าง token/secret ปิด auto delivery
+--                                      ปิด webhook_url + webhook_forwarder_enabled
 --   2. flow_plugins (telegram)       : ปิด + ล้าง access_token/chat_id ใน config
 --   3. bot_settings                  : ปิด follow-up และ outage recovery
---   4. user_settings                 : ล้าง LINE credentials และ EasySlip token
---   5. jobs                          : TRUNCATE (งาน production ที่โคลนมา)
---   6. account_deliveries / follow_up_approvals : ปิดแถว pending ให้ terminal
+--   4. bot_hitl_settings             : ปิด lead_recovery_enabled
+--   5. user_settings                 : ล้าง LINE credentials และ EasySlip token
+--   6. TRUNCATE ข้อมูลลูกค้า/งานค้าง  : conversations, messages, customer_profiles
+--                                      (ชื่อ เบอร์ ไอดี LINE/FB ข้อความจริง), งาน
+--                                      follow-up/aggregation/lease, คำสั่งซื้อ/สลิป,
+--                                      log ที่เก็บข้อความลูกค้า, failed_jobs,
+--                                      job_batches, cache/cache_locks (payload
+--                                      aggregation + rate limit ต่อลูกค้า)
 --
--- GUARD: ต้องมีตาราง sentinel `cloudflare_staging_guard` ที่มีแถวค่า
--- 'cf-staging' เท่านั้น จึงจะรันต่อ — ตารางนี้สร้าง "เฉพาะ" บน branch
--- cf-staging (คำสั่งด้านล่าง) ถ้ารันสคริปต์นี้ผิดเชื่อม production จะ abort
--- ทั้ง transaction ทันที
+-- GUARD (fail-closed): ต้องมีตาราง sentinel `cloudflare_staging_guard` ที่มี
+-- แถวค่า 'cf-staging' เท่านั้น จึงจะรันต่อ ตารางนี้สร้าง "เฉพาะ" บน branch
+-- cf-staging (คำสั่งด้านล่าง) — ห้ามสร้าง sentinel บน production DB เด็ดขาด
+-- ถ้ารันสคริปต์นี้ผิดเชื่อม production จะ abort ทั้ง transaction ทันที
 --
 -- วิธีรัน (psql, หยุดทันทีเมื่อ error):
 --   psql "$STAGING_DB_URL" -v ON_ERROR_STOP=1 -f cloudflare/scripts/sanitize-staging-db.sql
@@ -50,12 +59,16 @@ END
 $guard$;
 
 -- ---------------------------------------------------------------------------
--- 1. bots: ล้าง LINE/Facebook credentials และปิดส่งบัญชีอัตโนมัติ
+-- 1. bots: ล้าง LINE/Facebook credentials ปิดส่งบัญชีอัตโนมัติ
+--    และปิด webhook/webhook forwarder (คอลัมน์จริงจาก create_bots_table +
+--    add_connection_fields_to_bots_table) กัน staging ยิง webhook ออกนอก
 -- ---------------------------------------------------------------------------
 UPDATE bots
 SET channel_access_token = NULL,
     channel_secret = NULL,
-    auto_delivery_enabled = false;
+    auto_delivery_enabled = false,
+    webhook_url = NULL,
+    webhook_forwarder_enabled = false;
 
 -- ---------------------------------------------------------------------------
 -- 2. flow_plugins: ปิดปลั๊กอิน Telegram ทั้งหมด และล้าง token/chat_id
@@ -78,7 +91,14 @@ SET follow_up_enabled = false,
     outage_recovery_enabled = false;
 
 -- ---------------------------------------------------------------------------
--- 4. user_settings: ล้าง LINE credentials และ EasySlip token
+-- 4. bot_hitl_settings: ปิด lead recovery (คอลัมน์จริงจาก
+--    create_bot_hitl_settings_table และ expand_lead_recovery_for_customer_follow_up)
+-- ---------------------------------------------------------------------------
+UPDATE bot_hitl_settings
+SET lead_recovery_enabled = false;
+
+-- ---------------------------------------------------------------------------
+-- 5. user_settings: ล้าง LINE credentials และ EasySlip token
 -- ---------------------------------------------------------------------------
 UPDATE user_settings
 SET line_channel_access_token = NULL,
@@ -86,41 +106,65 @@ SET line_channel_access_token = NULL,
     easyslip_api_token = NULL;
 
 -- ---------------------------------------------------------------------------
--- 5. jobs: ล้างงาน production ที่ถูกโคลนมาพร้อม branch
---    (กัน worker staging เผลอประมวลผลงานจริง เช่น ส่งข้อความ/คิว LLM)
+-- 6. ลบข้อมูลลูกค้าจริง + งานค้างที่ถูกโคลนมาพร้อม branch (TRUNCATE)
+--    รวมทุกตารางที่มี FK อ้างถึงกันไว้ในคำสั่งเดียว (Postgres เรียก TRUNCATE
+--    พร้อมกันได้เฉพาะตารางที่อ้างถึงกันครบ) — ตรวจ FK ครบจาก migrations:
+--      messages/conversations/customer_profiles : ข้อความจริง, ไอดี LINE/FB,
+--          ชื่อ/เบอร์/อีเมล รูป, memory_notes/context/tags
+--      lead_recovery_logs + follow_up_approvals + follow_up_sales_signals :
+--          ข้อความที่ส่ง/ร่างข้อความตามลูกค้า, customer_key, telegram ids
+--      message_aggregation_groups + conversation_response_leases :
+--          message_ids จริง + lease owner tokens ของ aggregation pipeline
+--      orders + order_items : raw_extraction/notes ที่ดึงจากข้อความลูกค้า
+--      slip_verifications : receiver_account + raw_response จาก EasySlip
+--      account_deliveries + account_delivery_items : ผูกกับ conversation/slip
+--      injection_attempts_log : user_input ดิบของลูกค้า
+--      rag_cache : query_text/query_embedding/response จากคำถามลูกค้าจริง
+--      reply_phase_timings : telemetry ราย conversation (ไร้ตารางแม่ค้างอยู่)
+--      activity_logs : metadata/description อาจอ้างข้อมูลลูกค้า
+--      notifications : data payload บัตร Telegram (มีร่างข้อความถึงลูกค้า)
+--      idempotency_keys : response_payload webhook (มีไอดี LINE/ผู้ส่ง)
+--      failed_jobs + job_batches : payload งานที่มีข้อความลูกค้า
+--      cache + cache_locks : pending aggregation payloads + rate limit keys
 -- ---------------------------------------------------------------------------
+TRUNCATE TABLE
+    messages,
+    conversations,
+    customer_profiles,
+    lead_recovery_logs,
+    follow_up_approvals,
+    follow_up_sales_signals,
+    message_aggregation_groups,
+    conversation_response_leases,
+    orders,
+    order_items,
+    slip_verifications,
+    account_deliveries,
+    account_delivery_items,
+    injection_attempts_log,
+    rag_cache,
+    reply_phase_timings,
+    activity_logs,
+    notifications,
+    idempotency_keys,
+    failed_jobs,
+    job_batches,
+    cache,
+    cache_locks;
+
+-- 6b. jobs: ล้างงาน production ที่โคลนมา (กัน worker staging เผลอประมวลผล
+--     งานจริง เช่น ส่งข้อความ/คิว LLM)
 TRUNCATE TABLE jobs;
-
--- ---------------------------------------------------------------------------
--- 6. account_deliveries: ปิดแถวที่ยังไม่จบ (reserving/reserved/delivering/
---    delivery_unknown) เป็น 'canceled' — ค่าตรง AccountDelivery::STATUS_CANCELED
---    เพื่อไม่ให้ delivery:remind หรือ reconcile ทำงานซ้ำบน staging
--- ---------------------------------------------------------------------------
-UPDATE account_deliveries
-SET status = 'canceled'
-WHERE status IN ('reserving', 'reserved', 'delivering', 'delivery_unknown');
-
--- 6b. follow_up_approvals: ปิดแถวที่ยังไม่จบ — pending/editing เป็น 'expired',
---     approved/sending เป็น 'cancelled' (ค่าตรง FollowUpApproval::STATUS_*)
---     และหยุด Telegram delivery state ที่ยังไม่เสร็จ
-UPDATE follow_up_approvals
-SET status = 'expired',
-    expires_at = now(),
-    telegram_delivery_state = 'unknown'
-WHERE status IN ('pending', 'editing');
-
-UPDATE follow_up_approvals
-SET status = 'cancelled',
-    expires_at = now(),
-    telegram_delivery_state = 'unknown'
-WHERE status IN ('approved', 'sending');
 
 -- ---------------------------------------------------------------------------
 -- VERIFICATION (informational — ทุกตัวควรเป็น 0)
 -- ---------------------------------------------------------------------------
-SELECT 'bots_with_tokens' AS check_name, count(*) AS remaining
+SELECT 'bots_with_tokens_or_webhook' AS check_name, count(*) AS remaining
 FROM bots
-WHERE channel_access_token IS NOT NULL OR channel_secret IS NOT NULL
+WHERE channel_access_token IS NOT NULL
+   OR channel_secret IS NOT NULL
+   OR webhook_url IS NOT NULL
+   OR webhook_forwarder_enabled = true
 UNION ALL
 SELECT 'telegram_plugins_enabled_or_with_config', count(*)
 FROM flow_plugins
@@ -131,20 +175,34 @@ SELECT 'bot_settings_enabled', count(*)
 FROM bot_settings
 WHERE follow_up_enabled = true OR outage_recovery_enabled = true
 UNION ALL
+SELECT 'bot_hitl_lead_recovery_enabled', count(*)
+FROM bot_hitl_settings
+WHERE lead_recovery_enabled = true
+UNION ALL
 SELECT 'user_settings_with_tokens', count(*)
 FROM user_settings
 WHERE line_channel_access_token IS NOT NULL
    OR line_channel_secret IS NOT NULL
    OR easyslip_api_token IS NOT NULL
 UNION ALL
-SELECT 'jobs_remaining', count(*) FROM jobs
+SELECT 'customer_conversations_remaining', count(*) FROM conversations
 UNION ALL
-SELECT 'account_deliveries_open', count(*)
-FROM account_deliveries
-WHERE status IN ('reserving', 'reserved', 'delivering', 'delivery_unknown')
+SELECT 'customer_messages_remaining', count(*) FROM messages
 UNION ALL
-SELECT 'follow_up_approvals_open', count(*)
-FROM follow_up_approvals
-WHERE status IN ('pending', 'editing', 'approved', 'sending');
+SELECT 'customer_profiles_remaining', count(*) FROM customer_profiles
+UNION ALL
+SELECT 'follow_up_rows_remaining', count(*) FROM follow_up_approvals
+UNION ALL
+SELECT 'orders_remaining', count(*) FROM orders
+UNION ALL
+SELECT 'slip_verifications_remaining', count(*) FROM slip_verifications
+UNION ALL
+SELECT 'failed_jobs_remaining', count(*) FROM failed_jobs
+UNION ALL
+SELECT 'job_batches_remaining', count(*) FROM job_batches
+UNION ALL
+SELECT 'cache_rows_remaining', count(*) FROM cache
+UNION ALL
+SELECT 'jobs_remaining', count(*) FROM jobs;
 
 COMMIT;
