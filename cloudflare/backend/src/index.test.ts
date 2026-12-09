@@ -118,6 +118,20 @@ describe("BackendContainer", () => {
     expect(options.env.CONTAINER).toBeUndefined();
   });
 
+  it("re-arms the inactivity timeout right after start() so the container stays warm", async () => {
+    const { container } = fakeContainer();
+    container.running = false;
+    const instance = new BackendContainer(fakeCtx(container), {} as Env);
+
+    await instance.ensureRunning();
+
+    expect(container.start).toHaveBeenCalledTimes(1);
+    // Without this call the container stops "soon after the DO goes idle",
+    // which breaks the keep-warm contract between cron ticks.
+    expect(container.setInactivityTimeout).toHaveBeenCalledTimes(1);
+    expect(container.setInactivityTimeout).toHaveBeenCalledWith(10 * 60 * 1000);
+  });
+
   it("does not start again while the container is running", async () => {
     const { container } = fakeContainer(); // running: true
     const instance = new BackendContainer(fakeCtx(container), {} as Env);

@@ -7,6 +7,9 @@
 # Case 3: APP_ENV=production + FILESYSTEM_DISK=local -> refused (exit non-zero)
 # Case 4: APP_ENV=production + FILESYSTEM_DISK=r2 -> allowed
 # Case 5: Dockerfile.dockerignore keeps .env / .git / frontend / vendor / .worktrees out of the image
+# Case 6: production guard matches APP_ENV case-insensitively (e.g. "Production")
+# Case 7: APP_ENV=staging + flags true WITHOUT sentinel -> forced off (fail-closed)
+# Case 8: APP_ENV=staging + flags true WITH sentinel -> flags stay on
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -105,6 +108,51 @@ for pattern in '**/.env' '**/.env.*' '.git' 'frontend/' 'backend/vendor' '.workt
   if grep -qF -- "$pattern" "$DOCKERIGNORE"; then :; else fail "case5 dockerignore must contain '$pattern'"; FAILURES=$((FAILURES + 1)); fi
 done
 ok "case5 dockerignore patterns verified"
+
+# ---- Case 6: production guard is case-insensitive -----------------------------
+OUT6="$WORK/case6"
+if run_dry "$OUT6" APP_ENV=Production FILESYSTEM_DISK=local bash "$ENTRYPOINT" >/dev/null 2>&1; then
+  fail "case6 APP_ENV=Production + FILESYSTEM_DISK=local must exit non-zero"
+else
+  ok "case6 production guard matches APP_ENV case-insensitively"
+fi
+
+# ---- Case 7: staging + flags true WITHOUT sentinel -> forced off --------------
+OUT7="$WORK/case7"
+SUMMARY7="$(run_dry "$OUT7" APP_ENV=Staging ENABLE_SCHEDULER=true ENABLE_QUEUE_WORKERS=true bash "$ENTRYPOINT")"
+CONF7="$OUT7/supervisord.conf"
+if grep -q "staging_guard=missing" <<<"$SUMMARY7" \
+  && grep -q "scheduler_autostart=false" <<<"$SUMMARY7" \
+  && grep -q "queue_workers_autostart=false" <<<"$SUMMARY7"; then
+  ok "case7 staging without sentinel reports forced-off flags"
+else
+  fail "case7 staging without sentinel must force flags off, got: $SUMMARY7"
+fi
+if [ -f "$CONF7" ] \
+  && [ "$(autostart_of '[program:scheduler]' "$CONF7")" = "autostart=false" ] \
+  && [ "$(autostart_of '[program:queue-worker-llm]' "$CONF7")" = "autostart=false" ]; then
+  ok "case7 generated conf has autostart=false when staging sentinel is missing"
+else
+  fail "case7 generated conf must set autostart=false when staging sentinel is missing"
+fi
+
+# ---- Case 8: staging + flags true WITH sentinel -> stays on -------------------
+OUT8="$WORK/case8"
+SUMMARY8="$(run_dry "$OUT8" APP_ENV=staging ENABLE_SCHEDULER=true ENABLE_QUEUE_WORKERS=true DRY_RUN_SENTINEL_PRESENT=1 bash "$ENTRYPOINT")"
+CONF8="$OUT8/supervisord.conf"
+if grep -q "staging_guard=ok" <<<"$SUMMARY8" \
+  && grep -q "scheduler_autostart=true" <<<"$SUMMARY8" \
+  && grep -q "queue_workers_autostart=true" <<<"$SUMMARY8"; then
+  ok "case8 staging with sentinel keeps flags on"
+else
+  fail "case8 staging with sentinel must keep flags on, got: $SUMMARY8"
+fi
+if [ "$(autostart_of '[program:scheduler]' "$CONF8")" = "autostart=true" ] \
+  && [ "$(autostart_of '[program:queue-worker-llm]' "$CONF8")" = "autostart=true" ]; then
+  ok "case8 generated conf keeps autostart=true when staging sentinel is present"
+else
+  fail "case8 generated conf must keep autostart=true when staging sentinel is present"
+fi
 
 echo
 if [ "$FAILURES" -eq 0 ]; then

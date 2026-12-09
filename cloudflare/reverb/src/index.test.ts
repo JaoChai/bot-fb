@@ -84,16 +84,33 @@ describe("ReverbContainer", () => {
     expect(options.env.FLAG).toBeUndefined();
   });
 
-  it("answers 503 when the reverb container never becomes reachable", async () => {
+  it("re-arms the inactivity timeout right after start() so idle WebSockets survive", async () => {
+    const { container } = fakeContainer();
+    container.running = false;
+    const instance = new ReverbContainer(fakeCtx(container), {} as Env);
+
+    await instance.ensureRunning();
+
+    expect(container.start).toHaveBeenCalledTimes(1);
+    // Without this call the container stops "soon after the DO goes idle".
+    expect(container.setInactivityTimeout).toHaveBeenCalledTimes(1);
+    expect(container.setInactivityTimeout).toHaveBeenCalledWith(10 * 60 * 1000);
+  });
+
+  it("answers 503 quickly when the reverb container never becomes reachable (REVERB_FORWARD_TIMEOUT_MS)", async () => {
     const { container, portFetch } = fakeContainer();
     container.running = false;
     portFetch.mockRejectedValue(new Error("cold start"));
-    const env = { BACKEND_FORWARD_TIMEOUT_MS: "0" } as unknown as Env;
+    const env = { REVERB_FORWARD_TIMEOUT_MS: "0" } as unknown as Env;
     const instance = new ReverbContainer(fakeCtx(container), env);
 
+    const startedAt = Date.now();
     const res = await instance.fetch(new Request(`${BASE_URL}/app/fake-key`));
+    const elapsedMs = Date.now() - startedAt;
 
     expect(res.status).toBe(503);
     expect(container.start).toHaveBeenCalledTimes(1);
+    // The reverb-named timeout var must be honored: 0ms deadline -> no retries.
+    expect(elapsedMs).toBeLessThan(2_000);
   });
 });
