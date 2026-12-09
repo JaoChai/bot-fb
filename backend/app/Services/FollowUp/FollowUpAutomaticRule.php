@@ -20,11 +20,14 @@ use stdClass;
  * | follow_up_mode เป็น "automatic" เป๊ะ        | auto_mode_approve |
  * | forBot()['automatic_allowed'] (host+14วัน)  | auto_not_allowed  |
  * | group_code เป็น G2 หรือ G3                  | auto_group        |
- * | group_confidence ตัวเลข [0,1] >= min        | auto_confidence   |
  * | declined_score ตัวเลข [0,1] < threshold     | auto_declined     |
  * | เช็คฉบับร่างสะอาด (failed [] และ error false)| auto_check       |
  * | revision 1 + ข้อความตรงร่าง + ไม่ override   | auto_revision     |
  * | FollowUpEligibility::recheck(forSend) ผ่าน  | auto_eligibility  |
+ *
+ * ความมั่นใจกลุ่ม (group_confidence) ไม่ใช่เงื่อนไขตัดสินอีกต่อไป — คำสั่งเจ้านาย
+ * 2026-12-08: บอทโหมดส่งเอง "ตามลูกค้าเอง" กลุ่มยังต้องเป็น G2/G3 แต่ไม่ตัดด้วย
+ * เกณฑ์ความมั่นใจ (config automatic_min_confidence ถูกลบพร้อมกัน)
  *
  * ขอบเขตตามคำสั่ง Lead:
  * - ไม่มีเงื่อนไขโควต้า LINE (A15 — โควต้าอยู่ที่ตัวส่ง step 5 ตามเดิม) และไม่มี HTTP/การเขียนใด ๆ
@@ -32,7 +35,7 @@ use stdClass;
  * - ผู้เรียก (การ์ด B3a) ต้องเรียก reason() ใหม่จากฐานข้อมูลเป็นขั้นสุดท้ายก่อน freeze write (A14)
  * - fail closed: ขาดบอท / ขาด bot_settings → auto_switch_off (แนวเดียวกับ
  *   FollowUpEligibility::recheck ที่บอทหาย = bot_switched_off), ขาดบัตรอนุมัติ → auto_check
- * - คะแนนต้องเป็นตัวเลขจริงในช่วง [0,1]: null, boolean, string ไม่เป็นเลข, NaN, INF,
+ * - คะแนน declined ต้องเป็นตัวเลขจริงในช่วง [0,1]: null, boolean, string ไม่เป็นเลข, NaN, INF,
  *   นอกช่วง = ไม่ผ่านทั้งหมด (ห้ามแปลง null เป็น 0)
  */
 class FollowUpAutomaticRule
@@ -44,8 +47,6 @@ class FollowUpAutomaticRule
     public const AUTO_NOT_ALLOWED = 'auto_not_allowed';
 
     public const AUTO_GROUP = 'auto_group';
-
-    public const AUTO_CONFIDENCE = 'auto_confidence';
 
     public const AUTO_DECLINED = 'auto_declined';
 
@@ -81,12 +82,6 @@ class FollowUpAutomaticRule
         // pipeline ปล่อยผ่านเฉพาะ G2/G3 (A21(3): กฎนี้ใช้กับร่างที่ถูกผลิตเท่านั้น)
         if (! in_array($log->group_code, [LeadRecoveryLog::GROUP_CODE_G2, LeadRecoveryLog::GROUP_CODE_G3], true)) {
             return self::AUTO_GROUP;
-        }
-
-        $minConfidence = config('customer_follow_up.automatic_min_confidence');
-        $confidence = self::score($log, 'group_confidence');
-        if (! is_numeric($minConfidence) || $confidence === null || $confidence < (float) $minConfidence) {
-            return self::AUTO_CONFIDENCE;
         }
 
         $declinedThreshold = config('customer_follow_up.declined_threshold');

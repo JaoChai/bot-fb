@@ -10,7 +10,6 @@ use App\Models\Conversation;
 use App\Models\Flow;
 use App\Models\FlowPlugin;
 use App\Models\User;
-use App\Services\FollowUp\FollowUpAutomaticRule;
 use App\Services\FollowUp\FollowUpCapabilities;
 use App\Services\FollowUp\FollowUpPipeline;
 use App\Services\FollowUp\FollowUpPrompts;
@@ -37,7 +36,6 @@ use Illuminate\Support\Str;
 use Mockery\MockInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
-use ReflectionClass;
 use ReflectionFunction;
 use ReflectionProperty;
 use RuntimeException;
@@ -1618,9 +1616,10 @@ class ScanJobTest extends TestCase
     }
 
     // ------------------------------------------------------------------
-    // B3b — งานรอบแถว automatic (ยังหลับ: ทุกบอทยังโหมด approve) — เมทริกซ์ lifecycle
-    // สวิตช์ปิด/บอทปิดห้ามทิ้งแถว automatic ค้าง: เก็บงาน, แจ้งห้องเตือน, การ์ดคืน
-    // แต่แถวที่ยิงไปแล้ว (first_push set) ไม่มีวันกลายเป็นการ์ด (A11/A16)
+    // B3b — งานรอบแถว automatic — เมทริกซ์ lifecycle
+    // สวิตช์ปิด/บอทปิดห้ามทิ้งแถว automatic ค้าง: เก็บงาน, แจ้งห้องเตือน
+    // (คำสั่งเจ้านาย 2026-12-08: ไม่มีการ์ดคืนอีกแล้ว — ตัวส่งปิดแถวเป็นไม่ส่งเอง)
+    // และแถวที่ยิงไปแล้ว (first_push set) ไม่มีวันกลายเป็นการ์ด (A11/A16)
     // ------------------------------------------------------------------
 
     #[Test]
@@ -1658,15 +1657,15 @@ class ScanJobTest extends TestCase
     }
 
     #[Test]
-    public function test_auto_fallback_card_offered_when_switch_off(): void
+    public function test_scan_never_offers_reverted_shape_rows(): void
     {
+        // คำสั่งเจ้านาย 2026-12-08: โหมด automatic ไม่มีการ์ดคืนอีกแล้ว — แถวรูปร่าง
+        // pending/pending + reason auto_* (ที่เคยถูกเสนอเป็นการ์ดโดย step E3) ต้องเงียบ
+        // ทั้งหมด ไม่มีงานถูกคิว ไม่มี Telegram ไม่มี LINE
         $bot = $this->seedOpenBot();
         DB::table('bot_settings')->where('bot_id', $bot->id)->update(['follow_up_enabled' => false]);
         config(['customer_follow_up.bot_ids' => [$bot->id]]);
 
-        // แถวคืนจาก automatic — รูปร่าง "ที่ revert ของตัวส่งทิ้งจริง" (B3a, FollowUpSendService
-        // ล้าง owner_action/owner_action_at/claim หมด เหลือ reason_code auto_* เป็นร่องรอยเดียว)
-        // หน้าต่างจริงที่ E3 ต้องกู้: revert commit แล้วแต่ worker ตายก่อน publish ยึดสิทธิ์
         $fallbackId = $this->seedAutoPair($bot, [
             'delivery_status' => 'pending',
             'reason_code' => 'auto_switch_off',
@@ -1687,70 +1686,10 @@ class ScanJobTest extends TestCase
 
         $this->runScan();
 
-        $this->assertSame([$fallbackId], $this->pushedSendIds(), 'การ์ดคืนจาก automatic ถูกเสนอแม้ปิดสวิตช์ ส่วนการ์ดคนไม่ถูกแตะ');
-
-        // งานที่ถูกคิวรันจริง: publish การ์ดปกติครั้งเดียว ศูนย์ LINE แถวยังรอแท็ปคน
-        // หมายเหตุ: Http::fake ในเฟรมเวิร์กนี้ "สะสม" stub ทับกัน — fakeModelApis เรียกได้ครั้งเดียวต่อเทสต์
-        // รอบสองจึงล้างตัวนับเอง ไม่แตะ Http::fake ซ้ำ (ไม่งั้นคำขอจริงหนึ่งครั้งถูกนับสองครั้ง)
-        Queue::fake();
-        $this->httpRequests = [];
-        $this->publishedIds = [];
-        (new SendCustomerFollowUp($fallbackId))->handle(app(FollowUpSendService::class), app(FollowUpTelegramService::class));
-
-        $this->assertCount(1, $this->sendMessageRequests(), 'การ์ดคืนถูก publish ครั้งเดียว');
-        $this->assertSame([], array_values(array_filter($this->httpRequests, fn (array $entry): bool => str_contains($entry['url'], 'api.line.me'))), 'การ์ดคืนไม่ยิง LINE');
-        $this->assertSame('sent', (string) $this->approvalRow($fallbackId)->telegram_delivery_state);
-        $fallbackLogId = (int) DB::table('follow_up_approvals')->where('id', $fallbackId)->value('lead_recovery_log_id');
-        $this->assertSame('pending', (string) DB::table('lead_recovery_logs')->where('id', $fallbackLogId)->value('delivery_status'), 'แถวยังรอแท็ปคนหลังได้การ์ด');
-        // การ์ดถูก publish แล้วแต่รูปร่าง revert คงเดิม — การ์ดคืนไม่แตะ owner_action / claim / ร่องรอย auto_*
-        $fallbackLog = DB::table('lead_recovery_logs')->where('id', $fallbackLogId)->first();
-        $this->assertNull($fallbackLog->owner_action, 'การ์ดคืนยังคง owner_action ที่ revert ล้างไว้');
-        $this->assertSame('auto_switch_off', (string) $fallbackLog->reason_code, 'reason auto_* คงอยู่');
-        $this->assertNull($fallbackLog->first_push_at, 'การ์ดคืนไม่ยิง LINE — ยังไม่มี first_push_at');
-    }
-
-    /** @return array<string, array{0: string}> ทุกค่าคงที่ AUTO_* ของ FollowUpAutomaticRule — E3 ต้องเสนอครบ รายการไหนหายจาก AUTO_FALLBACK_REASONS เคสนั้นต้องล้ม */
-    public static function provideAutoFallbackReasons(): array
-    {
-        $cases = [];
-        foreach ((new ReflectionClass(FollowUpAutomaticRule::class))->getConstants() as $name => $value) {
-            if (is_string($value) && str_starts_with($name, 'AUTO_')) {
-                $cases[$name] = [$value];
-            }
-        }
-
-        return $cases;
-    }
-
-    #[Test]
-    #[DataProvider('provideAutoFallbackReasons')]
-    public function test_auto_fallback_card_offered_for_every_auto_reason(string $reason): void
-    {
-        $bot = $this->seedOpenBot();
-        DB::table('bot_settings')->where('bot_id', $bot->id)->update(['follow_up_enabled' => false]);
-        config(['customer_follow_up.bot_ids' => [$bot->id]]);
-
-        // รูปร่าง "ที่ revert ของตัวส่งทิ้งจริง" เหมือนเทสคืนการ์ดข้างบน เปลี่ยนแค่ reason_code —
-        // งานใช้คำ auto_* แต่ E3 ใช้ลิสต์ AUTO_FALLBACK_REASONS สองอย่างนี้เลื่อนกันได้:
-        // รายการไหนหายจากลิสต์ แถว reason นั้นค้างจนหมดอายุโดยไม่ได้การ์ดคืนเลย
-        $rowId = $this->seedAutoPair($bot, [
-            'delivery_status' => 'pending',
-            'reason_code' => $reason,
-            'owner_action' => null,
-            'owner_action_at' => null,
-            'owner_telegram_user_id' => null,
-            'claim_token' => null,
-            'claimed_at' => null,
-            'retry_key' => null,
-            'first_push_at' => null,
-            'updated_at' => '2026-11-16 09:58:00',
-        ], ['status' => 'pending']);
-        Queue::fake();
-        $this->fakeModelApis();
-
-        $this->runScan();
-
-        $this->assertSame([$rowId], $this->pushedSendIds(), "การ์ดคืนถูกเสนอสำหรับ reason {$reason} แม้สวิตช์ปิด");
+        $this->assertSame([], $this->pushedSendIds(), 'แถวรูปร่าง revert (auto_*) ไม่ถูกเสนอเป็นการ์ดอีกต่อไป — ส่วนการ์ดคนไม่เกี่ยวกับงานนี้');
+        $this->assertSame('pending', (string) DB::table('lead_recovery_logs')
+            ->where('id', (int) DB::table('follow_up_approvals')->where('id', $fallbackId)->value('lead_recovery_log_id'))
+            ->value('delivery_status'), 'แถวเก่าที่ยัง pending ไม่ถูกแตะ — ให้กลไกเดิมจัดการ');
     }
 
     #[Test]
@@ -1760,10 +1699,8 @@ class ScanJobTest extends TestCase
         DB::table('bot_settings')->where('bot_id', $bot->id)->update(['follow_up_enabled' => false]);
         config(['customer_follow_up.bot_ids' => [$bot->id]]);
 
-        // รูปร่างเดียวกับแถวคืนที่ถูก publish ได้ในเทสบน ต่างกัน "เฉพาะ reason_code" —
-        // การ์ดของมนุษย์ (reason ไม่ใช่ auto_*) ตรงรูปร่าง pending/pending + state new +
-        // first_push ว่างทุกอย่าง งานที่วิ่งซ้ำ/งานเก่าค้างห้าม publish แทน step D:
-        // คำ auto_* ฝั่งงานคือกันชั้นสุดท้าย ไม่งั้นการ์ดคนถูกยิงซ้ำนอกสายตา step D
+        // งานที่วิ่งซ้ำ/งานเก่าค้างต้องเงียบบนแถว pending/pending — การ์ดมนุษย์เสนอด้วย
+        // step D เท่านั้น งานส่งไม่มีสิทธิ์ publish แทน
         $humanShapeId = $this->seedAutoPair($bot, [
             'delivery_status' => 'pending',
             'reason_code' => 'daily_cap',
@@ -1791,50 +1728,6 @@ class ScanJobTest extends TestCase
     }
 
     #[Test]
-    public function test_auto_fallback_card_offer_bounds_plugin_expiry_and_limit(): void
-    {
-        $bot = $this->seedOpenBot();
-        DB::table('bot_settings')->where('bot_id', $bot->id)->update(['follow_up_enabled' => false]);
-        config(['customer_follow_up.bot_ids' => [$bot->id]]);
-
-        $fallback = ['delivery_status' => 'pending', 'reason_code' => 'auto_eligibility', 'claim_token' => null, 'claimed_at' => null, 'retry_key' => null];
-        // แถวขอบทั้งสอง seed ก่อนแถว eligible — id น้อยสุด ไม่งั้นเพดาน 5 ตัดแทนกฎที่จะทดสอบ
-        // ขอบหมดอายุ: ครบวินาทีปัจจุบันพอดี = ไม่เสนอ (กฎ expires_at เป็นตัวตัด ไม่ใช่เพดาน)
-        $expiredId = $this->seedAutoPair($bot, $fallback, ['status' => 'pending', 'expires_at' => self::NOW]);
-        // ตัวควบคุม (ห้ามผ่าน): แถว approved/approved รูปร่าง revert (owner_action ว่าง) —
-        // ถ้าตัดเงื่อนไข pending ฝั่ง log/approval ออก E3 จะยื่นแถวอนุมัติของคนให้ตัวส่ง
-        // ขณะสวิตช์ปิด (งานยิง send ก่อนเสมอ ทั้งที่ step D ยังไม่เคยเสนอ)
-        $approvedShapeId = $this->seedAutoPair($bot, array_merge($fallback, [
-            'delivery_status' => 'approved',
-            'owner_action' => null,
-            'owner_action_at' => null,
-        ]), ['status' => 'approved']);
-        $ids = [];
-        foreach (range(0, 5) as $index) {
-            $ids[] = $this->seedAutoPair($bot, $fallback, ['status' => 'pending']);
-        }
-        Queue::fake();
-        $this->fakeModelApis();
-
-        $this->runScan();
-
-        $expected = array_slice($ids, 0, 5);
-        sort($expected);
-        $offered = $this->pushedSendIds();
-        sort($offered);
-        $this->assertSame($expected, $offered, 'การ์ดคืนไม่เกิน 5 ต่อบอทต่อสแกน เก่าสุด (id น้อยสุด) ก่อน');
-        $this->assertNotContains($expiredId, $offered, 'การ์ดที่หมดอายุแล้วไม่ถูกเสนอ');
-        $this->assertNotContains($approvedShapeId, $offered, 'แถว approved/approved ไม่ถูกเสนอเป็นการ์ดคืน');
-
-        // plugin แจ้งเตือนหาย = ไม่เสนอการ์ดคืนเลย (แถวค้างจนหมดอายุตามปกติ)
-        DB::table('flow_plugins')->where('type', 'telegram')->update(['enabled' => false]);
-        Queue::fake();
-        $this->runScan();
-
-        $this->assertSame([], $this->pushedSendIds(), 'ไม่มี plugin แจ้งเตือน = ไม่เสนอการ์ดคืน');
-    }
-
-    #[Test]
     public function test_auto_fallback_row_with_first_push_set_never_offered_or_published(): void
     {
         $bot = $this->seedOpenBot();
@@ -1858,7 +1751,7 @@ class ScanJobTest extends TestCase
         ];
         $pushedRevertedId = $this->seedAutoPair($bot, $revertedShape, ['status' => 'pending']);
         // รูปร่างปลอมที่สังเคราะห์ได้ทางเดียว: owner_action automatic ค้างคู่ pending/pending + ยิงแล้ว —
-        // งานต้องเงียบเหมือนกัน (เงื่อนไข fallback ต้องมี first_push_at null เป๊ะ ไม่ใช่แค่ owner_action)
+        // งานต้องเงียบเหมือนกัน (แถวที่ยิงแล้วไม่มีวันกลายเป็นการ์ด แม้ owner_action บอกว่าเป็นแถว automatic)
         $frozenAutoId = $this->seedAutoPair($bot, array_merge($revertedShape, [
             'owner_action' => 'automatic',
             'owner_action_at' => '2026-11-16 09:52:00',
@@ -1882,10 +1775,11 @@ class ScanJobTest extends TestCase
     }
 
     #[Test]
-    public function test_real_revert_with_failed_telegram_publish_is_not_reoffered(): void
+    public function test_real_gate_change_closes_row_without_any_telegram_request(): void
     {
         $bot = $this->seedOpenBot();
-        // สวิตช์ปิด = กฎ automatic เด้ง auto_switch_off → revert "จริง" ของตัวส่ง (B3a)
+        // สวิตช์ปิด = กฎ automatic เด้ง auto_switch_off → ตัวส่งปิดแถวเป็น "ไม่ส่ง" (B3a)
+        // ไม่ยิง Telegram แม้แต่ครั้งเดียว (คำสั่งเจ้านาย 2026-12-08: ห้ามมีบัตร)
         DB::table('bot_settings')->where('bot_id', $bot->id)->update(['follow_up_enabled' => false]);
         config(['customer_follow_up.bot_ids' => [$bot->id]]);
 
@@ -1898,23 +1792,22 @@ class ScanJobTest extends TestCase
 
         $result = app(FollowUpSendService::class)->send($autoId);
 
-        $this->assertSame('blocked', $result, 'สวิตช์ปิด = ตัวส่งคืนแถวเป็นการ์ด (blocked)');
+        $this->assertSame('blocked', $result, 'สวิตช์ปิด = ตัวส่งปิดแถวเป็นไม่ส่ง (blocked)');
         $logId = (int) DB::table('follow_up_approvals')->where('id', $autoId)->value('lead_recovery_log_id');
         $log = DB::table('lead_recovery_logs')->where('id', $logId)->first();
-        $this->assertSame('pending', (string) $log->delivery_status);
+        $this->assertSame('skipped', (string) $log->delivery_status);
         $this->assertSame('auto_switch_off', (string) $log->reason_code);
         $this->assertNull($log->owner_action);
         $this->assertNull($log->claim_token);
-        // publish ของ revert โดน sendMessage 500 → state จบที่ unknown ไม่ใช่ new —
-        // Telegram ถูกถามไปแล้วครั้งหนึ่ง ชีวิตการ์ดนี้จึงหมดสิทธิ์เสนอซ้ำ (D70)
-        $this->assertSame('unknown', (string) $this->approvalRow($autoId)->telegram_delivery_state, 'publish ล้ม → state unknown ไม่ใช่ new');
+        $this->assertSame('skipped', (string) $this->approvalRow($autoId)->status);
+        $this->assertSame([], $this->sendMessageRequests(), 'ปิดแถวต้องไม่ยิง Telegram เลย — ศูนย์การ์ด');
 
         Queue::fake();
         $this->httpRequests = [];
         $this->runScan();
 
-        $this->assertSame([], $this->pushedSendIds(), 'แถว state unknown ไม่ถูกเสนอซ้ำ — E3 ห้ามยิง Telegram ซ้ำ (D70)');
-        $this->assertSame([], $this->httpRequests, 'สแกนหลัง publish ล้มไม่มีคำขอ Telegram/LINE ใด ๆ');
+        $this->assertSame([], $this->pushedSendIds(), 'แถวปิดแล้วไม่ถูกเสนอซ้ำ');
+        $this->assertSame([], $this->httpRequests, 'สแกนหลังปิดแถวไม่มีคำขอ Telegram/LINE ใด ๆ');
     }
 
     #[Test]
