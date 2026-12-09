@@ -4,6 +4,13 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-09",
   "observability": { "enabled": true },
+  "vars": {
+    // B3: the reverb container has NO database file (sqlite does not exist
+    // inside it) and no Redis — the config default CACHE_STORE=database makes
+    // Reverb crash on boot. In-memory array cache only; safe because this
+    // Worker runs a single container (max_instances: 1).
+    "CACHE_STORE": "array"
+  },
   "containers": [
     {
       "class_name": "ReverbContainer",
@@ -33,6 +40,11 @@
   "env": {
     "staging": {
       "name": "bot-fb-reverb-staging",
+      "vars": {
+        // Same as production (B3): no database file in the container, so the
+        // cache must stay in memory or boot crashes.
+        "CACHE_STORE": "array"
+      },
       "containers": [
         {
           "class_name": "ReverbContainer",

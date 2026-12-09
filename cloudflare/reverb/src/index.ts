@@ -21,6 +21,9 @@ export interface Env extends Record<string, unknown> {
 /** Port Reverb listens on inside the container (cloudflare/reverb/Dockerfile). */
 const CONTAINER_PORT = 8080;
 
+/** Methods that may carry a request body (everything else is bodyless). */
+const METHODS_WITH_BODY = new Set(["POST", "PUT", "PATCH"]);
+
 /** Keep the container awake for 10 minutes of idleness (matches the design). */
 const INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000;
 
@@ -155,14 +158,42 @@ export class ReverbContainer extends DurableObject<Env> {
       });
   }
 
+  /**
+   * Proxy into the container, retrying briefly while it boots.
+   *
+   * B1: the container port speaks plain HTTP, while the Worker receives
+   * `https://` requests (wss:// upgrades arrive as https too). Forwarding
+   * the original request as-is makes the runtime attempt TLS on port 8080
+   * and fail every attempt (503), so the URL is rewritten to `http:` while
+   * host/path/query and the upgrade headers stay untouched, and the original
+   * scheme is flagged via `X-Forwarded-Proto`.
+   *
+   * B1 (retry): a Request body cannot be read twice ("Cannot reconstruct a
+   * Request with a used body"), so the body is buffered ONCE below and every
+   * attempt builds a FRESH Request from the same immutable buffer.
+   */
   private async forwardWithRetry(request: Request): Promise<Response> {
     const timeoutMs = Math.max(0, Number(this.env.REVERB_FORWARD_TIMEOUT_MS ?? FORWARD_TIMEOUT_MS));
     const deadline = Date.now() + timeoutMs;
     let lastError: unknown = null;
 
+    const url = new URL(request.url);
+    const originalProto = url.protocol.replace(":", "");
+    url.protocol = "http:";
+    const headers = new Headers(request.headers);
+    headers.set("X-Forwarded-Proto", originalProto);
+    // Buffer once: ArrayBuffers are not consumed by Request construction,
+    // so retries can rebuild the request without touching a used body.
+    const body = METHODS_WITH_BODY.has(request.method) ? await request.arrayBuffer() : undefined;
+
     while (Date.now() < deadline) {
       try {
-        return await this.containerHandle().getTcpPort(CONTAINER_PORT).fetch(request);
+        const containerRequest = new Request(url, {
+          method: request.method,
+          headers,
+          body: body !== undefined && body.byteLength > 0 ? body : undefined,
+        });
+        return await this.containerHandle().getTcpPort(CONTAINER_PORT).fetch(containerRequest);
       } catch (error) {
         lastError = error;
         await new Promise((resolve) => setTimeout(resolve, RETRY_INTERVAL_MS));

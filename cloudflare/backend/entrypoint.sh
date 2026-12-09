@@ -125,6 +125,15 @@ fi
 # The realtime health snapshot store writes here on every scheduler tick.
 mkdir -p /var/www/html/storage/framework/health
 
+# B2: Cloudflare mounts /run as a FRESH tmpfs on every boot, so the build-time
+# `mkdir -p /run/nginx` (Dockerfile) is gone by the time supervisord starts
+# nginx — whose compiled-in pid path is /run/nginx/nginx.pid — and nginx
+# crash-loops until the directory exists. Recreate it at runtime.
+# Checked: php-fpm listens on TCP 127.0.0.1:9000 (no /run socket), supervisord
+# writes no pidfile under /run, and nothing else in the stack needs /run or
+# /tmp state at boot — /run/nginx is the only directory to recreate here.
+mkdir -p /run/nginx
+
 mkdir -p /etc/supervisor/conf.d
 render_conf > "$SUPERVISORD_CONF"
 

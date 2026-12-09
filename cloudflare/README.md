@@ -72,7 +72,10 @@ wrangler secret put REVERB_APP_KEY
 wrangler secret put REVERB_APP_SECRET
 ```
 vars: `REVERB_HOST` (= โดเมนตัวเอง), `REVERB_ALLOWED_ORIGINS` (= โดเมน frontend, hostname ล้วน),
-`REVERB_SCALING_ENABLED=false` (**ปิด** — ไม่มี Redis บน Cloudflare กัน reverb พยายามต่อ Redis pub/sub)
+`REVERB_SCALING_ENABLED=false` (**ปิด** — ไม่มี Redis บน Cloudflare กัน reverb พยายามต่อ Redis pub/sub),
+`CACHE_STORE=array` (**บังคับ B3** — container ของ reverb ไม่มีไฟล์ฐานข้อมูล ค่าปริยาย `database`
+ทำ Reverb crash ตอนบูต `Database file at path [.../database.sqlite] does not exist`; ใช้ cache ในหน่วยความจำ
+ได้เพราะ Worker นี้รัน container เดียว `max_instances: 1` — ประกาศไว้แล้วใน `wrangler.jsonc` ทั้ง production และ staging)
 หมายเหตุ `REVERB_SERVER`: ค่า default (`reverb`) ไม่ต้องตั้ง — ส่วน `REVERB_SERVER_HOST/PORT` ควบคุมพอร์ตภายใน container ซึ่ง Dockerfile จัดให้แล้ว
 
 ---
