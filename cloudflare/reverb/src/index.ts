@@ -188,7 +188,6 @@ export class ReverbContainer extends DurableObject<Env> {
    */
   private async forwardWithRetry(request: Request): Promise<Response> {
     const timeoutMs = Math.max(0, Number(this.env.REVERB_FORWARD_TIMEOUT_MS ?? FORWARD_TIMEOUT_MS));
-    const deadline = Date.now() + timeoutMs;
     let lastError: unknown = null;
 
     const url = new URL(request.url);
@@ -200,6 +199,10 @@ export class ReverbContainer extends DurableObject<Env> {
     // so a retry could rebuild the request without touching a used body.
     const hasBody = METHODS_WITH_BODY.has(request.method);
     const body = hasBody ? await request.arrayBuffer() : undefined;
+    // Q1: the retry/probe budget starts only AFTER the body upload finished,
+    // so a slow client upload cannot exhaust it before the readiness probe
+    // runs. Bodyless requests never await here, so their budget is unchanged.
+    const deadline = Date.now() + timeoutMs;
     const makeContainerRequest = () =>
       new Request(url, {
         method: request.method,
@@ -247,7 +250,11 @@ export class ReverbContainer extends DurableObject<Env> {
   private async waitForReady(deadline: number): Promise<boolean> {
     while (Date.now() < deadline) {
       try {
-        await this.containerHandle().getTcpPort(CONTAINER_PORT).fetch("http://container/up");
+        const res = await this.containerHandle().getTcpPort(CONTAINER_PORT).fetch("http://container/up");
+        // The probe body is never read: cancel it so the runtime does not
+        // keep the connection buffered (QA Minor). ANY answer counts as
+        // ready — reverb has no /up route.
+        void res.body?.cancel().catch(() => {});
         return true;
       } catch {
         // Port 8080 not listening yet (boot in progress) — keep polling.

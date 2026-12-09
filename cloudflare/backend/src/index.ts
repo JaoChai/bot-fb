@@ -220,7 +220,6 @@ export class BackendContainer extends DurableObject<Env> {
    */
   private async forwardWithRetry(request: Request): Promise<Response> {
     const timeoutMs = Math.max(0, Number(this.env.BACKEND_FORWARD_TIMEOUT_MS ?? FORWARD_TIMEOUT_MS));
-    const deadline = Date.now() + timeoutMs;
     let lastError: unknown = null;
 
     const url = new URL(request.url);
@@ -232,6 +231,11 @@ export class BackendContainer extends DurableObject<Env> {
     // so a retry could rebuild the request without touching a used body.
     const hasBody = METHODS_WITH_BODY.has(request.method);
     const body = hasBody ? await request.arrayBuffer() : undefined;
+    // Q1: the retry/probe budget starts only AFTER the body upload finished,
+    // so a slow client upload (e.g. a KB document over a slow link) cannot
+    // exhaust it before the readiness probe runs. Bodyless requests never
+    // await here, so their budget is unchanged.
+    const deadline = Date.now() + timeoutMs;
     const makeContainerRequest = () =>
       new Request(url, {
         method: request.method,
@@ -278,6 +282,9 @@ export class BackendContainer extends DurableObject<Env> {
     while (Date.now() < deadline) {
       try {
         const res = await this.containerPort().fetch("http://container/up");
+        // The probe body is never read: cancel it so the runtime does not
+        // keep the /up connection buffered (QA Minor).
+        void res.body?.cancel().catch(() => {});
         if (res.ok) {
           return true;
         }
