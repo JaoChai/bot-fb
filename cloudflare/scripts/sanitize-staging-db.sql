@@ -19,7 +19,11 @@
 --                                      job_batches, cache/cache_locks (payload
 --                                      aggregation + rate limit ต่อลูกค้า),
 --                                      sessions/personal_access_tokens/
---                                      password_reset_tokens (QA N2 — ไม่แตะ users)
+--                                      password_reset_tokens (QA N2 — ไม่แตะ users),
+--                                      ตาราง legacy/backup ที่มีเฉพาะบน production
+--                                      (verified_payment_events, checkout_sessions,
+--                                      checkout_consent_acceptances และอีก 6 — ดู
+--                                      รายละเอียดข้าง TRUNCATE)
 --
 -- GUARD (fail-closed): ต้องมีตาราง sentinel `cloudflare_staging_guard` ที่มี
 -- แถวค่า 'cf-staging' เท่านั้น จึงจะรันต่อ ตารางนี้สร้าง "เฉพาะ" บน branch
@@ -133,6 +137,22 @@ SET line_channel_access_token = NULL,
 --          เดิมยังใช้ยืนยันตัวตนบน staging ได้) — ไม่แตะ users (QA N2: ข้อมูล
 --          แอดมิน, ตั้งค่าใหม่เองได้) — ทั้งสามตารางไม่มี FK ออก/เข้า (sessions.user_id
 --          เป็น index ล้วน, personal_access_tokens เป็น morphs) จึง TRUNCATE รวมได้
+--      ตาราง legacy/backup ที่มี "เฉพาะบน production จริง" ไม่ได้ถูกสร้างจาก
+--          migrations ปัจจุบัน (เจอตอนรันจริงบน Neon 2026-12-09 — transaction
+--          ก่อนหน้า abort ที่ verified_payment_events) ที่อ้าง FK ถึงข้อมูลลูกค้า
+--          หรือเก็บ token/secret/ข้อความลูกค้า ต้อง TRUNCATE ในคำสั่งเดียวกัน:
+--          verified_payment_events (FK→messages/conversations/orders/...),
+--          checkout_sessions (FK→conversations/messages),
+--          checkout_consent_acceptances (FK→messages),
+--          conversations_backup_20261123_notes (memory_notes ลูกค้า),
+--          failed_jobs_backup_20261029 (payload งาน), 
+--          bots_backup_20261019_handover_msg (token/secret/webhook_url),
+--          personal_access_tokens_backup_20261030_testlock (token),
+--          cache_locks_backup_20261113_stale_schedule (lock keys),
+--          commerce_safety_shadow_observations (reason อาจอ้างข้อความลูกค้า),
+--          payment_effects (FK→verified_payment_events — งานส่งต่อ payment event)
+--          (ห้ามใช้ CASCADE — ถ้าเจอตารางที่อ้างถึงกันไม่ครบให้ error ชัด ๆ
+--          แล้วเพิ่มชื่อเข้าลิสต์นี้ ไม่ลามลบเงียบ ๆ)
 -- ---------------------------------------------------------------------------
 TRUNCATE TABLE
     messages,
@@ -160,7 +180,17 @@ TRUNCATE TABLE
     cache_locks,
     sessions,
     personal_access_tokens,
-    password_reset_tokens;
+    password_reset_tokens,
+    verified_payment_events,
+    checkout_sessions,
+    checkout_consent_acceptances,
+    conversations_backup_20261123_notes,
+    failed_jobs_backup_20261029,
+    bots_backup_20261019_handover_msg,
+    personal_access_tokens_backup_20261030_testlock,
+    cache_locks_backup_20261113_stale_schedule,
+    commerce_safety_shadow_observations,
+    payment_effects;
 
 -- 6b. jobs: ล้างงาน production ที่โคลนมา (กัน worker staging เผลอประมวลผล
 --     งานจริง เช่น ส่งข้อความ/คิว LLM)
@@ -219,6 +249,26 @@ SELECT 'sessions_remaining', count(*) FROM sessions
 UNION ALL
 SELECT 'personal_access_tokens_remaining', count(*) FROM personal_access_tokens
 UNION ALL
-SELECT 'password_reset_tokens_remaining', count(*) FROM password_reset_tokens;
+SELECT 'password_reset_tokens_remaining', count(*) FROM password_reset_tokens
+UNION ALL
+SELECT 'verified_payment_events_remaining', count(*) FROM verified_payment_events
+UNION ALL
+SELECT 'checkout_sessions_remaining', count(*) FROM checkout_sessions
+UNION ALL
+SELECT 'checkout_consent_acceptances_remaining', count(*) FROM checkout_consent_acceptances
+UNION ALL
+SELECT 'conversations_backup_notes_remaining', count(*) FROM conversations_backup_20261123_notes
+UNION ALL
+SELECT 'failed_jobs_backup_remaining', count(*) FROM failed_jobs_backup_20261029
+UNION ALL
+SELECT 'bots_backup_handover_remaining', count(*) FROM bots_backup_20261019_handover_msg
+UNION ALL
+SELECT 'personal_access_tokens_backup_remaining', count(*) FROM personal_access_tokens_backup_20261030_testlock
+UNION ALL
+SELECT 'cache_locks_backup_remaining', count(*) FROM cache_locks_backup_20261113_stale_schedule
+UNION ALL
+SELECT 'commerce_safety_shadow_remaining', count(*) FROM commerce_safety_shadow_observations
+UNION ALL
+SELECT 'payment_effects_remaining', count(*) FROM payment_effects;
 
 COMMIT;
