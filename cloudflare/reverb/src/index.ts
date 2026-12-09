@@ -178,6 +178,13 @@ export class ReverbContainer extends DurableObject<Env> {
    * with a body (POST/PUT/PATCH — broadcast events) are never resent: a
    * duplicate could broadcast an event twice. Bodyless requests (GET probes,
    * WebSocket upgrades) keep the boot-time retry loop.
+   *
+   * P1 (cold start): before that single send, a request with a body first
+   * waits in waitForReady() until the container port answers at all, so a
+   * broadcast arriving during the boot window is delivered once Reverb is
+   * listening instead of failing immediately. If the container never becomes
+   * ready within the timeout budget, the 503 goes out WITHOUT the request
+   * being sent at all.
    */
   private async forwardWithRetry(request: Request): Promise<Response> {
     const timeoutMs = Math.max(0, Number(this.env.REVERB_FORWARD_TIMEOUT_MS ?? FORWARD_TIMEOUT_MS));
@@ -202,6 +209,12 @@ export class ReverbContainer extends DurableObject<Env> {
       });
 
     if (hasBody) {
+      // P1: wait for the port to answer first, then send the body request
+      // exactly once. On timeout the request is never sent (503 as before).
+      if (!(await this.waitForReady(deadline))) {
+        console.error("reverb container not ready in time; request with a body not sent (P1)");
+        return Response.json({ error: "reverb container unavailable" }, { status: 503 });
+      }
       try {
         return await this.containerHandle().getTcpPort(CONTAINER_PORT).fetch(makeContainerRequest());
       } catch (error) {
@@ -221,6 +234,27 @@ export class ReverbContainer extends DurableObject<Env> {
 
     console.error("reverb container unavailable after retries", lastError);
     return Response.json({ error: "reverb container unavailable" }, { status: 503 });
+  }
+
+  /**
+   * Poll the container port until it answers HTTP at all (P1). Reverb has no
+   * /up health route (see Dockerfile), so ANY response — e.g. the 404 for the
+   * probe — proves the server is listening and will accept the request, while
+   * a thrown fetch means the boot has not bound port 8080 yet. `deadline` is
+   * the same budget the bodyless retry loop uses; on timeout the caller
+   * answers 503 without sending the pending request with a body.
+   */
+  private async waitForReady(deadline: number): Promise<boolean> {
+    while (Date.now() < deadline) {
+      try {
+        await this.containerHandle().getTcpPort(CONTAINER_PORT).fetch("http://container/up");
+        return true;
+      } catch {
+        // Port 8080 not listening yet (boot in progress) — keep polling.
+      }
+      await new Promise((resolve) => setTimeout(resolve, RETRY_INTERVAL_MS));
+    }
+    return false;
   }
 
   /**
