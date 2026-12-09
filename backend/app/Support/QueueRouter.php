@@ -30,6 +30,14 @@ class QueueRouter
      */
     public static function connection(): ?string
     {
+        // No-Redis baseline (Cloudflare): the default IS the database queue, so
+        // skip the gate entirely instead of paying a Redis connect timeout on
+        // every dispatch. `=== 'database'` (not `!== 'redis'`) keeps `sync`
+        // behaviour unchanged.
+        if (config('queue.default') === 'database') {
+            return null;
+        }
+
         return app(RedisHealthGate::class)->isRedisUp() ? null : 'database';
     }
 
