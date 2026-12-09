@@ -1,0 +1,20 @@
+{
+  "name": "bot-fb-cloudflare-frontend",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "sync:headers": "cp -f _headers ../../frontend/dist/_headers",
+    "dev": "npm run sync:headers && wrangler dev",
+    "deploy": "npm run sync:headers && wrangler deploy",
+    "deploy:staging": "npm run sync:headers && wrangler deploy --env staging"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4",
+    "vitest": "^4.0.18",
+    "wrangler": "^4"
+  }
+}
