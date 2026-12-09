@@ -1,0 +1,26 @@
+// Cloudflare Worker สำหรับหน้าเว็บ React ของ bot-fb (www.botjao.com)
+// Deploy: `npm run deploy` (production) / `npm run deploy:staging` (staging)
+// ค่า API/WS ของหน้าเว็บ (cf-api / cf-ws .botjao.com หรือ production) ผูกตอน
+// build ของ frontend/ ผ่าน env VITE_API_URL, VITE_REVERB_HOST, VITE_REVERB_PORT,
+// VITE_REVERB_SCHEME, VITE_REVERB_APP_KEY (โค้ด frontend/ อ่านจาก import.meta.env อยู่แล้ว)
+{
+  "name": "bot-fb-frontend",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-09",
+  "assets": {
+    // ผล build ของหน้าเว็บ React เดิม (`npm --prefix frontend run build`)
+    "directory": "../../frontend/dist",
+    "binding": "ASSETS",
+    // เส้นทางที่ไม่ตรงไฟล์ → คืน index.html (SPA fallback เหมือน server.js เดิม)
+    "not_found_handling": "single-page-application",
+    // เฉพาะ /health เข้า Worker; ไฟล์ static อื่น (รวม /assets/*) serve โดยตรง
+    "run_worker_first": ["/health"]
+  },
+  "env": {
+    "staging": {
+      "name": "bot-fb-frontend-staging"
+      // Custom domain cf-app.botjao.com ผูกตอน deploy ของ Phase 3 (DevOps)
+      // เช่น: "routes": [{ "pattern": "cf-app.botjao.com", "custom_domain": true }]
+    }
+  }
+}

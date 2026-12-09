@@ -1,0 +1,5 @@
+# Header rules ของ Workers Static Assets (ก๊อปเข้า frontend/dist ด้วย `npm run sync:headers`)
+# HTML/index ได้ default ของ Cloudflare: public, max-age=0, must-revalidate + ETag
+# = revalidate ทุกครั้ง เหมือน no-cache ใน server.js เดิม
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
