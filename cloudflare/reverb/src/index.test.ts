@@ -122,6 +122,9 @@ describe("ReverbContainer", () => {
 
   it("keeps serving traffic while arming keeps failing and arms again when it recovers", async () => {
     const { container, portFetch } = fakeContainer(); // running: true
+    // The real monitor() stays pending until the container stops; an
+    // instantly-resolving fake would simulate a container exit mid-test.
+    container.monitor.mockReturnValue(new Promise<void>(() => {}));
     container.setInactivityTimeout
       .mockRejectedValueOnce(new Error("arm failed")) // constructor attempt
       .mockRejectedValueOnce(new Error("arm failed")); // first request retry

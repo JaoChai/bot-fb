@@ -42,16 +42,23 @@ export class ReverbContainer extends DurableObject<Env> {
   /** Shared startup promise so concurrent upgrades start the container once. */
   private startup?: Promise<void>;
   private monitorArmed = false;
+  /** Whether the container currently has an inactivity timeout armed (QA N4). */
+  private timeoutArmed = false;
+  /** Shared arming promise so concurrent requests re-arm the timeout once. */
+  private timeoutArming?: Promise<void>;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
 
     // Re-arm the inactivity timeout when the DO restarts while the container
     // is still running (deploy/eviction), so idle WS keep-alive still holds.
+    // A failure here must not break the DO — the next request retries (N4).
     const container = (this.ctx as ContainerState).container;
     if (container?.running) {
       void this.ctx.blockConcurrencyWhile(() =>
-        container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS),
+        this.armInactivityTimeout().catch((error: unknown) =>
+          console.error("reverb setInactivityTimeout failed at DO start (will retry on next request)", error),
+        ),
       );
     }
   }
@@ -67,6 +74,15 @@ export class ReverbContainer extends DurableObject<Env> {
 
     if (container.running) {
       this.armMonitor();
+      if (!this.timeoutArmed) {
+        // QA N4: a previous setInactivityTimeout failed after start() — retry
+        // now so the container never keeps running without a timeout. The
+        // container itself is healthy, so a failed re-arm is logged and the
+        // request still proceeds; the next request retries again.
+        await this.armInactivityTimeout().catch((error: unknown) =>
+          console.error("reverb setInactivityTimeout failed (will retry on next request)", error),
+        );
+      }
       return;
     }
 
@@ -81,13 +97,33 @@ export class ReverbContainer extends DurableObject<Env> {
         .finally(() => {
           this.startup = undefined;
           this.monitorArmed = false;
+          this.timeoutArmed = false;
         });
       // Re-arm the inactivity timeout AFTER every start: without it the
       // container stops "soon after the DO goes idle" (Cloudflare default),
       // cutting idle WebSocket connections far earlier than the 10-minute
       // window promised in the design.
-      await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
+      await this.armInactivityTimeout();
     }
+  }
+
+  /**
+   * Arm the inactivity timeout once per arming attempt (QA N4): concurrent
+   * callers share the promise, a success flips `timeoutArmed`, and any
+   * failure leaves it flipped off so a later request retries.
+   */
+  private armInactivityTimeout(): Promise<void> {
+    if (this.timeoutArming === undefined) {
+      this.timeoutArming = this.containerHandle()
+        .setInactivityTimeout(INACTIVITY_TIMEOUT_MS)
+        .then(() => {
+          this.timeoutArmed = true;
+        })
+        .finally(() => {
+          this.timeoutArming = undefined;
+        });
+    }
+    return this.timeoutArming;
   }
 
   private containerHandle(): ContainerHandle {
@@ -110,6 +146,7 @@ export class ReverbContainer extends DurableObject<Env> {
       .finally(() => {
         this.monitorArmed = false;
         this.startup = undefined;
+        this.timeoutArmed = false;
       });
   }
 

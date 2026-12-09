@@ -59,9 +59,10 @@ wrangler secret put TELEGRAM_ALERT_WEBHOOK_SECRET  # config/services.php (webhoo
 
 **Staging รอบแรกต้องขึ้นด้วย `ENABLE_SCHEDULER=false` + `ENABLE_QUEUE_WORKERS=false`** จนกว่าจะล้างข้อมูล
 ตาม §3 เสร็จแล้ว จึงค่อยตั้ง `true` และ restart container ถ้า `DB_URL` ชี้ผิดไป production จะชนระบบจริงทันที
-ชั้นกันที่สอง (entrypoint, fail-closed): เมื่อ `APP_ENV=staging` ขอเปิดงานพื้นหลัง entrypoint จะเช็คว่า DB ที่เชื่อมอยู่
-มี sentinel ตาราง `cloudflare_staging_guard` ค่า `cf-staging` หรือไม่ — ไม่มี = บังคับปิด scheduler/workers ทันที
-(เจอใน log เป็น `STAGING GUARD: ... forcing ... off`) **ห้ามสร้าง sentinel นี้บน production DB เด็ดขาด**
+ชั้นกันที่สอง (entrypoint, fail-closed): `APP_ENV` **ทุกค่าที่ไม่ใช่ `production`** (ไม่สนตัวพิมพ์ รวมค่าว่าง/ไม่ได้ตั้ง/พิมพ์ผิด
+เช่น `stagging`) ที่ขอเปิดงานพื้นหลัง entrypoint จะเช็คว่า DB ที่เชื่อมอยู่มี sentinel ตาราง `cloudflare_staging_guard`
+ค่า `cf-staging` หรือไม่ — ไม่มี = บังคับปิด scheduler/workers ทันที (เจอใน log เป็น `GUARD: ... forcing ... off`)
+ส่วน `APP_ENV=production` ไม่ต้องมี sentinel ทำงานตาม flag เดิม **ห้ามสร้าง sentinel นี้บน production DB เด็ดขาด**
 
 ### `bot-fb-reverb` (และ `-staging`)
 ```sh
