@@ -5,7 +5,7 @@
 
 | Worker | โดเมน | หน้าที่ | Container |
 |---|---|---|---|
-| `bot-fb-frontend` | `www.botjao.com` | Static Assets + SPA fallback + `/health` (Task 3, แยก branch) | ไม่มี |
+| `bot-fb-frontend` | `www.botjao.com` | Static Assets + SPA fallback + `/health` (Task 3, รวม branch มาแล้ว) | ไม่มี |
 | `bot-fb-backend` | `api.botjao.com` | HTTP router ทุก path → container:8080 + Cron `* * * * *` keep-warm | `basic` (1 GiB RAM) |
 | `bot-fb-reverb` | `ws.botjao.com` | WebSocket upgrade + REST probe → container:8080 | `lite` (256 MiB RAM) |
 
@@ -93,7 +93,7 @@ npm install
 npx wrangler deploy -e staging
 npx wrangler deploy
 
-# Frontend (Task 3 — อยู่บน branch feat/cloudflare-frontend)
+# Frontend (Task 3 — รวมใน branch นี้แล้ว)
 cd ../frontend
 npm install && npx wrangler deploy -e staging
 ```
