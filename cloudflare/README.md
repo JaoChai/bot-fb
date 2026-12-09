@@ -136,10 +136,23 @@ psql "$STAGING_DB_URL" -c "CREATE TABLE cloudflare_staging_guard (marker text NO
 #      slip_verifications, account_deliveries(+items), injection_attempts_log, rag_cache,
 #      reply_phase_timings, activity_logs, notifications, idempotency_keys,
 #      failed_jobs, job_batches, cache, cache_locks, jobs
+#      sessions, personal_access_tokens, password_reset_tokens (QA N2 — ไม่แตะ users)
 #      (ชื่อตาราง/คอลัมน์ตรวจจาก migrations จริง; qa_evaluation_logs และ second_ai_logs
 #      ถูก migration ลบทิ้งไปแล้วจึงไม่อยู่ในรายการ)
 psql "$STAGING_DB_URL" -v ON_ERROR_STOP=1 -f cloudflare/scripts/sanitize-staging-db.sql
 # 4) ตรวจ: SELECT verification ท้ายสคริปต์ต้องเป็น 0 ทุกแถว
+# 5) ก่อนทดสอบข้อความเข้า (QA N3): สร้าง webhook URL ใหม่ให้บอททดสอบก่อนเสมอ —
+#    sanitize ตั้ง bots.webhook_url = NULL แล้ว และ controller ขาเข้าทุกช่องทางหาบอทจาก
+#    คอลัมน์นี้ (Bot::where('webhook_url', …) ใน LINEWebhookController / FacebookWebhookController /
+#    TelegramWebhookController) บอทที่ webhook_url เป็น NULL จะรับข้อความเข้าไม่ได้เลย
+#    วิธี (จากโค้ดจริง ไม่ใช่การเดา): ใส่ credentials บอททดสอบกลับเข้ามาก่อน (sanitize ล้าง
+#    channel_access_token/channel_secret ทิ้ง) แล้วเรียก POST /api/bots/{bot}/regenerate-webhook
+#    (routes/api.php:136 → BotController::regenerateWebhook) ซึ่งสร้าง URL ใหม่ด้วย
+#    generateWebhookUrl(): config('app.url') + /api/webhook/ + Str::random(32)
+#    (telegram ใช้ /api/webhook/telegram/) — ตั้ง secret APP_URL ให้ตรงโดเมน staging ก่อน
+#    Telegram: regenerateWebhook เรียก setupTelegramWebhook() ยิง setWebhook ให้ Telegram เอง
+#    เมื่อมี channel_access_token; LINE/Facebook: เอา URL ใหม่ไปตั้งที่ LINE Developers Console /
+#    Meta App dashboard เอง (ระบบไม่ยิงลงทะเบียนให้ช่องทางนี้)
 ```
 สคริปต์ยืนยันแล้วบน Postgres จำลอง (pgvector, schema จาก `php artisan migrate` จริง): ล้าง/ทำให้ระบุตัว
 ไม่ได้ครบทุกตาราง (verification เหลือ 0 ทุกแถว), guard abort เมื่อชื่อ DB มีคำว่า prod / ไม่มี sentinel /

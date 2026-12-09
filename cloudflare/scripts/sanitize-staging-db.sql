@@ -17,7 +17,9 @@
 --                                      follow-up/aggregation/lease, คำสั่งซื้อ/สลิป,
 --                                      log ที่เก็บข้อความลูกค้า, failed_jobs,
 --                                      job_batches, cache/cache_locks (payload
---                                      aggregation + rate limit ต่อลูกค้า)
+--                                      aggregation + rate limit ต่อลูกค้า),
+--                                      sessions/personal_access_tokens/
+--                                      password_reset_tokens (QA N2 — ไม่แตะ users)
 --
 -- GUARD (fail-closed): ต้องมีตาราง sentinel `cloudflare_staging_guard` ที่มี
 -- แถวค่า 'cf-staging' เท่านั้น จึงจะรันต่อ ตารางนี้สร้าง "เฉพาะ" บน branch
@@ -126,6 +128,11 @@ SET line_channel_access_token = NULL,
 --      idempotency_keys : response_payload webhook (มีไอดี LINE/ผู้ส่ง)
 --      failed_jobs + job_batches : payload งานที่มีข้อความลูกค้า
 --      cache + cache_locks : pending aggregation payloads + rate limit keys
+--      sessions + personal_access_tokens + password_reset_tokens : session/API
+--          token/reset token ของผู้ใช้จริงที่โคลนมา (กัน session หรือ token
+--          เดิมยังใช้ยืนยันตัวตนบน staging ได้) — ไม่แตะ users (QA N2: ข้อมูล
+--          แอดมิน, ตั้งค่าใหม่เองได้) — ทั้งสามตารางไม่มี FK ออก/เข้า (sessions.user_id
+--          เป็น index ล้วน, personal_access_tokens เป็น morphs) จึง TRUNCATE รวมได้
 -- ---------------------------------------------------------------------------
 TRUNCATE TABLE
     messages,
@@ -150,7 +157,10 @@ TRUNCATE TABLE
     failed_jobs,
     job_batches,
     cache,
-    cache_locks;
+    cache_locks,
+    sessions,
+    personal_access_tokens,
+    password_reset_tokens;
 
 -- 6b. jobs: ล้างงาน production ที่โคลนมา (กัน worker staging เผลอประมวลผล
 --     งานจริง เช่น ส่งข้อความ/คิว LLM)
@@ -203,6 +213,12 @@ SELECT 'job_batches_remaining', count(*) FROM job_batches
 UNION ALL
 SELECT 'cache_rows_remaining', count(*) FROM cache
 UNION ALL
-SELECT 'jobs_remaining', count(*) FROM jobs;
+SELECT 'jobs_remaining', count(*) FROM jobs
+UNION ALL
+SELECT 'sessions_remaining', count(*) FROM sessions
+UNION ALL
+SELECT 'personal_access_tokens_remaining', count(*) FROM personal_access_tokens
+UNION ALL
+SELECT 'password_reset_tokens_remaining', count(*) FROM password_reset_tokens;
 
 COMMIT;
