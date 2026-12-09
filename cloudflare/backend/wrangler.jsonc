@@ -36,6 +36,12 @@
   "env": {
     "staging": {
       "name": "bot-fb-backend-staging",
+      // FILESYSTEM_DISK=local (temporary): no R2 keys exist for staging, so
+      // uploads go to the container's local disk and are LOST on container
+      // restart — acceptable for staging tests only. Production must keep r2
+      // (its value is attached separately and untouched here; the boot guard
+      // refuses any other value when APP_ENV=production).
+      "vars": { "FILESYSTEM_DISK": "local" },
       "triggers": { "crons": ["* * * * *"] },
       "containers": [
         {

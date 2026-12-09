@@ -43,7 +43,7 @@ wrangler secret put TELEGRAM_ALERT_WEBHOOK_SECRET  # config/services.php (webhoo
 | `QUEUE_CONNECTION` | `database` | `database` |
 | `CACHE_STORE` | `database` | `database` |
 | `SESSION_DRIVER` | `database` | `database` |
-| `FILESYSTEM_DISK` | `r2` | `r2` (**บังคับ** — boot guard ปฏิเสธค่าอื่นเมื่อ APP_ENV=production) |
+| `FILESYSTEM_DISK` | `local` (**ชั่วคราว** — ไม่มีกุญแจ R2 ของ staging ตอนนี้ ตั้งใน `wrangler.jsonc` env.staging ไฟล์อยู่บนดิสก์ container และ**หายเมื่อ container รีสตาร์ต** ยอมรับได้เฉพาะ staging) | `r2` (**บังคับ** — boot guard ปฏิเสธค่าอื่นเมื่อ APP_ENV=production) |
 | `CACHE_PREFIX` | `botfb_cf_staging_` | `botfb_cf_` (กันชน key กับ Railway ช่วง parallel) |
 | `APP_ENV` | `staging` | `production` |
 | `APP_DEBUG` | `true` | `false` |
