@@ -330,6 +330,23 @@ describe("cold-start readiness before body requests (P1)", () => {
     return portFetch.mock.calls.filter(([input]) => typeof input !== "string").length;
   }
 
+  /** A stream that delivers `chunks` pieces over roughly `totalMs` ms. */
+  function slowBody(totalMs: number, chunks: number): ReadableStream<Uint8Array> {
+    const encoder = new TextEncoder();
+    let sent = 0;
+    return new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (sent >= chunks) {
+          controller.close();
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, totalMs / chunks));
+        controller.enqueue(encoder.encode("chunk"));
+        sent += 1;
+      },
+    });
+  }
+
   it("waits for /up to answer 200 before the one POST, which is still sent exactly once (P1)", async () => {
     const { container, portFetch } = fakeContainer();
     container.running = false;
@@ -393,5 +410,34 @@ describe("cold-start readiness before body requests (P1)", () => {
     expect(res.status).toBe(503);
     expect(probes).toBeGreaterThan(0); // probed until the deadline, not a blind 503
     expect(countPostCalls(portFetch)).toBe(0); // the webhook never reached the container
+  });
+
+  it("starts the probe budget only after a slow client upload finishes (Q1)", async () => {
+    const { container, portFetch } = fakeContainer(); // running: true — the container is awake
+    portFetch.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/up")) return new Response("OK");
+      return new Response("accepted");
+    });
+    // The upload itself takes ~400ms — longer than the 300ms budget. The
+    // buggy code set the budget BEFORE reading the body, so it was already
+    // exhausted when the probe would run: 503 even though the container is
+    // awake (e.g. a slow KB document upload).
+    const env = { BACKEND_FORWARD_TIMEOUT_MS: "300" } as unknown as Env;
+    const instance = new BackendContainer(fakeCtx(container), env);
+
+    const init = {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: slowBody(400, 5),
+      // Node/undici requires this when the body is a stream.
+      duplex: "half",
+    } as unknown as RequestInit;
+    const res = await instance.fetch(new Request(`${BASE_URL}/api/kb/documents`, init));
+
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("accepted");
+    expect(countPostCalls(portFetch)).toBe(1); // exactly one POST into the container (R1)
+    expect(container.start).not.toHaveBeenCalled(); // it never slept
   });
 });
