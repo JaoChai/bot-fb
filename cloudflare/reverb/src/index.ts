@@ -82,6 +82,11 @@ export class ReverbContainer extends DurableObject<Env> {
           this.startup = undefined;
           this.monitorArmed = false;
         });
+      // Re-arm the inactivity timeout AFTER every start: without it the
+      // container stops "soon after the DO goes idle" (Cloudflare default),
+      // cutting idle WebSocket connections far earlier than the 10-minute
+      // window promised in the design.
+      await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
     }
   }
 
@@ -109,7 +114,7 @@ export class ReverbContainer extends DurableObject<Env> {
   }
 
   private async forwardWithRetry(request: Request): Promise<Response> {
-    const timeoutMs = Math.max(0, Number(this.env.BACKEND_FORWARD_TIMEOUT_MS ?? FORWARD_TIMEOUT_MS));
+    const timeoutMs = Math.max(0, Number(this.env.REVERB_FORWARD_TIMEOUT_MS ?? FORWARD_TIMEOUT_MS));
     const deadline = Date.now() + timeoutMs;
     let lastError: unknown = null;
 

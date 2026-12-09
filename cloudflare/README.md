@@ -48,9 +48,15 @@ wrangler secret put REVERB_APP_SECRET
 | `SANCTUM_STATEFUL_DOMAINS` | `cf-app.botjao.com` | `www.botjao.com` |
 | `REVERB_HOST` | `cf-ws.botjao.com` | `ws.botjao.com` |
 | `REVERB_ALLOWED_ORIGINS` | `cf-app.botjao.com` | `www.botjao.com` |
-| `ENABLE_SCHEDULER` | `true` | `false` จนถึง Phase 5 cutover → `true` |
-| `ENABLE_QUEUE_WORKERS` | `true` | `false` จนถึง Phase 5 cutover → `true` |
+| `ENABLE_SCHEDULER` | **`false` รอบแรก** (เปิดหลัง sanitize เสร็จ — ด้านล่าง) | `false` จนถึง Phase 5 cutover → `true` |
+| `ENABLE_QUEUE_WORKERS` | **`false` รอบแรก** (เปิดหลัง sanitize เสร็จ — ด้านล่าง) | `false` จนถึง Phase 5 cutover → `true` |
 | `RUN_MIGRATIONS_ON_BOOT` | `false` | `false` (migrate รันเองด้วย `wrangler` exec ตอน deploy schema) |
+
+**Staging รอบแรกต้องขึ้นด้วย `ENABLE_SCHEDULER=false` + `ENABLE_QUEUE_WORKERS=false`** จนกว่าจะล้างข้อมูล
+ตาม §3 เสร็จแล้ว จึงค่อยตั้ง `true` และ restart container ถ้า `DB_URL` ชี้ผิดไป production จะชนระบบจริงทันที
+ชั้นกันที่สอง (entrypoint, fail-closed): เมื่อ `APP_ENV=staging` ขอเปิดงานพื้นหลัง entrypoint จะเช็คว่า DB ที่เชื่อมอยู่
+มี sentinel ตาราง `cloudflare_staging_guard` ค่า `cf-staging` หรือไม่ — ไม่มี = บังคับปิด scheduler/workers ทันที
+(เจอใน log เป็น `STAGING GUARD: ... forcing ... off`) **ห้ามสร้าง sentinel นี้บน production DB เด็ดขาด**
 
 ### `bot-fb-reverb` (และ `-staging`)
 ```sh

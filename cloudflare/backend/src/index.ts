@@ -106,6 +106,10 @@ export class BackendContainer extends DurableObject<Env> {
           this.startup = undefined;
           this.monitorArmed = false;
         });
+      // Re-arm the inactivity timeout AFTER every start: without it the
+      // container stops "soon after the DO goes idle" (Cloudflare default),
+      // which would sleep the container between cron keep-warm ticks.
+      await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
     }
   }
 

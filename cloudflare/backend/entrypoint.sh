@@ -8,12 +8,20 @@
 #                             [program:queue-worker-fast]
 #   RUN_MIGRATIONS_ON_BOOT -> runs `php artisan migrate --force` before boot
 #
-# Boot guard: APP_ENV=production refuses to boot unless FILESYSTEM_DISK=r2.
-# The container disk is ephemeral — uploads written to local disk would be
-# lost on every restart/sleep.
+# Boot guard: APP_ENV=production (case-insensitive) refuses to boot unless
+# FILESYSTEM_DISK=r2. The container disk is ephemeral — uploads written to
+# local disk would be lost on every restart/sleep.
+#
+# Staging guard (fail-closed): when APP_ENV=staging asks for background work
+# (ENABLE_SCHEDULER/ENABLE_QUEUE_WORKERS), the connected database must prove
+# it is the sanitized cf-staging branch by containing the sentinel table
+# `cloudflare_staging_guard` with the row value 'cf-staging'. Without it the
+# flags are FORCED OFF, so a staging container accidentally pointed at
+# production can never start its scheduler or queue workers.
 #
 # DRY_RUN=1 renders the supervisord config into $DRY_RUN_OUT and exits 0
-# without touching artisan or starting anything (used by tests/entrypoint.test.sh).
+# without touching artisan or starting anything (used by tests/entrypoint.test.sh;
+# DRY_RUN_SENTINEL_PRESENT=1 injects a present sentinel).
 #
 # Env forwarding: the Worker passes secrets/vars into the container via the
 # Durable Object Container API start({ env }) — see src/index.ts. This script
@@ -32,6 +40,20 @@ flag_is_true() {
     esac
 }
 
+# APP_ENV is matched case-insensitively ("Production", "STAGING", ... count).
+APP_ENV_LC="$(printf '%s' "${APP_ENV:-}" | tr '[:upper:]' '[:lower:]')"
+
+# The connected DB proves it is the sanitized staging branch. Any failure
+# (artisan error, DB unreachable, table missing, row missing) counts as absent.
+staging_sentinel_present() {
+    if [ "${DRY_RUN:-}" = "1" ]; then
+        [ "${DRY_RUN_SENTINEL_PRESENT:-}" = "1" ]
+        return
+    fi
+    php artisan tinker --execute="echo (Schema::hasTable('cloudflare_staging_guard') && DB::table('cloudflare_staging_guard')->where('marker', 'cf-staging')->exists()) ? 'cf-staging-guard-present' : 'cf-staging-guard-missing';" 2>/dev/null \
+        | grep -q "cf-staging-guard-present"
+}
+
 SCHEDULER_AUTOSTART=false
 QUEUE_WORKERS_AUTOSTART=false
 RUN_MIGRATIONS=false
@@ -41,10 +63,25 @@ if flag_is_true "${ENABLE_QUEUE_WORKERS:-}"; then QUEUE_WORKERS_AUTOSTART=true; 
 if flag_is_true "${RUN_MIGRATIONS_ON_BOOT:-}"; then RUN_MIGRATIONS=true; fi
 
 # Fail-closed guard: never write uploads to the ephemeral container disk.
-if [ "${APP_ENV:-}" = "production" ] && [ "${FILESYSTEM_DISK:-}" != "r2" ]; then
+if [ "$APP_ENV_LC" = "production" ] && [ "${FILESYSTEM_DISK:-}" != "r2" ]; then
     echo "FATAL: APP_ENV=production requires FILESYSTEM_DISK=r2 (got '${FILESYSTEM_DISK:-unset}')." >&2
     echo "The container disk is ephemeral; uploads would be lost on restart. Refusing to boot." >&2
     exit 1
+fi
+
+# Fail-closed staging guard: background work only with the sentinel present.
+STAGING_GUARD="n/a"
+if [ "$APP_ENV_LC" = "staging" ] \
+    && { [ "$SCHEDULER_AUTOSTART" = "true" ] || [ "$QUEUE_WORKERS_AUTOSTART" = "true" ]; }; then
+    if staging_sentinel_present; then
+        STAGING_GUARD="ok"
+    else
+        STAGING_GUARD="missing"
+        SCHEDULER_AUTOSTART=false
+        QUEUE_WORKERS_AUTOSTART=false
+        echo "STAGING GUARD: sentinel table cloudflare_staging_guard with marker 'cf-staging' NOT found in the connected DB." >&2
+        echo "STAGING GUARD: forcing ENABLE_SCHEDULER/ENABLE_QUEUE_WORKERS off (fail-closed)." >&2
+    fi
 fi
 
 render_conf() {
@@ -61,7 +98,7 @@ if [ "${DRY_RUN:-}" = "1" ]; then
     fi
     mkdir -p "$DRY_RUN_OUT"
     render_conf > "$DRY_RUN_OUT/supervisord.conf"
-    echo "entrypoint dry-run: scheduler_autostart=$SCHEDULER_AUTOSTART queue_workers_autostart=$QUEUE_WORKERS_AUTOSTART run_migrations=$RUN_MIGRATIONS filesystem_guard=ok"
+    echo "entrypoint dry-run: scheduler_autostart=$SCHEDULER_AUTOSTART queue_workers_autostart=$QUEUE_WORKERS_AUTOSTART run_migrations=$RUN_MIGRATIONS filesystem_guard=ok staging_guard=$STAGING_GUARD"
     echo "entrypoint dry-run: wrote $DRY_RUN_OUT/supervisord.conf"
     exit 0
 fi
