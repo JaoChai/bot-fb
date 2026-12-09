@@ -4,13 +4,14 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-09",
   "observability": { "enabled": true },
-  // The Dockerfile builds from the REPOSITORY ROOT (backend/ paths in COPY),
-  // with cloudflare/reverb/Dockerfile.dockerignore keeping .env and junk out.
-  "image_build_context": "../..",
   "containers": [
     {
       "class_name": "ReverbContainer",
       "image": "./Dockerfile",
+      // The Dockerfile builds from the REPOSITORY ROOT (backend/ paths in COPY),
+      // with cloudflare/reverb/Dockerfile.dockerignore keeping .env and junk
+      // out. This field belongs inside each containers[] entry.
+      "image_build_context": "../..",
       "instance_type": "lite",
       "max_instances": 1
     }
@@ -32,11 +33,11 @@
   "env": {
     "staging": {
       "name": "bot-fb-reverb-staging",
-      "image_build_context": "../..",
       "containers": [
         {
           "class_name": "ReverbContainer",
           "image": "./Dockerfile",
+          "image_build_context": "../..",
           "instance_type": "lite",
           "max_instances": 1
         }

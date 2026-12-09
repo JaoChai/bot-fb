@@ -7,13 +7,14 @@
   // Cron keep-warm: ping GET /up inside the container every minute so LINE
   // webhooks never hit a cold start (see src/index.ts scheduled()).
   "triggers": { "crons": ["* * * * *"] },
-  // The Dockerfile builds from the REPOSITORY ROOT (backend/ paths in COPY),
-  // with cloudflare/backend/Dockerfile.dockerignore keeping .env and junk out.
-  "image_build_context": "../..",
   "containers": [
     {
       "class_name": "BackendContainer",
       "image": "./Dockerfile",
+      // The Dockerfile builds from the REPOSITORY ROOT (backend/ paths in COPY),
+      // with cloudflare/backend/Dockerfile.dockerignore keeping .env and junk
+      // out. This field belongs inside each containers[] entry.
+      "image_build_context": "../..",
       "instance_type": "basic",
       "max_instances": 1
     }
@@ -36,11 +37,11 @@
     "staging": {
       "name": "bot-fb-backend-staging",
       "triggers": { "crons": ["* * * * *"] },
-      "image_build_context": "../..",
       "containers": [
         {
           "class_name": "BackendContainer",
           "image": "./Dockerfile",
+          "image_build_context": "../..",
           "instance_type": "basic",
           "max_instances": 1
         }
