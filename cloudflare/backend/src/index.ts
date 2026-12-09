@@ -1,0 +1,202 @@
+// Worker router for the bot-fb backend on Cloudflare (api.botjao.com).
+//
+// Every HTTP request is forwarded to a singleton `BackendContainer` Durable
+// Object ("primary"), which proxies it into the PHP container on port 8080.
+// A Cron Trigger (`* * * * *`) calls `scheduled()` below, which pings
+// `GET /up` inside the container to keep it warm (LINE webhook cold-start
+// cut-off is ~1.8s — a cold container would eat that budget).
+//
+// Uses the Durable Object Container API (the `@cloudflare/containers`
+// Container class is deprecated):
+//   - start(): https://developers.cloudflare.com/containers/api/durable-object-container/#start
+//   - getTcpPort(): .../#gettcpport
+//   - setInactivityTimeout(): .../#setinactivitytimeout
+
+import { DurableObject } from "cloudflare:workers";
+
+export interface Env extends Record<string, unknown> {
+  /** Durable Object namespace bound to BackendContainer. */
+  CONTAINER: DurableObjectNamespace<BackendContainer>;
+}
+
+/** Port nginx listens on inside the container (cloudflare/backend/Dockerfile). */
+const CONTAINER_PORT = 8080;
+
+/** Keep the container awake for 10 minutes of idleness; the cron re-arms it. */
+const INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000;
+
+/** How long an incoming request may wait for the container to boot (ms). */
+const FORWARD_TIMEOUT_MS = 10_000;
+const RETRY_INTERVAL_MS = 250;
+
+/**
+ * Minimal shape of the container handle from the Durable Object Container API.
+ * Kept local so the code is not coupled to a specific @cloudflare/workers-types
+ * version for the `DurableObjectState.container` property.
+ */
+interface ContainerHandle {
+  running: boolean;
+  start(options: { enableInternet: boolean; env?: Record<string, string> }): void;
+  monitor(): Promise<void>;
+  getTcpPort(port: number): { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> };
+  setInactivityTimeout(ms: number): Promise<void>;
+}
+
+type ContainerState = DurableObjectState & { container?: ContainerHandle };
+
+export class BackendContainer extends DurableObject<Env> {
+  /** Shared startup promise so concurrent requests start the container once. */
+  private startup?: Promise<void>;
+  private monitorArmed = false;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+
+    // The DO may restart (deploy/eviction) while its container keeps running:
+    // re-arm the inactivity timeout so the cron's keep-warm contract holds.
+    const container = (this.ctx as ContainerState).container;
+    if (container?.running) {
+      void this.ctx.blockConcurrencyWhile(() =>
+        container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS),
+      );
+    }
+  }
+
+  /** HTTP entry: ensure the container is running, then proxy the request. */
+  async fetch(request: Request): Promise<Response> {
+    await this.ensureRunning();
+    return this.forwardWithRetry(request);
+  }
+
+  /**
+   * Keep-warm probe called by the cron trigger: boots the container if needed
+   * and fetches GET /up (Laravel's built-in health route). Never throws — the
+   * cron must not fail the worker on a slow boot.
+   */
+  async ping(): Promise<{ ok: boolean; status: number | null }> {
+    await this.ensureRunning();
+
+    try {
+      const res = await this.containerPort().fetch("http://container/up");
+      return { ok: res.ok, status: res.status };
+    } catch {
+      return { ok: false, status: null };
+    }
+  }
+
+  /** Start the container if it is not running (single shared startup). */
+  async ensureRunning(): Promise<void> {
+    const container = this.containerHandle();
+
+    if (container.running) {
+      this.armMonitor();
+      return;
+    }
+
+    if (this.startup === undefined) {
+      container.start({
+        enableInternet: true, // outbound TCP to Neon, OpenRouter, LINE/Meta/Telegram, R2
+        env: this.containerEnv(),
+      });
+      this.startup = container
+        .monitor()
+        .catch((error: unknown) => console.error("backend container exited with error", error))
+        .finally(() => {
+          // Container stopped: the next request/cron tick restarts it.
+          this.startup = undefined;
+          this.monitorArmed = false;
+        });
+    }
+  }
+
+  private containerHandle(): ContainerHandle {
+    const container = (this.ctx as ContainerState).container;
+    if (!container) {
+      throw new Error("No container is configured for this Durable Object");
+    }
+    return container;
+  }
+
+  private containerPort(): ContainerHandle["getTcpPort"] extends (p: number) => infer P ? P : never {
+    return this.containerHandle().getTcpPort(CONTAINER_PORT);
+  }
+
+  /**
+   * Observe container exit even when no request triggered the start, so the
+   * next request knows to restart instead of failing on a dead port.
+   */
+  private armMonitor(): void {
+    if (this.monitorArmed) {
+      return;
+    }
+    const container = this.containerHandle();
+    this.monitorArmed = true;
+    void container
+      .monitor()
+      .catch((error: unknown) => console.error("backend container exited with error", error))
+      .finally(() => {
+        this.monitorArmed = false;
+        this.startup = undefined;
+      });
+  }
+
+  /** Proxy into the container, retrying briefly while it boots. */
+  private async forwardWithRetry(request: Request): Promise<Response> {
+    const timeoutMs = Math.max(0, Number(this.env.BACKEND_FORWARD_TIMEOUT_MS ?? FORWARD_TIMEOUT_MS));
+    const deadline = Date.now() + timeoutMs;
+    let lastError: unknown = null;
+
+    while (Date.now() < deadline) {
+      try {
+        return await this.containerPort().fetch(request);
+      } catch (error) {
+        lastError = error;
+        await new Promise((resolve) => setTimeout(resolve, RETRY_INTERVAL_MS));
+      }
+    }
+
+    console.error("backend container unavailable after retries", lastError);
+    return Response.json({ error: "backend container unavailable" }, { status: 503 });
+  }
+
+  /**
+   * Environment for the container process. Secrets and vars live in the
+   * Worker environment (`wrangler secret put` / vars); this forwards their
+   * VALUES, never stores them in code. Non-string entries (bindings, objects)
+   * are excluded.
+   */
+  private containerEnv(): Record<string, string> {
+    const forwarded: Record<string, string> = {
+      PORT: String(CONTAINER_PORT),
+      CLOUDFLARE_CONTAINER: "true",
+    };
+    for (const [key, value] of Object.entries(this.env)) {
+      if (typeof value === "string") {
+        forwarded[key] = value;
+      }
+    }
+    return forwarded;
+  }
+}
+
+/**
+ * Worker entry: route all HTTP traffic into the singleton container, and use
+ * the cron trigger to keep it warm.
+ */
+export default {
+  async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
+    return env.CONTAINER.getByName("primary").fetch(request);
+  },
+
+  async scheduled(
+    _controller: ScheduledController,
+    env: Env,
+    _ctx: ExecutionContext,
+  ): Promise<void> {
+    const result = await env.CONTAINER.getByName("primary").ping();
+    if (!result.ok) {
+      console.error(`keep-warm /up failed (status=${result.status})`);
+    }
+  },
+} satisfies ExportedHandler<Env>;
+

@@ -1,0 +1,61 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "bot-fb-backend",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-09",
+  "observability": { "enabled": true },
+  // Cron keep-warm: ping GET /up inside the container every minute so LINE
+  // webhooks never hit a cold start (see src/index.ts scheduled()).
+  "triggers": { "crons": ["* * * * *"] },
+  // The Dockerfile builds from the REPOSITORY ROOT (backend/ paths in COPY),
+  // with cloudflare/backend/Dockerfile.dockerignore keeping .env and junk out.
+  "image_build_context": "../..",
+  "containers": [
+    {
+      "class_name": "BackendContainer",
+      "image": "./Dockerfile",
+      "instance_type": "basic",
+      "max_instances": 1
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "CONTAINER", "class_name": "BackendContainer" }
+    ]
+  },
+  "exports": {
+    "BackendContainer": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  },
+  // Secrets and vars (APP_KEY, DB_URL, QUEUE_CONNECTION=database, safety flags,
+  // ...) are attached with `wrangler secret put` / vars — see cloudflare/README.md.
+  // src/index.ts forwards every string env entry into the container process.
+  "env": {
+    "staging": {
+      "name": "bot-fb-backend-staging",
+      "triggers": { "crons": ["* * * * *"] },
+      "image_build_context": "../..",
+      "containers": [
+        {
+          "class_name": "BackendContainer",
+          "image": "./Dockerfile",
+          "instance_type": "basic",
+          "max_instances": 1
+        }
+      ],
+      "durable_objects": {
+        "bindings": [
+          { "name": "CONTAINER", "class_name": "BackendContainer" }
+        ]
+      },
+      "exports": {
+        "BackendContainer": {
+          "type": "durable-object",
+          "storage": "sqlite"
+        }
+      }
+    }
+  }
+}
