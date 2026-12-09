@@ -190,7 +190,8 @@ export class BackendContainer extends DurableObject<Env> {
   }
 
   /**
-   * Proxy into the container, retrying briefly while it boots.
+   * Proxy into the container. Bodyless requests retry briefly while the
+   * container boots; requests with a body are tried exactly ONCE.
    *
    * B1: the container port speaks plain HTTP, while the Worker receives
    * `https://` requests. Forwarding the original request as-is makes the
@@ -199,9 +200,17 @@ export class BackendContainer extends DurableObject<Env> {
    * host/path/query, which Laravel then rebuilds via `X-Forwarded-Proto`
    * (trusted in backend/app/Http/Middleware/TrustProxies.php).
    *
-   * B1 (retry): a Request body cannot be read twice ("Cannot reconstruct a
-   * Request with a used body"), so the body is buffered ONCE below and every
-   * attempt builds a FRESH Request from the same immutable buffer.
+   * R1 (redirect): the rebuilt Request uses `redirect: "manual"` so Laravel
+   * 3xx answers are returned to the browser as-is instead of being followed
+   * inside the Worker (matches the pre-Worker proxy behaviour).
+   *
+   * R1 (retry): a fetch error cannot tell a pre-send connection failure from
+   * a connection lost AFTER the container received the request, so requests
+   * with a body (POST/PUT/PATCH — webhooks, broadcasting auth) are never
+   * resent: a duplicate could process a webhook twice. A failure surfaces as
+   * 503 and the caller decides (LINE/Meta retry webhooks themselves;
+   * `webhook_event_id` dedupe guards the rest). Idempotent, bodyless requests
+   * (GET/HEAD, WebSocket upgrades) keep the boot-time retry loop.
    */
   private async forwardWithRetry(request: Request): Promise<Response> {
     const timeoutMs = Math.max(0, Number(this.env.BACKEND_FORWARD_TIMEOUT_MS ?? FORWARD_TIMEOUT_MS));
@@ -214,17 +223,29 @@ export class BackendContainer extends DurableObject<Env> {
     const headers = new Headers(request.headers);
     headers.set("X-Forwarded-Proto", originalProto);
     // Buffer once: ArrayBuffers are not consumed by Request construction,
-    // so retries can rebuild the request without touching a used body.
-    const body = METHODS_WITH_BODY.has(request.method) ? await request.arrayBuffer() : undefined;
+    // so a retry could rebuild the request without touching a used body.
+    const hasBody = METHODS_WITH_BODY.has(request.method);
+    const body = hasBody ? await request.arrayBuffer() : undefined;
+    const makeContainerRequest = () =>
+      new Request(url, {
+        method: request.method,
+        headers,
+        body: body !== undefined && body.byteLength > 0 ? body : undefined,
+        redirect: "manual",
+      });
+
+    if (hasBody) {
+      try {
+        return await this.containerPort().fetch(makeContainerRequest());
+      } catch (error) {
+        console.error("backend container request with a body failed (no retry, R1)", error);
+        return Response.json({ error: "backend container unavailable" }, { status: 503 });
+      }
+    }
 
     while (Date.now() < deadline) {
       try {
-        const containerRequest = new Request(url, {
-          method: request.method,
-          headers,
-          body: body !== undefined && body.byteLength > 0 ? body : undefined,
-        });
-        return await this.containerPort().fetch(containerRequest);
+        return await this.containerPort().fetch(makeContainerRequest());
       } catch (error) {
         lastError = error;
         await new Promise((resolve) => setTimeout(resolve, RETRY_INTERVAL_MS));

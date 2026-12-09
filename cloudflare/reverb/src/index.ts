@@ -159,7 +159,8 @@ export class ReverbContainer extends DurableObject<Env> {
   }
 
   /**
-   * Proxy into the container, retrying briefly while it boots.
+   * Proxy into the container. Bodyless requests retry briefly while the
+   * container boots; requests with a body are tried exactly ONCE.
    *
    * B1: the container port speaks plain HTTP, while the Worker receives
    * `https://` requests (wss:// upgrades arrive as https too). Forwarding
@@ -168,9 +169,15 @@ export class ReverbContainer extends DurableObject<Env> {
    * host/path/query and the upgrade headers stay untouched, and the original
    * scheme is flagged via `X-Forwarded-Proto`.
    *
-   * B1 (retry): a Request body cannot be read twice ("Cannot reconstruct a
-   * Request with a used body"), so the body is buffered ONCE below and every
-   * attempt builds a FRESH Request from the same immutable buffer.
+   * R1 (redirect): the rebuilt Request uses `redirect: "manual"` so 3xx
+   * answers are returned to the client as-is instead of being followed
+   * inside the Worker.
+   *
+   * R1 (retry): a fetch error cannot tell a pre-send connection failure from
+   * a connection lost AFTER the container received the request, so requests
+   * with a body (POST/PUT/PATCH — broadcast events) are never resent: a
+   * duplicate could broadcast an event twice. Bodyless requests (GET probes,
+   * WebSocket upgrades) keep the boot-time retry loop.
    */
   private async forwardWithRetry(request: Request): Promise<Response> {
     const timeoutMs = Math.max(0, Number(this.env.REVERB_FORWARD_TIMEOUT_MS ?? FORWARD_TIMEOUT_MS));
@@ -183,17 +190,29 @@ export class ReverbContainer extends DurableObject<Env> {
     const headers = new Headers(request.headers);
     headers.set("X-Forwarded-Proto", originalProto);
     // Buffer once: ArrayBuffers are not consumed by Request construction,
-    // so retries can rebuild the request without touching a used body.
-    const body = METHODS_WITH_BODY.has(request.method) ? await request.arrayBuffer() : undefined;
+    // so a retry could rebuild the request without touching a used body.
+    const hasBody = METHODS_WITH_BODY.has(request.method);
+    const body = hasBody ? await request.arrayBuffer() : undefined;
+    const makeContainerRequest = () =>
+      new Request(url, {
+        method: request.method,
+        headers,
+        body: body !== undefined && body.byteLength > 0 ? body : undefined,
+        redirect: "manual",
+      });
+
+    if (hasBody) {
+      try {
+        return await this.containerHandle().getTcpPort(CONTAINER_PORT).fetch(makeContainerRequest());
+      } catch (error) {
+        console.error("reverb container request with a body failed (no retry, R1)", error);
+        return Response.json({ error: "reverb container unavailable" }, { status: 503 });
+      }
+    }
 
     while (Date.now() < deadline) {
       try {
-        const containerRequest = new Request(url, {
-          method: request.method,
-          headers,
-          body: body !== undefined && body.byteLength > 0 ? body : undefined,
-        });
-        return await this.containerHandle().getTcpPort(CONTAINER_PORT).fetch(containerRequest);
+        return await this.containerHandle().getTcpPort(CONTAINER_PORT).fetch(makeContainerRequest());
       } catch (error) {
         lastError = error;
         await new Promise((resolve) => setTimeout(resolve, RETRY_INTERVAL_MS));
