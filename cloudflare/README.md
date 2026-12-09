@@ -161,6 +161,10 @@ psql "$STAGING_DB_URL" -v ON_ERROR_STOP=1 -f cloudflare/scripts/sanitize-staging
 ไม่ได้ครบทุกตาราง (verification เหลือ 0 ทุกแถว), guard abort เมื่อชื่อ DB มีคำว่า prod / ไม่มี sentinel /
 ค่า sentinel ไม่ใช่ `cf-staging` และไม่แก้ข้อมูลใด ๆ เมื่อ abort (rollback ทั้ง transaction)
 
+**ใช้ได้เฉพาะ DB ที่โคลนจาก production** (QA Minor): รายการ TRUNCATE รวมตาราง legacy/backup ที่มีแค่บน
+production (เช่น bots_backup, checkout_sessions) — ถ้ารันบน DB ที่เกิดจาก `php artisan migrate` อย่างเดียว
+สคริปต์จะ error `table does not exist` และ abort ทั้ง transaction (fail-safe โดยตั้งใจ: ไม่มีการล้างครึ่ง ๆ)
+
 **ต้องวัดจริงตอน staging (Phase 3):** Reverb container ไม่มี cron keep-warm — WebSocket ที่ว่างอาจถูกตัด
 เร็วกว่าที่ตั้งไว้ (`setInactivityTimeout` 10 นาที) ต้องวัดจริงว่า idle WebSocket รอดกี่นาที และ backend
 container หลับระหว่างรอบ cron keep-warm หรือไม่ บันทึกผลก่อนตัดสินใจ cutover
