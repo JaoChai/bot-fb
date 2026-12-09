@@ -45,7 +45,8 @@ describe("worker router", () => {
     }
 
     expect(env.CONTAINER.getByName).toHaveBeenCalledTimes(paths.length);
-    for (const call of env.CONTAINER.getByName.mock.calls) {
+    for (const call of (env.CONTAINER.getByName as unknown as ReturnType<typeof vi.fn>).mock
+      .calls) {
       // APAC placement (Tech Lead 2026-12-09): the old DO "primary" was pinned
       // to US-East at creation and locationHint cannot move an existing DO, so
       // every getByName must use the new name WITH the APAC hint — the cron

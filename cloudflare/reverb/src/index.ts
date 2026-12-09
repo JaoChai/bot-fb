@@ -1,8 +1,8 @@
 // Worker proxy for Laravel Reverb on Cloudflare (ws.botjao.com).
 //
 // Both protocols share one route into the singleton `ReverbContainer`
-// Durable Object ("primary"), which forwards everything to the Reverb
-// server inside the container on port 8080:
+// Durable Object ("primary-apac" with an apac-se location hint), which
+// forwards everything to the Reverb server inside the container on port 8080:
 //   - WebSocket upgrades from `laravel-echo` / `pusher-js`
 //   - HTTP REST calls from `RealtimeHealthProbe` (GET /apps/{id}/channels)
 //     and the Laravel broadcaster (POST /apps/{id}/events)
@@ -289,6 +289,8 @@ export class ReverbContainer extends DurableObject<Env> {
  */
 export default {
   async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
-    return env.CONTAINER.getByName("primary").fetch(request);
+    // APAC placement: new DO name + location hint so the singleton lives near
+    // the Neon database (Singapore) instead of US-East (see backend worker).
+    return env.CONTAINER.getByName("primary-apac", { locationHint: "apac-se" }).fetch(request);
   },
 } satisfies ExportedHandler<Env>;

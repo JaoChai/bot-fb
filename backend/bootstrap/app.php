@@ -7,7 +7,6 @@ use App\Http\Middleware\EnsureRegistrationOpen;
 use App\Http\Middleware\RedisFallbackMiddleware;
 use App\Http\Middleware\SanitizeInput;
 use App\Http\Middleware\SecurityHeaders;
-use App\Http\Middleware\TrustProxies;
 use App\Http\Middleware\ValidateJsonContent;
 use App\Http\Middleware\WebhookThrottle;
 use Illuminate\Auth\AuthenticationException;
@@ -15,6 +14,7 @@ use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Middleware\HandleCors;
+use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Sentry\Breadcrumb;
@@ -34,10 +34,16 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->prepend([
             RedisFallbackMiddleware::class,
             CacheHeaders::class,
-            TrustProxies::class,
             HandleCors::class,
             SecurityHeaders::class,
         ]);
+
+        // TrustProxies: REPLACE Laravel's stock proxy middleware instead of
+        // prepending ours alongside it. The stock one stays in the global
+        // stack and runs after a prepended copy, resetting the trusted
+        // proxies to none — X-Forwarded-Proto from the Cloudflare Worker was
+        // ignored and generated URLs came out as http:// (QA 2026-12-09).
+        $middleware->replace(TrustProxies::class, App\Http\Middleware\TrustProxies::class);
 
         // Don't redirect to login - return null to throw AuthenticationException
         // which will be caught by our custom exception handler and return 401 JSON

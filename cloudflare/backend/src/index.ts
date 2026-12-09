@@ -1,7 +1,9 @@
 // Worker router for the bot-fb backend on Cloudflare (api.botjao.com).
 //
 // Every HTTP request is forwarded to a singleton `BackendContainer` Durable
-// Object ("primary"), which proxies it into the PHP container on port 8080.
+// Object ("primary-apac", looked up with an apac-se location hint so the
+// singleton is created near the Singapore Neon database, not US-East), which
+// proxies it into the PHP container on port 8080.
 // A Cron Trigger (`* * * * *`) calls `scheduled()` below, which pings
 // `GET /up` inside the container to keep it warm (LINE webhook cold-start
 // cut-off is ~1.8s — a cold container would eat that budget).
@@ -322,7 +324,10 @@ export class BackendContainer extends DurableObject<Env> {
  */
 export default {
   async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
-    return env.CONTAINER.getByName("primary").fetch(request);
+    // APAC placement: the old "primary" DO was created in US-East and a
+    // locationHint cannot move an existing DO, so the singleton was renamed —
+    // lookups must use the new name + hint or the US copy keeps serving.
+    return env.CONTAINER.getByName("primary-apac", { locationHint: "apac-se" }).fetch(request);
   },
 
   async scheduled(
@@ -330,7 +335,9 @@ export default {
     env: Env,
     _ctx: ExecutionContext,
   ): Promise<void> {
-    const result = await env.CONTAINER.getByName("primary").ping();
+    // Same name + hint as fetch(): a bare "primary" lookup from this cron
+    // would recreate the US-East DO it is meant to keep warm.
+    const result = await env.CONTAINER.getByName("primary-apac", { locationHint: "apac-se" }).ping();
     if (!result.ok) {
       console.error(`keep-warm /up failed (status=${result.status})`);
     }
