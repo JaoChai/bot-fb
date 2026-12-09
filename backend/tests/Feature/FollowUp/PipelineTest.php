@@ -1327,29 +1327,69 @@ class PipelineTest extends TestCase
     }
 
     #[Test]
-    public function test_auto_denial_produces_owner_card_and_reason(): void
+    public function test_auto_low_confidence_still_sends_automatically(): void
     {
+        // คำสั่งเจ้านาย 2026-12-08: ความมั่นใจ 0.39 + ร่างตรวจผ่าน = ส่งเอง ไม่ใช่บัตร
+        Bus::fake([SendCustomerFollowUp::class]);
+        $bot = $this->seedAutomaticBot();
+        $room = $this->makeRoom($bot, 'UALC');
+        $logId = $this->makeLog($room);
+        $this->fakeDecisions(sort: ['group' => ['choice' => 'G3', 'confidence' => 0.39], 'declined' => ['noul' => 0.1]]);
+        $this->fakeWriter();
+        $telegram = $this->mock(FollowUpTelegramService::class);
+        $telegram->shouldReceive('publish')->never();
+        Carbon::setTestNow($this->now());
+        CarbonImmutable::setTestNow($this->now());
+
+        (new GenerateCustomerFollowUp($logId))->handle(app(FollowUpPipeline::class), $telegram);
+
+        $row = $this->logRow($logId);
+        $this->assertSame('approved', $row->delivery_status);
+        $this->assertSame('automatic', $row->owner_action);
+        $this->assertSame(0.39, (float) $row->group_confidence);
+        $this->assertNull($row->reason_code);
+        $approval = DB::table('follow_up_approvals')->where('lead_recovery_log_id', $logId)->first();
+        $this->assertSame('approved', $approval->status);
+
+        $approvalId = (int) $approval->id;
+        Bus::assertDispatched(SendCustomerFollowUp::class, 1);
+        Bus::assertDispatched(function (SendCustomerFollowUp $job) use ($approvalId): bool {
+            return $job->approvalId === $approvalId;
+        });
+    }
+
+    #[Test]
+    public function test_auto_denial_closes_row_without_card(): void
+    {
+        // คำสั่งเจ้านาย 2026-12-08: โหมด automatic ตกข้อกันพลาดใด ๆ ตอนร่าง = ปิดแถว
+        // เป็น "ไม่ส่ง" (skipped) พร้อม reason_code — ไม่มีบัตร Telegram ไม่มีข้อความลูกค้า
+        Bus::fake([SendCustomerFollowUp::class]);
         $bot = $this->seedAutomaticBot();
         $room = $this->makeRoom($bot, 'UAD1');
         $logId = $this->makeLog($room);
-        // ความมั่นใจ 0.7 ต่ำกว่าค่าตั้ง 0.8 — กฎปฏิเสธ → คู่ pending/pending ปกติ + reason code
-        $this->fakeDecisions(sort: ['group' => ['choice' => 'G3', 'confidence' => 0.7], 'declined' => ['noul' => 0.1]]);
+        // ตรวจร่างเจอข้อห้าม (ทุกข้อ noul 0.9 ≥ 0.5) — กฎตัดที่ auto_check
+        $this->fakeDecisions(check: array_fill_keys(array_keys(FollowUpPrompts::checkQuestions()), ['noul' => 0.9]));
         $this->fakeWriter();
+        $telegram = $this->mock(FollowUpTelegramService::class);
+        $telegram->shouldReceive('publish')->never();
+        Carbon::setTestNow($this->now());
+        CarbonImmutable::setTestNow($this->now());
 
-        $this->runPrepare($logId);
+        (new GenerateCustomerFollowUp($logId))->handle(app(FollowUpPipeline::class), $telegram);
 
         $row = $this->logRow($logId);
-        $this->assertSame('pending', $row->delivery_status);
-        $this->assertSame('auto_confidence', $row->reason_code);
+        $this->assertSame('skipped', $row->delivery_status);
+        $this->assertSame('auto_check', $row->reason_code);
         $this->assertNull($row->owner_action);
         $this->assertNull($row->owner_action_at);
         $this->assertNull($row->owner_telegram_user_id);
-        $this->assertSame(0.7, (float) $row->group_confidence);
-        $this->assertSame(1, DB::table('follow_up_approvals')->where('lead_recovery_log_id', $logId)->count());
-        $approval = DB::table('follow_up_approvals')->where('lead_recovery_log_id', $logId)->first();
-        $this->assertSame('pending', $approval->status);
-        $this->assertSame('new', $approval->telegram_delivery_state);
+        $this->assertNull($row->first_push_at);
         $this->assertSame(1, $this->usedSlots($bot->id, '2026-11-16'));
+        $this->assertCount(1, DB::table('follow_up_approvals')->where('lead_recovery_log_id', $logId)->get());
+        $approval = DB::table('follow_up_approvals')->where('lead_recovery_log_id', $logId)->first();
+        $this->assertSame('skipped', $approval->status);
+        $this->assertSame('new', $approval->telegram_delivery_state);
+        Bus::assertNotDispatched(SendCustomerFollowUp::class);
     }
 
     #[Test]
@@ -1493,12 +1533,12 @@ class PipelineTest extends TestCase
         app(FollowUpPipeline::class)->prepare($logId);
 
         $row = $this->logRow($logId);
-        $this->assertSame('pending', $row->delivery_status, '22:00:10 นอกชั่วโมงส่ง = กฎปฏิเสธ ห้ามอนุมัติเอง');
+        $this->assertSame('skipped', $row->delivery_status, '22:00:10 นอกชั่วโมงส่ง = กฎปฏิเสธ ปิดแถวเป็นไม่ส่ง ไม่มีบัตร');
         $this->assertSame('auto_eligibility', $row->reason_code);
         $this->assertNull($row->owner_action);
         $this->assertNull($row->owner_action_at);
         $approval = DB::table('follow_up_approvals')->where('lead_recovery_log_id', $logId)->first();
-        $this->assertSame('pending', $approval->status);
+        $this->assertSame('skipped', $approval->status);
         $this->assertSame('new', $approval->telegram_delivery_state);
     }
 

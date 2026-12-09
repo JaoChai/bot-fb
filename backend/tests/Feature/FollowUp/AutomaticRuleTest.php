@@ -21,12 +21,14 @@ use Tests\TestCase;
 /**
  * การ์ด B1 — กฎ A1 ตัดสิน "ข้อความไหนส่งเองได้" (FollowUpAutomaticRule::reason)
  *
- * สัญญา (spec A1 + คำสั่ง Lead A14-A15):
+ * สัญญา (spec A1 + คำสั่ง Lead A14-A15 + คำสั่งเจ้านาย 2026-12-08):
  * - null = ทุกเงื่อนไขผ่าน; ไม่งั้นคืนโค้ดเสถียรตัวแรกที่ตก ตามลำดับ:
- *   auto_switch_off, auto_mode_approve, auto_not_allowed, auto_group, auto_confidence,
+ *   auto_switch_off, auto_mode_approve, auto_not_allowed, auto_group,
  *   auto_declined, auto_check, auto_revision, auto_eligibility
+ * - ความมั่นใจกลุ่ม (group_confidence) ไม่ใช่เงื่อนไขตัดสินอีกต่อไป — ค่าต่ำแค่ไหนก็ผ่าน
+ *   ตราบใดที่กลุ่มเป็น G2/G3 และข้อกันพลาดอื่นผ่าน (เกณฑ์ automatic_min_confidence ถูกลบ)
  * - ไม่มีเงื่อนไขโควต้า (A15) และไม่มี caller — คลาสนี้อ่าน database + config เท่านั้น
- * - คะแนนต้องเป็นตัวเลขจริงในช่วง [0,1]: null, boolean, string ไม่เป็นเลข, NaN, INF,
+ * - คะแนน declined ต้องเป็นตัวเลขจริงในช่วง [0,1]: null, boolean, string ไม่เป็นเลข, NaN, INF,
  *   นอกช่วง = fail closed ทั้งหมด (ห้ามแปลง null เป็น 0)
  * - ขาดบอท / ขาด bot_settings / ขาดบัตรอนุมัติ = fail closed ด้วยโค้ดที่ตรงข้อนั้น
  */
@@ -66,7 +68,7 @@ class AutomaticRuleTest extends TestCase
         yield 'started exactly 14d passes' => ['started_14d_exact', null];
         yield 'G1' => ['group_g1', 'auto_group'];
         yield 'G4' => ['group_g4', 'auto_group'];
-        yield 'confidence 0.7999' => ['confidence_07999', 'auto_confidence'];
+        yield 'confidence 0.39 passes (spec 2026-12-08)' => ['confidence_039', null];
         yield 'declined 0.50' => ['declined_050', 'auto_declined'];
         yield 'failed check item' => ['check_failed_item', 'auto_check'];
         yield 'error true' => ['check_error_true', 'auto_check'];
@@ -99,7 +101,7 @@ class AutomaticRuleTest extends TestCase
             'started_14d_exact' => $this->setSettings($botId, ['follow_up_started_at' => '2026-11-02 10:00:00']),
             'group_g1' => DB::table('lead_recovery_logs')->where('id', $logId)->update(['group_code' => 'G1']),
             'group_g4' => DB::table('lead_recovery_logs')->where('id', $logId)->update(['group_code' => 'G4']),
-            'confidence_07999' => DB::table('lead_recovery_logs')->where('id', $logId)->update(['group_confidence' => 0.7999]),
+            'confidence_039' => DB::table('lead_recovery_logs')->where('id', $logId)->update(['group_confidence' => 0.39]),
             'declined_050' => DB::table('lead_recovery_logs')->where('id', $logId)->update(['declined_score' => 0.5]),
             'check_failed_item' => $this->setApproval($approvalId, ['check_answers' => $this->flaggedCheck()]),
             'check_error_true' => $this->setApproval($approvalId, ['check_answers' => $this->errorCheck()]),
@@ -116,6 +118,7 @@ class AutomaticRuleTest extends TestCase
     public static function badScoreProvider(): iterable
     {
         // ทุกค่าที่ไม่ใช่ตัวเลขจริงใน [0,1] ต้อง fail closed — null ห้ามกลายเป็น 0
+        // (group_confidence ไม่ใช่เงื่อนไขตัดสินแล้ว ค่าเปื้อนจึงไม่ตัด — ส่วน declined ยัง fail closed)
         foreach ([
             'null' => null,
             'boolean true' => true,
@@ -126,7 +129,7 @@ class AutomaticRuleTest extends TestCase
             'below zero' => -0.01,
             'above one' => 1.01,
         ] as $label => $bad) {
-            yield "group_confidence {$label}" => ['group_confidence', $bad, 'auto_confidence'];
+            yield "group_confidence {$label} is ignored" => ['group_confidence', $bad, null];
             yield "declined_score {$label}" => ['declined_score', $bad, 'auto_declined'];
         }
 
@@ -200,57 +203,18 @@ class AutomaticRuleTest extends TestCase
     }
 
     /**
-     * เกณฑ์ที่ host ตั้งผ่าน env — ร่าง 0.59 / 0.72 (เคยตกเกณฑ์ 0.8 → ออกการ์ด)
-     * ต้องส่งเองได้เมื่อ env = 0.5 ส่วน 0.37 ยังต่ำกว่าเกณฑ์ → ยังออกการ์ด (auto_confidence)
+     * คำสั่งเจ้านาย 2026-12-08: ความมั่นใจต่ำ (เช่น 0.39) ไม่ตัดการส่งเองอีกต่อไป —
+     * ร่างตรวจผ่าน + กลุ่ม G2/G3 = กฎคืน null (ส่งเอง) แม้เคยตกเกณฑ์ 0.8/0.5 เดิม
      */
     #[Test]
-    public function test_auto_rule_env_050_lets_marginal_drafts_send_automatically(): void
+    public function test_auto_rule_low_confidence_no_longer_blocks(): void
     {
-        foreach ([0.59, 0.72] as $confidence) {
+        foreach ([0.39, 0.59, 0.72] as $confidence) {
             [$logId, $approvalId] = $this->makeReady(['group_confidence' => $confidence]);
-            $this->setMinConfidenceEnv('0.5');
 
             $this->assertNull(
                 $this->rule()->reason($this->logRow($logId), $this->approvalRow($approvalId), $this->now()),
-                sprintf('draft confidence %.4f must send automatically at env min 0.5', $confidence),
-            );
-        }
-
-        [$lowLogId, $lowApprovalId] = $this->makeReady(['group_confidence' => 0.37]);
-        $this->setMinConfidenceEnv('0.5');
-
-        $this->assertSame(
-            'auto_confidence',
-            $this->rule()->reason($this->logRow($lowLogId), $this->approvalRow($lowApprovalId), $this->now()),
-            'draft confidence 0.3700 must still become a card at env min 0.5',
-        );
-    }
-
-    /** ขอบล่างของกฎ: ความมั่นใจเท่ากับเกณฑ์พอดี (0.5 == 0.5) ต้องผ่าน ไม่ใช่ตก */
-    #[Test]
-    public function test_auto_rule_env_050_boundary_exact_value_passes(): void
-    {
-        [$logId, $approvalId] = $this->makeReady(['group_confidence' => 0.5]);
-        $this->setMinConfidenceEnv('0.5');
-
-        $this->assertNull($this->rule()->reason($this->logRow($logId), $this->approvalRow($approvalId), $this->now()));
-    }
-
-    /**
-     * env ผิดรูป (ว่าง / ไม่ใช่ตัวเลข / นอกช่วง [0,1]) ต้อง fail closed:
-     * config ได้ null → กฎ A1 คืน auto_confidence = ไม่ส่งเองเลย ห้ามตกไปค่าที่หลวมกว่า
-     */
-    #[Test]
-    public function test_auto_rule_env_malformed_values_fail_closed(): void
-    {
-        foreach (['' => 'empty', 'abc' => 'non numeric', '1.5' => 'above range', '-0.2' => 'below range'] as $raw => $label) {
-            [$logId, $approvalId] = $this->makeReady(['group_confidence' => 0.9]);
-            $this->setMinConfidenceEnv($raw);
-
-            $this->assertSame(
-                'auto_confidence',
-                $this->rule()->reason($this->logRow($logId), $this->approvalRow($approvalId), $this->now()),
-                sprintf('env %s (%s) must fail closed to auto_confidence', var_export($raw, true), $label),
+                sprintf('draft confidence %.4f must no longer block the automatic send', $confidence),
             );
         }
     }
@@ -422,29 +386,6 @@ class AutomaticRuleTest extends TestCase
     private function setApproval(int $approvalId, array $values): void
     {
         DB::table('follow_up_approvals')->where('id', $approvalId)->update($values);
-    }
-
-    /**
-     * ตั้งเกณฑ์ความมั่นใจขั้นต่ำผ่าน env แบบเดียวกับที่ config/customer_follow_up.php อ่านจริง
-     * (reload เฉพาะ key นี้จากไฟล์ config — ไม่แตะ key อื่นที่ makeReady ตั้งไว้)
-     */
-    private function setMinConfidenceEnv(?string $value): void
-    {
-        $key = 'CUSTOMER_FOLLOW_UP_AUTOMATIC_MIN_CONFIDENCE';
-
-        try {
-            if ($value === null) {
-                unset($_ENV[$key], $_SERVER[$key]);
-            } else {
-                $_ENV[$key] = $value;
-                $_SERVER[$key] = $value;
-            }
-
-            $config = require config_path('customer_follow_up.php');
-            config(['customer_follow_up.automatic_min_confidence' => $config['automatic_min_confidence']]);
-        } finally {
-            unset($_ENV[$key], $_SERVER[$key]);
-        }
     }
 
     private function cleanCheck(): string

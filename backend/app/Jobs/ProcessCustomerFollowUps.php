@@ -6,7 +6,6 @@ use App\Models\Bot;
 use App\Models\Conversation;
 use App\Models\FollowUpApproval;
 use App\Models\LeadRecoveryLog;
-use App\Services\FollowUp\FollowUpAutomaticRule;
 use App\Services\FollowUp\FollowUpCapabilities;
 use App\Services\FollowUp\FollowUpEligibility;
 use App\Services\FollowUp\FollowUpPipeline;
@@ -88,27 +87,8 @@ class ProcessCustomerFollowUps implements ShouldQueue
     /** แจ้งอัตโนมัติค้างสูงสุดต่อบอทต่อสแกน — step E2 (B3b) */
     private const MAX_AUTO_NOTICES = 5;
 
-    /** การ์ดคืนจาก automatic สูงสุดต่อบอทต่อสแกน — step E3 (B3b) */
-    private const MAX_AUTO_FALLBACK_CARDS = 5;
-
     /** claim แจ้งที่ค้างไม่น้อยกว่านี้ถือว่า worker ตาย — ตัวเลขเดียวกับเครื่องจักรการ์ด (วินาที) */
     private const NOTICE_STALE_SECONDS = 120;
-
-    /**
-     * reason_code ที่ revert ของตัวส่ง (B3a) เขียนทิ้งไว้เวลาคืนแถว automatic เป็นการ์ด —
-     * ร่องรอยเดียวที่เหลือหลังล้าง owner_action ใช้แยกการ์ดคืนจากการ์ดของมนุษย์
-     */
-    private const AUTO_FALLBACK_REASONS = [
-        FollowUpAutomaticRule::AUTO_SWITCH_OFF,
-        FollowUpAutomaticRule::AUTO_MODE_APPROVE,
-        FollowUpAutomaticRule::AUTO_NOT_ALLOWED,
-        FollowUpAutomaticRule::AUTO_GROUP,
-        FollowUpAutomaticRule::AUTO_CONFIDENCE,
-        FollowUpAutomaticRule::AUTO_DECLINED,
-        FollowUpAutomaticRule::AUTO_CHECK,
-        FollowUpAutomaticRule::AUTO_REVISION,
-        FollowUpAutomaticRule::AUTO_ELIGIBILITY,
-    ];
 
     public function handle(FollowUpReservationService $reservations, FollowUpTelegramService $telegram): void
     {
@@ -219,8 +199,9 @@ class ProcessCustomerFollowUps implements ShouldQueue
      * E. งานส่งค้างของบอท (D104) + งานรอบแถว automatic (B3b) — SELECT แล้วคิว
      * SendCustomerFollowUp เท่านั้น เขียนอะไรลงตารางไม่ลง ยิง HTTP ไม่มี
      * คิว id น้อยไปมาก: (r)/(s)/(a) ไม่เกิน 20 ต่อบอท, (a2) อนุมัติ automatic
-     * คิวเสมอแม้สวิตช์ปิด, (E2) แจ้งอัตโนมัติค้างไม่เกิน 5, (E3) การ์ดคืนจาก
-     * automatic ไม่เกิน 5 เมื่อยังมี plugin แจ้งเตือน — ทั้งหมดนับในค่าเดียวกัน
+     * คิวเสมอแม้สวิตช์ปิด, (E2) แจ้งอัตโนมัติค้างไม่เกิน 5 — ทั้งหมดนับในค่าเดียวกัน
+     * (คำสั่งเจ้านาย 2026-12-08: ไม่มี step E3 การ์ดคืนจาก automatic อีกต่อไป —
+     * ตัวส่งปิดแถวเป็น "ไม่ส่ง" เอง ไม่มีบัตรให้กู้)
      *
      * @return int จำนวนงานที่คิวรอบนี้
      */
@@ -256,7 +237,8 @@ class ProcessCustomerFollowUps implements ShouldQueue
                     });
                 }
                 // (a2) อนุมัติค้างของ automatic — คิวเสมอแม้สวิตช์ปิด (B3b):
-                // kill switch ห้ามทิ้งแถว ตัวส่งเป็นคนตัดสินคืนการ์ดหรือบล็อกเอง
+                // kill switch ห้ามทิ้งแถว ตัวส่งเป็นคนตัดสินปิดแถวเป็น "ไม่ส่ง" หรือบล็อกเอง
+                // ไม่มีการ์ด (คำสั่งเจ้านาย 2026-12-08)
                 $query->orWhere(function ($autoApproved) use ($approvedCutoff): void {
                     $autoApproved->where('l.delivery_status', LeadRecoveryLog::DELIVERY_STATUS_APPROVED)
                         ->where('a.status', FollowUpApproval::STATUS_APPROVED)
@@ -273,8 +255,7 @@ class ProcessCustomerFollowUps implements ShouldQueue
         }
 
         return count($ids)
-            + $this->queueAutoNotices($botId, $now)
-            + $this->queueAutoFallbackCards($botId, $now);
+            + $this->queueAutoNotices($botId, $now);
     }
 
     /**
@@ -303,43 +284,6 @@ class ProcessCustomerFollowUps implements ShouldQueue
             })
             ->orderBy('a.id')
             ->limit(self::MAX_AUTO_NOTICES)
-            ->pluck('a.id');
-
-        foreach ($ids as $id) {
-            SendCustomerFollowUp::dispatch((int) $id);
-        }
-
-        return count($ids);
-    }
-
-    /**
-     * E3 — การ์ดคืนจาก automatic (B3b): คู่ pending/pending state new ยังไม่หมดอายุ
-     * reason_code auto_* (ร่องรอยที่ revert ของตัวส่งทิ้งไว้ กรณี worker ตายก่อน publish)
-     * และ first_push_at ว่าง (A16: แถวที่ยิงแล้วไม่มีวันกลายเป็นการ์ด) เก่าสุดก่อน
-     * ไม่เกิน 5 ต่อบอทต่อสแกน คิวเสมอแม้สวิตช์ปิด — แต่ต้องยังมี plugin แจ้งเตือน
-     * ไม่งั้นปล่อยค้างจนหมดอายุตามปกติ
-     *
-     * @return int จำนวนงานที่คิวรอบนี้
-     */
-    private function queueAutoFallbackCards(int $botId, CarbonImmutable $now): int
-    {
-        $bot = Bot::query()->find($botId);
-
-        if ($bot === null || FollowUpCapabilities::alertPlugin($bot) === null) {
-            return 0;
-        }
-
-        $ids = DB::table('follow_up_approvals as a')
-            ->join('lead_recovery_logs as l', 'l.id', '=', 'a.lead_recovery_log_id')
-            ->where('l.bot_id', $botId)
-            ->where('l.delivery_status', LeadRecoveryLog::DELIVERY_STATUS_PENDING)
-            ->where('a.status', FollowUpApproval::STATUS_PENDING)
-            ->where('a.telegram_delivery_state', FollowUpApproval::TELEGRAM_STATE_NEW)
-            ->where('a.expires_at', '>', $now->format('Y-m-d H:i:s'))
-            ->whereNull('l.first_push_at')
-            ->whereIn('l.reason_code', self::AUTO_FALLBACK_REASONS)
-            ->orderBy('a.id')
-            ->limit(self::MAX_AUTO_FALLBACK_CARDS)
             ->pluck('a.id');
 
         foreach ($ids as $id) {

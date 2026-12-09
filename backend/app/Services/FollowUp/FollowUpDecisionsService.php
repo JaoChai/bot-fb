@@ -25,7 +25,7 @@ use Illuminate\Support\Facades\Log;
  *   (not_configured | unsafe_context | unsafe_draft | http_error | connection | invalid_response)
  *   — ไม่มีบริบท ร่าง body กุญแจ หรือข้อความ exception หลุดเข้า log
  *
- * Threshold อื่น (G1/G4, declined_threshold, automatic_min_confidence) เป็นหน้าที่ของ
+ * Threshold อื่น (G1/G4, declined_threshold) เป็นหน้าที่ของ
  * การ์ด pipeline ไม่ใช่คลาสนี้
  */
 class FollowUpDecisionsService
