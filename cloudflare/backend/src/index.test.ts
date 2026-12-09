@@ -44,7 +44,14 @@ describe("worker router", () => {
       expect(await res.text()).toBe("from-container");
     }
 
-    expect(env.CONTAINER.getByName).toHaveBeenCalledWith("primary");
+    expect(env.CONTAINER.getByName).toHaveBeenCalledTimes(paths.length);
+    for (const call of env.CONTAINER.getByName.mock.calls) {
+      // APAC placement (Tech Lead 2026-12-09): the old DO "primary" was pinned
+      // to US-East at creation and locationHint cannot move an existing DO, so
+      // every getByName must use the new name WITH the APAC hint — the cron
+      // would otherwise re-create "primary" back in the US.
+      expect(call).toEqual(["primary-apac", { locationHint: "apac-se" }]);
+    }
     const forwardedPaths = stubFetch.mock.calls.map((c) => new URL(c[0].url).pathname);
     expect(forwardedPaths).toEqual(paths);
   });
@@ -60,7 +67,11 @@ describe("keep-warm cron", () => {
 
     await worker.scheduled({ cron: "* * * * *" } as ScheduledController, env, {} as ExecutionContext);
 
-    expect(env.CONTAINER.getByName).toHaveBeenCalledWith("primary");
+    // APAC placement (Tech Lead 2026-12-09): the cron must also target the new
+    // DO name WITH the APAC hint — a bare "primary" lookup from the cron would
+    // keep (or recreate) the singleton pinned in US-East.
+    expect(env.CONTAINER.getByName).toHaveBeenCalledTimes(1);
+    expect(env.CONTAINER.getByName).toHaveBeenCalledWith("primary-apac", { locationHint: "apac-se" });
     expect(ping).toHaveBeenCalledTimes(1);
     expect(errorSpy).not.toHaveBeenCalled();
 

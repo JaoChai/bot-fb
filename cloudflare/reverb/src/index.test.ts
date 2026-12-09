@@ -50,7 +50,10 @@ describe("reverb worker router", () => {
       expect(await res.text()).toBe("from-reverb");
     }
 
-    expect(env.CONTAINER.getByName).toHaveBeenCalledWith("primary");
+    // APAC placement (Tech Lead 2026-12-09): same contract as the backend
+    // worker — new DO name + location hint, so the singleton is created in
+    // Southeast Asia near the Neon database instead of US-East.
+    expect(env.CONTAINER.getByName).toHaveBeenCalledWith("primary-apac", { locationHint: "apac-se" });
     expect(stubFetch).toHaveBeenCalledTimes(3);
   });
 });
