@@ -289,12 +289,15 @@ describe("container request rewrite (B1)", () => {
 
   it("never resends a POST after a failed attempt (R1: no webhook double-processing)", async () => {
     const { container, portFetch } = fakeContainer();
-    // The first attempt transmits the body and THEN dies (connection lost
-    // after send): resending could process a webhook twice, and the fetch
-    // error cannot tell this case from a pre-send failure — so requests with
-    // a body get exactly one attempt and a 503 goes to the caller.
-    portFetch.mockImplementationOnce(async (r: Request) => {
-      await r.arrayBuffer();
+    // The POST attempt itself transmits the body and THEN dies (connection
+    // lost after send): resending could process a webhook twice, and the
+    // fetch error cannot tell this case from a pre-send failure — so requests
+    // with a body still get exactly one attempt and a 503 goes to the caller.
+    // (P1 readiness probes are bodyless GETs, answered separately.)
+    portFetch.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/up")) return new Response("OK");
+      await (input as Request).arrayBuffer();
       throw new Error("connection lost");
     });
     const env = { BACKEND_FORWARD_TIMEOUT_MS: "400" } as unknown as Env;
@@ -307,7 +310,88 @@ describe("container request rewrite (B1)", () => {
     }));
 
     expect(res.status).toBe(503);
-    expect(portFetch).toHaveBeenCalledTimes(1);
+    const postCalls = portFetch.mock.calls.filter(([input]) => typeof input !== "string").length;
+    expect(postCalls).toBe(1);
     expect(errorSpy).toHaveBeenCalled();
+  });
+});
+
+describe("cold-start readiness before body requests (P1)", () => {
+  let errorSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  afterEach(() => errorSpy.mockRestore());
+
+  /** Probes go out as plain strings; the real request goes out as a Request. */
+  function countPostCalls(portFetch: ReturnType<typeof vi.fn>): number {
+    return portFetch.mock.calls.filter(([input]) => typeof input !== "string").length;
+  }
+
+  it("waits for /up to answer 200 before the one POST, which is still sent exactly once (P1)", async () => {
+    const { container, portFetch } = fakeContainer();
+    container.running = false;
+    // The real Container API flips `running` as soon as start() is called,
+    // but port 8080 only listens after the ~6-7s boot: the first /up probes
+    // fail while the app comes up, then /up answers 200.
+    container.start.mockImplementation(() => {
+      container.running = true;
+    });
+    let probes = 0;
+    portFetch.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/up")) {
+        probes += 1;
+        if (probes <= 2) throw new Error("port 8080 not listening yet");
+        return new Response("OK");
+      }
+      // The app must not receive the webhook before /up said the app is up.
+      if (probes < 3) throw new Error("container not ready");
+      return new Response("accepted");
+    });
+    const env = { BACKEND_FORWARD_TIMEOUT_MS: "3000" } as unknown as Env;
+    const instance = new BackendContainer(fakeCtx(container), env);
+
+    const res = await instance.fetch(new Request(`${BASE_URL}/api/webhook/line`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event: "delivery" }),
+    }));
+
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("accepted");
+    expect(probes).toBe(3); // really waited: two failed probes, then /up = 200
+    expect(countPostCalls(portFetch)).toBe(1); // exactly one POST into the container (R1)
+    expect(container.start).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers 503 without sending the POST when the container never becomes ready (P1)", async () => {
+    const { container, portFetch } = fakeContainer();
+    container.running = false;
+    container.start.mockImplementation(() => {
+      container.running = true;
+    });
+    let probes = 0;
+    portFetch.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/up")) {
+        probes += 1;
+      }
+      throw new Error("port 8080 not listening");
+    });
+    const env = { BACKEND_FORWARD_TIMEOUT_MS: "400" } as unknown as Env;
+    const instance = new BackendContainer(fakeCtx(container), env);
+
+    const res = await instance.fetch(new Request(`${BASE_URL}/api/webhook/line`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event: "delivery" }),
+    }));
+
+    expect(res.status).toBe(503);
+    expect(probes).toBeGreaterThan(0); // probed until the deadline, not a blind 503
+    expect(countPostCalls(portFetch)).toBe(0); // the webhook never reached the container
   });
 });
