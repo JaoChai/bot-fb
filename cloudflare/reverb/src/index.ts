@@ -1,0 +1,156 @@
+// Worker proxy for Laravel Reverb on Cloudflare (ws.botjao.com).
+//
+// Both protocols share one route into the singleton `ReverbContainer`
+// Durable Object ("primary"), which forwards everything to the Reverb
+// server inside the container on port 8080:
+//   - WebSocket upgrades from `laravel-echo` / `pusher-js`
+//   - HTTP REST calls from `RealtimeHealthProbe` (GET /apps/{id}/channels)
+//     and the Laravel broadcaster (POST /apps/{id}/events)
+//
+// Uses the Durable Object Container API (the `@cloudflare/containers`
+// Container class is deprecated):
+//   https://developers.cloudflare.com/containers/api/durable-object-container/
+
+import { DurableObject } from "cloudflare:workers";
+
+export interface Env extends Record<string, unknown> {
+  /** Durable Object namespace bound to ReverbContainer. */
+  CONTAINER: DurableObjectNamespace<ReverbContainer>;
+}
+
+/** Port Reverb listens on inside the container (cloudflare/reverb/Dockerfile). */
+const CONTAINER_PORT = 8080;
+
+/** Keep the container awake for 10 minutes of idleness (matches the design). */
+const INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000;
+
+/** How long an incoming request may wait for the container to boot (ms). */
+const FORWARD_TIMEOUT_MS = 10_000;
+const RETRY_INTERVAL_MS = 250;
+
+interface ContainerHandle {
+  running: boolean;
+  start(options: { enableInternet: boolean; env?: Record<string, string> }): void;
+  monitor(): Promise<void>;
+  getTcpPort(port: number): { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> };
+  setInactivityTimeout(ms: number): Promise<void>;
+}
+
+type ContainerState = DurableObjectState & { container?: ContainerHandle };
+
+export class ReverbContainer extends DurableObject<Env> {
+  /** Shared startup promise so concurrent upgrades start the container once. */
+  private startup?: Promise<void>;
+  private monitorArmed = false;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+
+    // Re-arm the inactivity timeout when the DO restarts while the container
+    // is still running (deploy/eviction), so idle WS keep-alive still holds.
+    const container = (this.ctx as ContainerState).container;
+    if (container?.running) {
+      void this.ctx.blockConcurrencyWhile(() =>
+        container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS),
+      );
+    }
+  }
+
+  /** HTTP + WebSocket upgrade entry: ensure running, then proxy as-is. */
+  async fetch(request: Request): Promise<Response> {
+    await this.ensureRunning();
+    return this.forwardWithRetry(request);
+  }
+
+  async ensureRunning(): Promise<void> {
+    const container = this.containerHandle();
+
+    if (container.running) {
+      this.armMonitor();
+      return;
+    }
+
+    if (this.startup === undefined) {
+      container.start({
+        enableInternet: true,
+        env: this.containerEnv(),
+      });
+      this.startup = container
+        .monitor()
+        .catch((error: unknown) => console.error("reverb container exited with error", error))
+        .finally(() => {
+          this.startup = undefined;
+          this.monitorArmed = false;
+        });
+    }
+  }
+
+  private containerHandle(): ContainerHandle {
+    const container = (this.ctx as ContainerState).container;
+    if (!container) {
+      throw new Error("No container is configured for this Durable Object");
+    }
+    return container;
+  }
+
+  private armMonitor(): void {
+    if (this.monitorArmed) {
+      return;
+    }
+    const container = this.containerHandle();
+    this.monitorArmed = true;
+    void container
+      .monitor()
+      .catch((error: unknown) => console.error("reverb container exited with error", error))
+      .finally(() => {
+        this.monitorArmed = false;
+        this.startup = undefined;
+      });
+  }
+
+  private async forwardWithRetry(request: Request): Promise<Response> {
+    const timeoutMs = Math.max(0, Number(this.env.BACKEND_FORWARD_TIMEOUT_MS ?? FORWARD_TIMEOUT_MS));
+    const deadline = Date.now() + timeoutMs;
+    let lastError: unknown = null;
+
+    while (Date.now() < deadline) {
+      try {
+        return await this.containerHandle().getTcpPort(CONTAINER_PORT).fetch(request);
+      } catch (error) {
+        lastError = error;
+        await new Promise((resolve) => setTimeout(resolve, RETRY_INTERVAL_MS));
+      }
+    }
+
+    console.error("reverb container unavailable after retries", lastError);
+    return Response.json({ error: "reverb container unavailable" }, { status: 503 });
+  }
+
+  /**
+   * Environment for the Reverb process (APP_KEY, REVERB_APP_ID/KEY/SECRET,
+   * REVERB_HOST, REVERB_ALLOWED_ORIGINS, ...). Values come from Worker
+   * secrets/vars — never stored in code. Non-string entries are excluded.
+   */
+  private containerEnv(): Record<string, string> {
+    const forwarded: Record<string, string> = {
+      PORT: String(CONTAINER_PORT),
+      CLOUDFLARE_CONTAINER: "true",
+    };
+    for (const [key, value] of Object.entries(this.env)) {
+      if (typeof value === "string") {
+        forwarded[key] = value;
+      }
+    }
+    return forwarded;
+  }
+}
+
+/**
+ * Worker entry: route all traffic (WebSocket upgrades and REST) into the
+ * singleton Reverb container.
+ */
+export default {
+  async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
+    return env.CONTAINER.getByName("primary").fetch(request);
+  },
+} satisfies ExportedHandler<Env>;

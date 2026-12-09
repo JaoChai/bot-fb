@@ -1,0 +1,57 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "bot-fb-reverb",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-09",
+  "observability": { "enabled": true },
+  // The Dockerfile builds from the REPOSITORY ROOT (backend/ paths in COPY),
+  // with cloudflare/reverb/Dockerfile.dockerignore keeping .env and junk out.
+  "image_build_context": "../..",
+  "containers": [
+    {
+      "class_name": "ReverbContainer",
+      "image": "./Dockerfile",
+      "instance_type": "lite",
+      "max_instances": 1
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "CONTAINER", "class_name": "ReverbContainer" }
+    ]
+  },
+  "exports": {
+    "ReverbContainer": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  },
+  // Secrets and vars (APP_KEY, REVERB_APP_ID/KEY/SECRET, REVERB_HOST,
+  // REVERB_ALLOWED_ORIGINS, ...) — see cloudflare/README.md.
+  // src/index.ts forwards every string env entry into the container process.
+  "env": {
+    "staging": {
+      "name": "bot-fb-reverb-staging",
+      "image_build_context": "../..",
+      "containers": [
+        {
+          "class_name": "ReverbContainer",
+          "image": "./Dockerfile",
+          "instance_type": "lite",
+          "max_instances": 1
+        }
+      ],
+      "durable_objects": {
+        "bindings": [
+          { "name": "CONTAINER", "class_name": "ReverbContainer" }
+        ]
+      },
+      "exports": {
+        "ReverbContainer": {
+          "type": "durable-object",
+          "storage": "sqlite"
+        }
+      }
+    }
+  }
+}

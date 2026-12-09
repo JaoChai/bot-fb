@@ -1,0 +1,22 @@
+# Dockerfile.dockerignore for cloudflare/reverb/Dockerfile.
+# The build context is the repository ROOT, so patterns are root-relative.
+# Critical: **/.env — a secret baked into a pushed image would leak into the
+# Cloudflare Container Registry.
+**/.env
+**/.env.*
+.git
+.github
+.worktrees/
+docs/
+contracts/
+prompts/
+node_modules/
+**/node_modules/
+frontend/
+cloudflare/frontend/
+cloudflare/backend/
+backend/tests/
+backend/vendor/
+backend/node_modules/
+backend/storage/framework/**
+backend/storage/logs/**
