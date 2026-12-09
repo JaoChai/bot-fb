@@ -31,11 +31,15 @@ wrangler secret put R2_ENDPOINT
 wrangler secret put REVERB_APP_ID
 wrangler secret put REVERB_APP_KEY
 wrangler secret put REVERB_APP_SECRET
+wrangler secret put FACEBOOK_APP_SECRET       # config/services.php (Graph API ของ Meta)
+wrangler secret put TELEGRAM_ALERT_WEBHOOK_SECRET  # config/services.php (webhook Telegram alert)
 ```
 
 ### vars (ใช้ `wrangler.jsonc` `"vars"` หรือ env-specific) — ค่าที่ไม่ใช่ความลับ
 | var | staging | production (cutover) |
 |---|---|---|
+| `DB_CONNECTION` | `pgsql` (**บังคับ** — ค่าปริยายของ config คือ `sqlite` ถ้าไม่ตั้ง) | `pgsql` |
+| `BROADCAST_CONNECTION` | `reverb` (**บังคับ** — ค่าปริยายคือ `null` จึงไม่มี realtime) | `reverb` |
 | `QUEUE_CONNECTION` | `database` | `database` |
 | `CACHE_STORE` | `database` | `database` |
 | `SESSION_DRIVER` | `database` | `database` |
@@ -48,6 +52,7 @@ wrangler secret put REVERB_APP_SECRET
 | `SANCTUM_STATEFUL_DOMAINS` | `cf-app.botjao.com` | `www.botjao.com` |
 | `REVERB_HOST` | `cf-ws.botjao.com` | `ws.botjao.com` |
 | `REVERB_ALLOWED_ORIGINS` | `cf-app.botjao.com` | `www.botjao.com` |
+| `REVERB_SCALING_ENABLED` | `false` (**ปิด** — ไม่มี Redis บน Cloudflare กัน reverb พยายามต่อ Redis pub/sub) | `false` |
 | `ENABLE_SCHEDULER` | **`false` รอบแรก** (เปิดหลัง sanitize เสร็จ — ด้านล่าง) | `false` จนถึง Phase 5 cutover → `true` |
 | `ENABLE_QUEUE_WORKERS` | **`false` รอบแรก** (เปิดหลัง sanitize เสร็จ — ด้านล่าง) | `false` จนถึง Phase 5 cutover → `true` |
 | `RUN_MIGRATIONS_ON_BOOT` | `false` | `false` (migrate รันเองด้วย `wrangler` exec ตอน deploy schema) |
@@ -65,7 +70,9 @@ wrangler secret put REVERB_APP_ID
 wrangler secret put REVERB_APP_KEY
 wrangler secret put REVERB_APP_SECRET
 ```
-vars: `REVERB_HOST` (= โดเมนตัวเอง), `REVERB_ALLOWED_ORIGINS` (= โดเมน frontend, hostname ล้วน)
+vars: `REVERB_HOST` (= โดเมนตัวเอง), `REVERB_ALLOWED_ORIGINS` (= โดเมน frontend, hostname ล้วน),
+`REVERB_SCALING_ENABLED=false` (**ปิด** — ไม่มี Redis บน Cloudflare กัน reverb พยายามต่อ Redis pub/sub)
+หมายเหตุ `REVERB_SERVER`: ค่า default (`reverb`) ไม่ต้องตั้ง — ส่วน `REVERB_SERVER_HOST/PORT` ควบคุมพอร์ตภายใน container ซึ่ง Dockerfile จัดให้แล้ว
 
 ---
 
@@ -137,27 +144,44 @@ psql "$STAGING_DB_URL" -v ON_ERROR_STOP=1 -f cloudflare/scripts/sanitize-staging
 ไม่ได้ครบทุกตาราง (verification เหลือ 0 ทุกแถว), guard abort เมื่อชื่อ DB มีคำว่า prod / ไม่มี sentinel /
 ค่า sentinel ไม่ใช่ `cf-staging` และไม่แก้ข้อมูลใด ๆ เมื่อ abort (rollback ทั้ง transaction)
 
+**ต้องวัดจริงตอน staging (Phase 3):** Reverb container ไม่มี cron keep-warm — WebSocket ที่ว่างอาจถูกตัด
+เร็วกว่าที่ตั้งไว้ (`setInactivityTimeout` 10 นาที) ต้องวัดจริงว่า idle WebSocket รอดกี่นาที และ backend
+container หลับระหว่างรอบ cron keep-warm หรือไม่ บันทึกผลก่อนตัดสินใจ cutover
+
 ---
 
 ## 4. Checklist สลับ DNS จริง (Phase 5 — ต้องได้รับอนุมัติเจ้านาย, ช่วง 04:30–05:30 น. เวลาไทย)
 
 1. [ ] Build/deploy `bot-fb-frontend` production ให้เสร็จ **ก่อน** หยุด Railway
 2. [ ] ตรวจคิว Railway: `/api/health/realtime` → `queue.depth === 0`
-3. [ ] หยุด Railway `backend` service (ตัด scheduler/worker เดิม)
-4. [ ] อัปเดต env ของ `bot-fb-backend`/`bot-fb-reverb` เป็นโดเมน production ตามตาราง §1
+3. [ ] **เทียบชื่อ env กับ Railway ทีละตัวโดยไม่พิมพ์ค่า** (พิมพ์/บันทึกได้แค่ "ชื่อตัวแปร") —
+      ดึงรายชื่อ env ฝั่ง Railway, จับคู่กับรายการ §1 ของ Worker แต่ละตัว ต้องครบทุกชื่อที่ระบบใช้จริง
+      ตัวไหนขาดให้เพิ่มเป็น secret/var ก่อนสลับ ห้ามเอาค่าจาก Railway มาพิมพ์ลง log/แชท/โค้ด
+4. [ ] หยุด Railway `backend` service (ตัด scheduler/worker เดิม)
+5. [ ] อัปเดต env ของ `bot-fb-backend`/`bot-fb-reverb` เป็นโดเมน production ตามตาราง §1
       + `ENABLE_SCHEDULER=true`, `ENABLE_QUEUE_WORKERS=true` แล้ว **restart containers**
-5. [ ] ลบ CNAME เดิม `api.botjao.com` / `www.botjao.com` (→ `8z84b99q.up.railway.app`)
+6. [ ] ลบ CNAME เดิม **2 ตัวเท่านั้น** (ค่าจริงตามไฟล์สำรอง DNS):
+      `api.botjao.com` → `k4c57o94.up.railway.app` (proxied **true**) และ
+      `www.botjao.com` → `8z84b99q.up.railway.app` (proxied **false**)
+      ห้ามแตะ TXT `_railway-verify.api.botjao.com` และ record ของโปรเจกต์อื่น
       แล้วผูก Custom Domains: `api.botjao.com`→backend, `www.botjao.com`→frontend,
       `ws.botjao.com`→reverb
-6. [ ] ตรวจ 5 จุด: `/api/health`, `/up`, `/api/health/realtime` (queue.ok=true),
+7. [ ] ตรวจ 5 จุด: `/api/health`, `/up`, `/api/health/realtime` (queue.ok=true),
       `www.botjao.com/health` `{"status":"ok"}`, WebSocket เชื่อมต่อผ่านหน้าแชท
-7. [ ] เฝ้าดูรอบเช้า 08:00–10:00 (follow-up รอบ 08:15/09:00, Neon CU/connections)
+8. [ ] เฝ้าดูรอบเช้า 08:00–10:00 (follow-up รอบ 08:15/09:00, Neon CU/connections)
 
-### Rollback (< 3 นาที)
+### Rollback (< 3 นาที) — ค่าจริงอ้างจาก `/var/lib/openbot/OpenBot/Shared/dev-team/2026-12-09-botjao-dns-before-cloudflare.md`
 1. `ENABLE_SCHEDULER=false` + `ENABLE_QUEUE_WORKERS=false` แล้ว **restart `BackendContainer`**
    จนยืนยันใน log ว่า scheduler/workers หยุดจริง (กันซ้อนกับ Railway)
-2. ถอด Custom Domains ทั้งสาม แล้วคืน CNAME เดิมของ Railway (`8z84b99q.up.railway.app`)
-3. สตาร์ท Railway `backend` → ตรวจ `/api/health` + `/api/health/realtime` + `/health` กลับมา 200
+2. ถอด Custom Domains ทั้งสาม แล้วคืน DNS **ตามค่าจริงก่อน cutover**:
+   - `api.botjao.com` → CNAME `k4c57o94.up.railway.app` (proxied **true**)
+   - `www.botjao.com` → CNAME `8z84b99q.up.railway.app` (proxied **false**)
+   - `ws.botjao.com`: **ไม่เคยมี record นี้ในโซนเดิม** ต้องลบ Custom Domain ทิ้ง ไม่ใช่ "คืน"
+   - **ห้ามแตะ** TXT `_railway-verify.api.botjao.com` และ record อื่นของโปรเจกต์อื่น
+     (song/app/dashboard/hermes/mufaza/spec/stock + `_railway-verify.stock`)
+3. เช็คว่า Railway `reverb` (`reverb-production-7ec8.up.railway.app`) **ยังรันอยู่ก่อน**
+   (bundle ของหน้าเว็บ Railway ชี้ WS ตรงที่นี่) จากนั้นสตาร์ท Railway `backend`
+   → ตรวจ `/api/health` + `/api/health/realtime` + `/health` กลับมา 200
 4. ข้อมูลไม่หาย (ใช้ Neon ก้อนเดิม)
 
 ---

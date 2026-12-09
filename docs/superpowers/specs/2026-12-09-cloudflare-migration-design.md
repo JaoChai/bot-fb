@@ -44,7 +44,7 @@
 | **Redis** | Railway `redis:8.2.10` (`redis.railway.internal`) | ใช้สำหรับ queue/cache/rate-limit โดยมี fallback ลง `database` (Neon) และ `Schedule::useCache('database')` อยู่ในโค้ดแล้ว |
 | **File Storage** | `config/filesystems.php` | รองรับ disk `r2` (Cloudflare R2 ผ่าน `league/flysystem-aws-s3-v3`) อยู่แล้ว มีอ้างอิง `cdn.botjao.com` ใน `LINEService.php` *(ยังไม่ได้ตรวจ env จริงบน Railway ว่าตอนนี้ตั้งเป็น `r2` หรือ `local`)* |
 | **Database** | Neon Postgres (2 ก้อน) | `DB_URL` (หลัก + `pgvector`) และ `MHHA_ACC_DATABASE_URL` (stock DB) |
-| **DNS** | **Cloudflare DNS** | ตรวจ `dig NS botjao.com` ยืนยันแล้วว่าใช้ `tegan.ns.cloudflare.com` และ `charles.ns.cloudflare.com` อยู่แล้ว; `api.botjao.com` และ `www.botjao.com` เป็น CNAME ชี้ `8z84b99q.up.railway.app` |
+| **DNS** | **Cloudflare DNS** | ตรวจ `dig NS botjao.com` ยืนยันแล้วว่าใช้ `tegan.ns.cloudflare.com` และ `charles.ns.cloudflare.com` อยู่แล้ว; `api.botjao.com` เป็น CNAME ชี้ `k4c57o94.up.railway.app` (proxied `true`), `www.botjao.com` ชี้ `8z84b99q.up.railway.app` (proxied `false`), `ws.botjao.com` ไม่มีในโซน (ค่าจริง 9 ธ.ค. 2026 ตามไฟล์สำรอง DNS ของทีม DevOps) |
 | **Webhooks ขาเข้า** | LINE / Facebook / Telegram / Telegram Alert | ทุกเส้นทางชี้มาที่ `https://api.botjao.com/api/webhook/...` (`routes/api.php`) |
 | **บอทที่ใช้งานจริง** | 2 บอท (#26, #28) | #26 (LINE Adsvance, AI ตอบ + follow-up อัตโนมัติ), #28 (LINE Support, `auto_handover=true` คนตอบเอง) |
 
@@ -241,7 +241,7 @@ bot-fb/
 ### แผนย้อนกลับ (Rollback Plan — เป้าหมาย < 3 นาที)
 เงื่อนไขความสำเร็จ: **ไม่ลบ Railway และไม่แก้ schema แบบ breaking ระหว่างช่วง 7–14 วันหลังสลับ**
 1. ตั้ง `ENABLE_SCHEDULER=false` และ `ENABLE_QUEUE_WORKERS=false` บน Cloudflare `bot-fb-backend` และ **บังคับ restart/rollout `BackendContainer`** จนยืนยันจาก log ว่า supervisord หยุด scheduler และ queue workers แล้วจริง (กันซ้อนกับ Railway)
-2. ถอด Cloudflare Workers Custom Domains (`api.botjao.com`, `www.botjao.com`, และ `ws.botjao.com` หากเดิม Railway ใช้) แล้วสร้าง DNS record เดิมที่บันทึกไว้ก่อน cutover กลับคืน (`api.botjao.com` และ `www.botjao.com` → Railway CNAME `8z84b99q.up.railway.app`)
+2. ถอด Cloudflare Workers Custom Domains (`api.botjao.com`, `www.botjao.com`, `ws.botjao.com`) แล้วคืน DNS ตามค่าจริงที่บันทึกไว้ก่อน cutover (`api.botjao.com` → Railway CNAME `k4c57o94.up.railway.app` proxied **true**, `www.botjao.com` → Railway CNAME `8z84b99q.up.railway.app` proxied **false**) — `ws.botjao.com` ไม่เคยมี record ในโซนเดิม จึงต้องลบทิ้ง ไม่ใช่คืนค่า — และเช็คว่า Railway `reverb` (`reverb-production-7ec8.up.railway.app`) ยังรันอยู่ก่อนสตาร์ท Railway `backend` (frontend bundle ของ Railway ชี้ WS ตรงที่นี่)
 3. สตาร์ท Railway `backend` (และเช็ค `reverb`, `frontend`, `Redis`)
 4. ตรวจ `GET https://api.botjao.com/api/health`, `/api/health/realtime`, `https://www.botjao.com/health` ให้กลับมา `HTTP 200` ครบ
 5. ข้อมูลทั้งหมดยังอยู่ใน Neon Postgres เดียวกัน จึงไม่สูญหาย (อาจต้องตรวจ job ค้างในตาราง `jobs` ซึ่ง `queue-worker-db` บน Railway จะช่วยเก็บงานให้ต่ออัตโนมัติ)

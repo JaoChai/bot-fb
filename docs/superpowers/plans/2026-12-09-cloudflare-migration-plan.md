@@ -341,7 +341,7 @@ Run: `docker build -f cloudflare/reverb/Dockerfile -t bot-fb-cf-reverb:test .` �
 **Owner:** Dev - DevOps (PM - Dev + Dev - QA ร่วมเฝ้าดู)
 
 - [ ] **Step 1: เตรียมก่อนหยุดระบบ (Zero-Downtime Prep):**
-  - บันทึกสำเนา DNS record เดิมทุกตัว (`api.botjao.com`, `www.botjao.com` → `CNAME 8z84b99q.up.railway.app`, และ `ws.botjao.com` ถ้ามี)
+  - บันทึกสำเนา DNS record เดิมทุกตัว (`api.botjao.com` → `CNAME k4c57o94.up.railway.app` proxied **true**, `www.botjao.com` → `CNAME 8z84b99q.up.railway.app` proxied **false**, `ws.botjao.com` **ไม่มีอยู่จริงในโซน**) — ค่าครบอยู่ใน `/var/lib/openbot/OpenBot/Shared/dev-team/2026-12-09-botjao-dns-before-cloudflare.md` (บันทึกแล้ว 9 ธ.ค. 2026)
   - Build และ deploy `bot-fb-frontend` ด้วย production env (`VITE_API_URL=https://api.botjao.com/api`, `VITE_REVERB_HOST=ws.botjao.com`, `VITE_REVERB_PORT=443`, `VITE_REVERB_SCHEME=https`) ให้เสร็จ **ก่อน** หยุด Railway เพื่อลด downtime ให้สั้นที่สุด
   - ตรวจ Railway `/api/health/realtime` จน `queue.depth === 0`
 - [ ] **Step 2: หยุดงานพื้นหลังฝั่ง Railway:**
@@ -356,7 +356,7 @@ Run: `docker build -f cloudflare/reverb/Dockerfile -t bot-fb-cf-reverb:test .` �
     - `ENABLE_SCHEDULER=true`, `ENABLE_QUEUE_WORKERS=true` (คง `RUN_MIGRATIONS_ON_BOOT=false`)
   - Deploy และ **rollout/restart `BackendContainer` และ `ReverbContainer`** เพื่อให้ `config:cache` และ `supervisord` โหลด env ใหม่จริง (ตรวจ log ว่า `scheduler`, `queue-worker-llm`, `queue-worker-fast` เข้าสถานะ `RUNNING`)
 - [ ] **Step 4: สลับ DNS บน Cloudflare (ลบ CNAME เดิมก่อนผูก Custom Domain):**
-  - ลบ CNAME เดิมของ `api.botjao.com` และ `www.botjao.com` (ที่ชี้ `8z84b99q.up.railway.app`) แล้วผูก Cloudflare Workers Custom Domains:
+  - ลบ CNAME เดิม 2 ตัว: `api.botjao.com` (ชี้ `k4c57o94.up.railway.app`) และ `www.botjao.com` (ชี้ `8z84b99q.up.railway.app`) — ห้ามแตะ TXT `_railway-verify.api` และ record ของโปรเจกต์อื่น — แล้วผูก Cloudflare Workers Custom Domains:
     - `api.botjao.com` → `bot-fb-backend` (Webhook LINE/FB/TG ทั้งหมดจะเข้า Cloudflare อัตโนมัติ)
     - `www.botjao.com` → `bot-fb-frontend`
     - `ws.botjao.com` → `bot-fb-reverb`
@@ -372,8 +372,8 @@ Run: `docker build -f cloudflare/reverb/Dockerfile -t bot-fb-cf-reverb:test .` �
 - [ ] **Step 7: หากพบปัญหาร้ายแรง (เกณฑ์ Rollback < 3 นาที):**
   - หาก API 5xx ต่อเนื่อง > 3 นาที, LINE webhook ล้ม, CORS พัง, หรือ DB connection ล้น → ทำตาม Rollback Plan ใน Spec §7 ทันที:
     1. ตั้ง `ENABLE_SCHEDULER=false` & `ENABLE_QUEUE_WORKERS=false` บน `bot-fb-backend` และ **บังคับ restart `BackendContainer`** จนยืนยันใน log ว่าหยุด scheduler/workers แล้ว
-    2. ถอด Workers Custom Domains (`api`/`www`/`ws` `.botjao.com`) แล้วคืน DNS CNAME เดิมของ Railway (`8z84b99q.up.railway.app`)
-    3. สตาร์ท Railway `backend` และยืนยัน `/api/health` + `/api/health/realtime` + `www.botjao.com/health` กลับมา `HTTP 200`
+    2. ถอด Workers Custom Domains (`api`/`www`/`ws` `.botjao.com`) แล้วคืน DNS ตามค่าจริงในไฟล์สำรอง: `api.botjao.com` → `k4c57o94.up.railway.app` (proxied **true**), `www.botjao.com` → `8z84b99q.up.railway.app` (proxied **false**), ส่วน `ws.botjao.com` **ไม่เคยมีในโซนเดิม ให้ลบทิ้ง** ไม่ต้องสร้าง record คืน — ห้ามแตะ TXT `_railway-verify.api` และ record ของโปรเจกต์อื่น
+    3. เช็คว่า Railway `reverb` (`reverb-production-7ec8.up.railway.app`) ยังรันอยู่ก่อน (frontend bundle ของ Railway ชี้ WS ที่นี่) แล้วจึงสตาร์ท Railway `backend` และยืนยัน `/api/health` + `/api/health/realtime` + `www.botjao.com/health` กลับมา `HTTP 200`
 
 ---
 
