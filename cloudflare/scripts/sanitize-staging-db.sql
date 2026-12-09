@@ -22,8 +22,8 @@
 --                                      password_reset_tokens (QA N2 — ไม่แตะ users),
 --                                      ตาราง legacy/backup ที่มีเฉพาะบน production
 --                                      (verified_payment_events, checkout_sessions,
---                                      checkout_consent_acceptances และอีก 6 — ดู
---                                      รายละเอียดข้าง TRUNCATE)
+--                                      checkout_consent_acceptances และอีก 6 + อีก 32
+--                                      ที่เจอ 2026-12-09 รอบ S1 — ดูรายละเอียดข้าง TRUNCATE)
 --
 -- GUARD (fail-closed): ต้องมีตาราง sentinel `cloudflare_staging_guard` ที่มี
 -- แถวค่า 'cf-staging' เท่านั้น จึงจะรันต่อ ตารางนี้สร้าง "เฉพาะ" บน branch
@@ -190,7 +190,47 @@ TRUNCATE TABLE
     personal_access_tokens_backup_20261030_testlock,
     cache_locks_backup_20261113_stale_schedule,
     commerce_safety_shadow_observations,
-    payment_effects;
+    payment_effects,
+--      เพิ่ม 2026-12-09 จากผลตรวจจริงบน cf-staging (S1, นับ count(*) ต่อตาราง
+--      พบ 32 ตาราง legacy/backup/snapshot ที่ sanitize รอบก่อนไม่ครอบคลุม —
+--      ตรวจจากชื่อคอลัมน์เท่านั้น): users_backup (email/password/remember_token
+--      ของบัญชีจริง), document_chunks/documents_backup (content/embedding/
+--      metadata เอกสาร KB รวม identity), flows_backup (system_prompt),
+--      bot_settings_backup (slip_receiver_account), bots_backup (ตั้งค่า router),
+--      product_stocks_backup, pv2000_v2_snapshot (content/embedding/price),
+--      prompt_deployments (FK→flows/bots ซึ่งไม่ถูก TRUNCATE จึงรวมกลุ่มนี้ได้)
+    users_backup_20261030_testlock,
+    bots_backup_20261102_router,
+    bot_settings_backup_20261122_followup_auto,
+    document_chunks_backup_20261110_idv,
+    document_chunks_backup_20261110_pv2000,
+    document_chunks_backup_20261110_pv2000_v1,
+    document_chunks_backup_20261112_identity_support,
+    document_chunks_backup_20261123_price,
+    document_chunks_backup_20261125_whyprice,
+    documents_backup_20261110_idv,
+    documents_backup_20261110_pv2000,
+    documents_backup_20261110_pv2000_v1,
+    documents_backup_20261112_identity_support,
+    documents_backup_20261123_price,
+    documents_backup_20261125_whyprice,
+    flows_backup_20260925_v31,
+    flows_backup_20261009_splitset,
+    flows_backup_20261017_identity,
+    flows_backup_20261110_bmoff,
+    flows_backup_20261110_g3d,
+    flows_backup_20261110_pv2000,
+    flows_backup_20261110_pv2000_v1,
+    flows_backup_20261110_terms_url,
+    flows_backup_20261111_g3d_general,
+    flows_backup_20261112_identity_support,
+    flows_backup_20261123_prompt,
+    flows_backup_20261125_promptv36,
+    flows_backup_20261125_whyprice,
+    flows_backup_20261201_promptv37,
+    product_stocks_backup_20261110_pv2000,
+    pv2000_v2_snapshot_20261110,
+    prompt_deployments;
 
 -- 6b. jobs: ล้างงาน production ที่โคลนมา (กัน worker staging เผลอประมวลผล
 --     งานจริง เช่น ส่งข้อความ/คิว LLM)
@@ -269,6 +309,47 @@ SELECT 'cache_locks_backup_remaining', count(*) FROM cache_locks_backup_20261113
 UNION ALL
 SELECT 'commerce_safety_shadow_remaining', count(*) FROM commerce_safety_shadow_observations
 UNION ALL
-SELECT 'payment_effects_remaining', count(*) FROM payment_effects;
+SELECT 'payment_effects_remaining', count(*) FROM payment_effects
+UNION ALL
+SELECT 'users_backup_testlock_remaining', count(*) FROM users_backup_20261030_testlock
+UNION ALL
+SELECT 'bots_backup_router_remaining', count(*) FROM bots_backup_20261102_router
+UNION ALL
+SELECT 'bot_settings_backup_followup_remaining', count(*) FROM bot_settings_backup_20261122_followup_auto
+UNION ALL
+SELECT 'document_chunks_backup_remaining', (SELECT count(*) FROM document_chunks_backup_20261110_idv)
+ + (SELECT count(*) FROM document_chunks_backup_20261110_pv2000)
+ + (SELECT count(*) FROM document_chunks_backup_20261110_pv2000_v1)
+ + (SELECT count(*) FROM document_chunks_backup_20261112_identity_support)
+ + (SELECT count(*) FROM document_chunks_backup_20261123_price)
+ + (SELECT count(*) FROM document_chunks_backup_20261125_whyprice)
+UNION ALL
+SELECT 'documents_backup_remaining', (SELECT count(*) FROM documents_backup_20261110_idv)
+ + (SELECT count(*) FROM documents_backup_20261110_pv2000)
+ + (SELECT count(*) FROM documents_backup_20261110_pv2000_v1)
+ + (SELECT count(*) FROM documents_backup_20261112_identity_support)
+ + (SELECT count(*) FROM documents_backup_20261123_price)
+ + (SELECT count(*) FROM documents_backup_20261125_whyprice)
+UNION ALL
+SELECT 'flows_backup_remaining', (SELECT count(*) FROM flows_backup_20260925_v31)
+ + (SELECT count(*) FROM flows_backup_20261009_splitset)
+ + (SELECT count(*) FROM flows_backup_20261017_identity)
+ + (SELECT count(*) FROM flows_backup_20261110_bmoff)
+ + (SELECT count(*) FROM flows_backup_20261110_g3d)
+ + (SELECT count(*) FROM flows_backup_20261110_pv2000)
+ + (SELECT count(*) FROM flows_backup_20261110_pv2000_v1)
+ + (SELECT count(*) FROM flows_backup_20261110_terms_url)
+ + (SELECT count(*) FROM flows_backup_20261111_g3d_general)
+ + (SELECT count(*) FROM flows_backup_20261112_identity_support)
+ + (SELECT count(*) FROM flows_backup_20261123_prompt)
+ + (SELECT count(*) FROM flows_backup_20261125_promptv36)
+ + (SELECT count(*) FROM flows_backup_20261125_whyprice)
+ + (SELECT count(*) FROM flows_backup_20261201_promptv37)
+UNION ALL
+SELECT 'product_stocks_backup_remaining', count(*) FROM product_stocks_backup_20261110_pv2000
+UNION ALL
+SELECT 'pv2000_v2_snapshot_remaining', count(*) FROM pv2000_v2_snapshot_20261110
+UNION ALL
+SELECT 'prompt_deployments_remaining', count(*) FROM prompt_deployments;
 
 COMMIT;
