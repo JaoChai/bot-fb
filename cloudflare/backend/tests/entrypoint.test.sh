@@ -2,7 +2,7 @@
 # Tests for cloudflare/backend/entrypoint.sh (dry-run mode, no Docker needed).
 #
 # Case 1: no flags -> scheduler + both queue workers autostart=false, no migrate (fail-closed)
-# Case 2: ENABLE_SCHEDULER=true + ENABLE_QUEUE_WORKERS=true -> autostart=true everywhere,
+# Case 2: APP_ENV=production + flags true -> autostart=true everywhere (no sentinel needed),
 #         config covers all 4 queues with --timeout=160
 # Case 3: APP_ENV=production + FILESYSTEM_DISK=local -> refused (exit non-zero)
 # Case 4: APP_ENV=production + FILESYSTEM_DISK=r2 -> allowed
@@ -10,6 +10,10 @@
 # Case 6: production guard matches APP_ENV case-insensitively (e.g. "Production")
 # Case 7: APP_ENV=staging + flags true WITHOUT sentinel -> forced off (fail-closed)
 # Case 8: APP_ENV=staging + flags true WITH sentinel -> flags stay on
+# Case 9: APP_ENV=local + flags true WITHOUT sentinel -> forced off (QA N1: non-production
+#         envs must never start background work without the sentinel)
+# Case 10: APP_ENV unset/empty + flags true WITHOUT sentinel -> forced off (QA N1)
+# Case 11: APP_ENV typo ("stagging") + flags true WITHOUT sentinel -> forced off (QA N1)
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -59,10 +63,18 @@ else
   fail "case1 generated conf must set autostart=false for scheduler/queue-worker-llm/queue-worker-fast"
 fi
 
-# ---- Case 2: explicit true -> autostart everywhere, 4 queues, timeout 160 ---
+# ---- Case 2: production + explicit true -> autostart everywhere (no sentinel), 4 queues, timeout 160 ---
 OUT2="$WORK/case2"
-SUMMARY2="$(run_dry "$OUT2" ENABLE_SCHEDULER=true ENABLE_QUEUE_WORKERS=true bash "$ENTRYPOINT")"
+SUMMARY2="$(run_dry "$OUT2" APP_ENV=production FILESYSTEM_DISK=r2 ENABLE_SCHEDULER=true ENABLE_QUEUE_WORKERS=true bash "$ENTRYPOINT")"
 CONF2="$OUT2/supervisord.conf"
+
+if grep -q "background_guard=n/a" <<<"$SUMMARY2" \
+  && grep -q "scheduler_autostart=true" <<<"$SUMMARY2" \
+  && grep -q "queue_workers_autostart=true" <<<"$SUMMARY2"; then
+  ok "case2 summary reports production flags on without a sentinel check"
+else
+  fail "case2 summary must keep production flags on without a sentinel, got: $SUMMARY2"
+fi
 
 if [ "$(autostart_of '[program:scheduler]' "$CONF2")" = "autostart=true" ] \
   && [ "$(autostart_of '[program:queue-worker-llm]' "$CONF2")" = "autostart=true" ] \
@@ -121,7 +133,7 @@ fi
 OUT7="$WORK/case7"
 SUMMARY7="$(run_dry "$OUT7" APP_ENV=Staging ENABLE_SCHEDULER=true ENABLE_QUEUE_WORKERS=true bash "$ENTRYPOINT")"
 CONF7="$OUT7/supervisord.conf"
-if grep -q "staging_guard=missing" <<<"$SUMMARY7" \
+if grep -q "background_guard=missing" <<<"$SUMMARY7" \
   && grep -q "scheduler_autostart=false" <<<"$SUMMARY7" \
   && grep -q "queue_workers_autostart=false" <<<"$SUMMARY7"; then
   ok "case7 staging without sentinel reports forced-off flags"
@@ -140,7 +152,7 @@ fi
 OUT8="$WORK/case8"
 SUMMARY8="$(run_dry "$OUT8" APP_ENV=staging ENABLE_SCHEDULER=true ENABLE_QUEUE_WORKERS=true DRY_RUN_SENTINEL_PRESENT=1 bash "$ENTRYPOINT")"
 CONF8="$OUT8/supervisord.conf"
-if grep -q "staging_guard=ok" <<<"$SUMMARY8" \
+if grep -q "background_guard=ok" <<<"$SUMMARY8" \
   && grep -q "scheduler_autostart=true" <<<"$SUMMARY8" \
   && grep -q "queue_workers_autostart=true" <<<"$SUMMARY8"; then
   ok "case8 staging with sentinel keeps flags on"
@@ -152,6 +164,63 @@ if [ "$(autostart_of '[program:scheduler]' "$CONF8")" = "autostart=true" ] \
   ok "case8 generated conf keeps autostart=true when staging sentinel is present"
 else
   fail "case8 generated conf must keep autostart=true when staging sentinel is present"
+fi
+
+# ---- Case 9: APP_ENV=local + flags true WITHOUT sentinel -> forced off (QA N1) -
+OUT9="$WORK/case9"
+SUMMARY9="$(run_dry "$OUT9" APP_ENV=local ENABLE_SCHEDULER=true ENABLE_QUEUE_WORKERS=true bash "$ENTRYPOINT")"
+CONF9="$OUT9/supervisord.conf"
+if grep -q "background_guard=missing" <<<"$SUMMARY9" \
+  && grep -q "scheduler_autostart=false" <<<"$SUMMARY9" \
+  && grep -q "queue_workers_autostart=false" <<<"$SUMMARY9"; then
+  ok "case9 APP_ENV=local without sentinel reports forced-off flags"
+else
+  fail "case9 APP_ENV=local without sentinel must force flags off, got: $SUMMARY9"
+fi
+if [ -f "$CONF9" ] \
+  && [ "$(autostart_of '[program:scheduler]' "$CONF9")" = "autostart=false" ] \
+  && [ "$(autostart_of '[program:queue-worker-llm]' "$CONF9")" = "autostart=false" ]; then
+  ok "case9 generated conf has autostart=false for APP_ENV=local without sentinel"
+else
+  fail "case9 generated conf must set autostart=false for APP_ENV=local without sentinel"
+fi
+
+# ---- Case 10: APP_ENV unset + flags true WITHOUT sentinel -> forced off (QA N1) -
+OUT10="$WORK/case10"
+SUMMARY10="$(run_dry "$OUT10" env -u APP_ENV ENABLE_SCHEDULER=true ENABLE_QUEUE_WORKERS=true bash "$ENTRYPOINT")"
+CONF10="$OUT10/supervisord.conf"
+if grep -q "background_guard=missing" <<<"$SUMMARY10" \
+  && grep -q "scheduler_autostart=false" <<<"$SUMMARY10" \
+  && grep -q "queue_workers_autostart=false" <<<"$SUMMARY10"; then
+  ok "case10 APP_ENV unset without sentinel reports forced-off flags"
+else
+  fail "case10 APP_ENV unset without sentinel must force flags off, got: $SUMMARY10"
+fi
+if [ -f "$CONF10" ] \
+  && [ "$(autostart_of '[program:scheduler]' "$CONF10")" = "autostart=false" ] \
+  && [ "$(autostart_of '[program:queue-worker-fast]' "$CONF10")" = "autostart=false" ]; then
+  ok "case10 generated conf has autostart=false for APP_ENV unset without sentinel"
+else
+  fail "case10 generated conf must set autostart=false for APP_ENV unset without sentinel"
+fi
+
+# ---- Case 11: APP_ENV typo ("stagging") + flags true WITHOUT sentinel -> forced off (QA N1) -
+OUT11="$WORK/case11"
+SUMMARY11="$(run_dry "$OUT11" APP_ENV=stagging ENABLE_SCHEDULER=true ENABLE_QUEUE_WORKERS=true bash "$ENTRYPOINT")"
+CONF11="$OUT11/supervisord.conf"
+if grep -q "background_guard=missing" <<<"$SUMMARY11" \
+  && grep -q "scheduler_autostart=false" <<<"$SUMMARY11" \
+  && grep -q "queue_workers_autostart=false" <<<"$SUMMARY11"; then
+  ok "case11 APP_ENV typo (stagging) without sentinel reports forced-off flags"
+else
+  fail "case11 APP_ENV typo (stagging) without sentinel must force flags off, got: $SUMMARY11"
+fi
+if [ -f "$CONF11" ] \
+  && [ "$(autostart_of '[program:scheduler]' "$CONF11")" = "autostart=false" ] \
+  && [ "$(autostart_of '[program:queue-worker-llm]' "$CONF11")" = "autostart=false" ]; then
+  ok "case11 generated conf has autostart=false for APP_ENV typo without sentinel"
+else
+  fail "case11 generated conf must set autostart=false for APP_ENV typo without sentinel"
 fi
 
 echo

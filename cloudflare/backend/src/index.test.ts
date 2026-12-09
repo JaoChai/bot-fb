@@ -148,6 +148,52 @@ describe("BackendContainer", () => {
     expect(container.setInactivityTimeout).toHaveBeenCalledWith(10 * 60 * 1000);
   });
 
+  it("retries the inactivity timeout on the next request when arming throws after start()", async () => {
+    const { container } = fakeContainer();
+    container.running = false;
+    container.setInactivityTimeout.mockRejectedValueOnce(new Error("arm failed"));
+    // The real Container API marks the container running as soon as start() is called.
+    container.start.mockImplementation(() => {
+      container.running = true;
+    });
+    const instance = new BackendContainer(fakeCtx(container), {} as Env);
+
+    await expect(instance.ensureRunning()).rejects.toThrow("arm failed");
+    expect(container.start).toHaveBeenCalledTimes(1);
+    expect(container.running).toBe(true);
+
+    // The next request (or cron keep-warm ping) must try again: the container
+    // must never keep running without a timeout (QA N4).
+    await instance.ensureRunning();
+
+    expect(container.start).toHaveBeenCalledTimes(1); // still the same container
+    expect(container.setInactivityTimeout).toHaveBeenCalledTimes(2);
+    expect(container.setInactivityTimeout).toHaveBeenLastCalledWith(10 * 60 * 1000);
+  });
+
+  it("keeps serving traffic while arming keeps failing and arms again when it recovers", async () => {
+    const { container, portFetch } = fakeContainer(); // running: true
+    container.setInactivityTimeout
+      .mockRejectedValueOnce(new Error("arm failed")) // constructor attempt
+      .mockRejectedValueOnce(new Error("arm failed")); // first request retry
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const instance = new BackendContainer(fakeCtx(container), {} as Env);
+    await new Promise((resolve) => setTimeout(resolve, 0)); // let the constructor arming settle
+
+    const first = await instance.fetch(new Request(`${BASE_URL}/api/health`));
+    expect(first.status).toBe(200); // an arming failure must not fail the request itself
+    expect(container.setInactivityTimeout).toHaveBeenCalledTimes(2);
+
+    await instance.fetch(new Request(`${BASE_URL}/api/health`)); // arming recovers here
+    expect(container.setInactivityTimeout).toHaveBeenCalledTimes(3);
+
+    await instance.fetch(new Request(`${BASE_URL}/api/health`)); // already armed: no more calls
+    expect(container.setInactivityTimeout).toHaveBeenCalledTimes(3);
+    expect(container.setInactivityTimeout).toHaveBeenLastCalledWith(10 * 60 * 1000);
+
+    errorSpy.mockRestore();
+  });
+
   it("ping reports the /up status and never throws", async () => {
     const { container, portFetch } = fakeContainer();
     const instance = new BackendContainer(fakeCtx(container), {} as Env);
