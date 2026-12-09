@@ -274,28 +274,40 @@ describe("container request rewrite (B1)", () => {
     expect(forwarded.headers.get("connection")).toBe("Upgrade");
   });
 
-  it("retries a POST after a failed attempt with an intact body (B1 used-body)", async () => {
+  it("forwards with redirect manual so Laravel 3xx goes back to the browser (R1)", async () => {
     const { container, portFetch } = fakeContainer();
-    // The first attempt reads the body and dies (cold start / TLS failure):
-    // the retry must deliver the full payload, never a consumed body.
+    const instance = new BackendContainer(fakeCtx(container), {} as Env);
+
+    await instance.fetch(new Request(`${BASE_URL}/some/redirecting/path`));
+
+    const forwarded = portFetch.mock.calls[0][0] as Request;
+    // A freshly built Request defaults to redirect:"follow"; that would make
+    // the Worker chase Laravel's 3xx internally instead of returning it to
+    // the browser (the pre-Worker proxy behaviour).
+    expect(forwarded.redirect).toBe("manual");
+  });
+
+  it("never resends a POST after a failed attempt (R1: no webhook double-processing)", async () => {
+    const { container, portFetch } = fakeContainer();
+    // The first attempt transmits the body and THEN dies (connection lost
+    // after send): resending could process a webhook twice, and the fetch
+    // error cannot tell this case from a pre-send failure — so requests with
+    // a body get exactly one attempt and a 503 goes to the caller.
     portFetch.mockImplementationOnce(async (r: Request) => {
       await r.arrayBuffer();
-      throw new Error("port not ready");
+      throw new Error("connection lost");
     });
     const env = { BACKEND_FORWARD_TIMEOUT_MS: "400" } as unknown as Env;
     const instance = new BackendContainer(fakeCtx(container), env);
 
-    const res = await instance.fetch(new Request(`${BASE_URL}/api/broadcasting/auth`, {
+    const res = await instance.fetch(new Request(`${BASE_URL}/api/webhook/line`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ socket_id: "1" }),
+      body: JSON.stringify({ event: "delivery" }),
     }));
 
-    expect(res.status).toBe(200);
-    expect(portFetch).toHaveBeenCalledTimes(2);
-    const second = portFetch.mock.calls[1][0] as Request;
-    expect(second.method).toBe("POST");
-    expect(second.headers.get("content-type")).toBe("application/json");
-    expect(await second.text()).toBe(JSON.stringify({ socket_id: "1" }));
+    expect(res.status).toBe(503);
+    expect(portFetch).toHaveBeenCalledTimes(1);
+    expect(errorSpy).toHaveBeenCalled();
   });
 });

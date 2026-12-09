@@ -192,14 +192,29 @@ describe("container request rewrite (B1)", () => {
     expect(forwarded.headers.get("connection")).toBe("Upgrade");
   });
 
-  it("retries a POST after a failed attempt with an intact body (B1 used-body)", async () => {
+  it("forwards with redirect manual so Laravel 3xx goes back to the browser (R1)", async () => {
     const { container, portFetch } = fakeContainer();
-    // The first attempt reads the body and dies (cold start / TLS failure):
-    // the retry must deliver the full payload, never a consumed body.
+    const instance = new ReverbContainer(fakeCtx(container), {} as Env);
+
+    await instance.fetch(new Request(`${BASE_URL}/apps/fake-app-id/channels`));
+
+    const forwarded = portFetch.mock.calls[0][0] as Request;
+    // A freshly built Request defaults to redirect:"follow"; that would make
+    // the Worker chase a 3xx internally instead of returning it to the client.
+    expect(forwarded.redirect).toBe("manual");
+  });
+
+  it("never resends a POST after a failed attempt (R1: no double broadcast)", async () => {
+    const { container, portFetch } = fakeContainer();
+    // The first attempt transmits the body and THEN dies (connection lost
+    // after send): resending could broadcast an event twice, and the fetch
+    // error cannot tell this case from a pre-send failure — so requests with
+    // a body get exactly one attempt and a 503 goes to the caller.
     portFetch.mockImplementationOnce(async (r: Request) => {
       await r.arrayBuffer();
-      throw new Error("port not ready");
+      throw new Error("connection lost");
     });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const env = { REVERB_FORWARD_TIMEOUT_MS: "400" } as unknown as Env;
     const instance = new ReverbContainer(fakeCtx(container), env);
 
@@ -209,10 +224,10 @@ describe("container request rewrite (B1)", () => {
       body: JSON.stringify({ event: "ping" }),
     }));
 
-    expect(res.status).toBe(200);
-    expect(portFetch).toHaveBeenCalledTimes(2);
-    const second = portFetch.mock.calls[1][0] as Request;
-    expect(second.method).toBe("POST");
-    expect(await second.text()).toBe(JSON.stringify({ event: "ping" }));
+    expect(res.status).toBe(503);
+    expect(portFetch).toHaveBeenCalledTimes(1);
+    expect(errorSpy).toHaveBeenCalled();
+
+    errorSpy.mockRestore();
   });
 });
