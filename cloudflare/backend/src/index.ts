@@ -126,7 +126,12 @@ export class BackendContainer extends DurableObject<Env> {
       // Re-arm the inactivity timeout AFTER every start: without it the
       // container stops "soon after the DO goes idle" (Cloudflare default),
       // which would sleep the container between cron keep-warm ticks.
-      await this.armInactivityTimeout();
+      // QA N6: a failed arming must not fail the request that woke the
+      // container — log it like the running branch; timeoutArmed stays false
+      // so the next request/cron tick retries.
+      await this.armInactivityTimeout().catch((error: unknown) =>
+        console.error("backend setInactivityTimeout failed (will retry on next request)", error),
+      );
     }
   }
 

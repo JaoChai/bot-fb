@@ -103,7 +103,12 @@ export class ReverbContainer extends DurableObject<Env> {
       // container stops "soon after the DO goes idle" (Cloudflare default),
       // cutting idle WebSocket connections far earlier than the 10-minute
       // window promised in the design.
-      await this.armInactivityTimeout();
+      // QA N6: a failed arming must not fail the request that woke the
+      // container — log it like the running branch; timeoutArmed stays false
+      // so the next request/cron tick retries.
+      await this.armInactivityTimeout().catch((error: unknown) =>
+        console.error("reverb setInactivityTimeout failed (will retry on next request)", error),
+      );
     }
   }
 
