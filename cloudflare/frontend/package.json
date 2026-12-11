@@ -7,7 +7,7 @@
   },
   "scripts": {
     "test": "vitest run",
-    "sync:headers": "cp -f _headers ../../frontend/dist/_headers",
+    "sync:headers": "node -e \"require('node:fs').copyFileSync('_headers', '../../frontend/dist/_headers')\"",
     "dev": "npm run sync:headers && wrangler dev",
     "deploy": "npm run sync:headers && wrangler deploy",
     "deploy:staging": "npm run sync:headers && wrangler deploy --env staging"
