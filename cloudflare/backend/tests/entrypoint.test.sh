@@ -39,6 +39,15 @@
 #          permanently and the top-level (production) vars carry no
 #          REGISTRATION_OPEN key at all (round 4: a CLI --var override does
 #          not survive the next deploy that re-reads the file)
+# Cases 18b-21 (REAL IMAGE, round 4): the DB_PERSISTENT experiment against a
+#          LOCAL postgres with SSL forced — 18b staging boot log + CLI keeps
+#          PDO::ATTR_PERSISTENT off + register 403 + /up stays DB-free;
+#          19 reuse OFF (>=10 connections) vs ON (exactly 1, same
+#          pid+backend_start in pg_stat_activity/pg_stat_ssl); 20 two mock
+#          users share the one connection without data leaking and a request
+#          dying mid-transaction (uncaught exception or abrupt exit) leaves
+#          no open transaction / uncommitted rows; 21 pg_terminate_backend
+#          is recovered transparently and the new connection is reused.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -296,7 +305,7 @@ fi
 # file), and the top-level (production) vars block must never carry the
 # flag at all.
 WJ="$HERE/wrangler.jsonc"
-STAGING_REG_VALUE="$(awk '/"staging": \{/{f=1} f && /"REGISTRATION_OPEN"/{gsub(/"/, "", $2); print $2; exit}' "$WJ")"
+STAGING_REG_VALUE="$(awk '/"staging": \{/{f=1} f && /"REGISTRATION_OPEN"/{gsub(/"/, "", $2); sub(/,$/, "", $2); print $2; exit}' "$WJ")"
 TOP_VARS_REG_HITS="$(grep -cE '^  "vars":.*REGISTRATION_OPEN' "$WJ" || true)"
 REG_OPEN_COUNT="$(grep -c '"REGISTRATION_OPEN"' "$WJ" || true)"
 if [ "$REG_OPEN_COUNT" = "1" ] && [ "$STAGING_REG_VALUE" = "false" ] && [ "$TOP_VARS_REG_HITS" = "0" ]; then
@@ -474,6 +483,336 @@ if docker image inspect "$IMAGE" >/dev/null 2>&1; then
     fi
   else
     fail "case16/17 local SSL postgres did not become ready in time"
+  fi
+fi
+
+# ---- Cases 18-21 (round 4): DB_PERSISTENT experiment — real image + FPM single child ----
+# 18b: APP_ENV=staging boots with REGISTRATION_OPEN=false + DB_PERSISTENT=true
+#      (entrypoint boot log), the CLI process never gets PDO::ATTR_PERSISTENT
+#      (config check through artisan tinker), POST /api/auth/register returns
+#      403 with an empty AND a full payload, and GET /up never opens a DB
+#      connection (3 requests, 0 new "connection authorized" lines).
+# 19:  reuse OFF vs ON over 10 consecutive GET /api/health (all 200):
+#      DB_PERSISTENT=false logs >= 10 "connection authorized" lines on the
+#      local SSL postgres, DB_PERSISTENT=true logs exactly 1, and
+#      pg_stat_activity joined with pg_stat_ssl shows ONE client backend
+#      (ssl=true, state=idle) whose pid AND backend_start are identical
+#      after the first and after the tenth request.
+# 20:  two mock users (own tokens, own bots) share the single SSL connection
+#      without data leaking (A -> B -> A, same pid, +0 new connections), and
+#      a request that dies mid-transaction — uncaught exception or abrupt
+#      exit(1) past terminating() — leaves NO open transaction and NO
+#      uncommitted rows for the next request on the reused connection
+#      (temporary fixture in public/, deleted right after the case).
+# 21:  dropping the reused connection from the server side
+#      (pg_terminate_backend) is recovered transparently: the next
+#      /api/health is 200 on a NEW pid (ssl=true) and the request after
+#      that reuses that new pid again.
+#
+# Every HTTP request of these cases goes through nginx -> php-fpm with the
+# pool forced to a single static child (pm = static, pm.max_children = 1),
+# so all requests provably land on the same FPM process — the unit of
+# connection reuse. Postgres runs with ssl=on + log_connections=on +
+# log_disconnections=on; connection counts are taken as log-line watermarks
+# so boot/migration/psql connections never pollute a measurement.
+if docker image inspect "$IMAGE" >/dev/null 2>&1; then
+  NET18="cf-tdd-net18-$$"
+  docker network create "$NET18" >/dev/null
+  PG18_CID="$(docker run -d --name "cf-tdd-pg18-$$" --network "$NET18" \
+    -e POSTGRES_HOST_AUTH_METHOD=trust \
+    pgvector/pgvector:pg16 sh -c 'openssl req -new -x509 -days 1 -nodes -subj "/CN=tdd18" -out /tmp/server.crt -keyout /tmp/server.key && cp /tmp/server.crt /var/lib/postgresql/server.crt && cp /tmp/server.key /var/lib/postgresql/server.key && chown postgres:postgres /var/lib/postgresql/server.crt /var/lib/postgresql/server.key && chmod 600 /var/lib/postgresql/server.key && chmod 644 /var/lib/postgresql/server.crt && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/var/lib/postgresql/server.crt -c ssl_key_file=/var/lib/postgresql/server.key -c log_connections=on -c log_disconnections=on')"
+  APP18A_CID=""; APP18B_CID=""
+  trap 'rm -rf "$WORK"; docker rm -f "$CID" "$APP16_CID" "$PG16_CID" "$PG18_CID" "$APP18A_CID" "$APP18B_CID" >/dev/null 2>&1; docker network rm "$NET16" "$NET18" >/dev/null 2>&1; [ "$IMAGE_BUILT_BY_TEST" = "1" ] && docker rmi "$IMAGE" >/dev/null 2>&1; exit "$FINAL"' EXIT
+
+  pg18_ready=0
+  for i in $(seq 1 60); do
+    if docker exec "$PG18_CID" pg_isready -h localhost -U postgres >/dev/null 2>&1; then
+      sleep 2
+      if docker exec "$PG18_CID" pg_isready -h localhost -U postgres >/dev/null 2>&1; then pg18_ready=1; break; fi
+    fi
+    sleep 1
+  done
+
+  if [ "$pg18_ready" = "1" ]; then
+    psql18() { docker exec "$PG18_CID" psql -U postgres -tAc "$1"; }
+    pg_auth18() { docker logs "$PG18_CID" 2>&1 | grep -c 'connection authorized' || true; }
+    # live client backends over TCP with SSL state; excludes our unix-socket psql probes
+    pg_client_rows18() { psql18 "select a.pid||'|'||s.ssl||'|'||a.state||'|'||a.backend_start from pg_stat_activity a join pg_stat_ssl s using (pid) where a.datname='postgres' and a.backend_type='client backend' and a.client_addr is not null"; }
+    code_of18() { docker exec "$1" curl -s -o /dev/null -w '%{http_code}' "${@:2}"; }
+
+    APP_KEY18="base64:$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
+    FPM_ONE_CHILD='sed -i -e "s/^pm = dynamic/pm = static/" -e "s/^pm.max_children = .*/pm.max_children = 1/" /usr/local/etc/php-fpm.d/www.conf && exec /usr/local/bin/entrypoint.sh'
+    common_env=(-e APP_ENV=staging -e FILESYSTEM_DISK=local -e CACHE_STORE=file -e SESSION_DRIVER=cookie \
+      -e DB_CONNECTION=pgsql -e QUEUE_CONNECTION=database -e DB_SSLMODE=require \
+      -e REGISTRATION_OPEN=false -e ENABLE_SCHEDULER=false -e ENABLE_QUEUE_WORKERS=false \
+      -e RUN_MIGRATIONS_ON_BOOT=true -e APP_KEY="$APP_KEY18" \
+      -e DB_URL="postgresql://postgres@cf-tdd-pg18-$$:5432/postgres")
+    APP18A_CID="$(docker run -d --name "cf-tdd-app18a-$$" --network "$NET18" "${common_env[@]}" -e DB_PERSISTENT=false --entrypoint sh "$IMAGE" -c "$FPM_ONE_CHILD")"
+
+    wait_up18() {
+      for i in $(seq 1 120); do
+        docker exec "$1" sh -c 'curl -sf http://127.0.0.1:8080/up >/dev/null 2>&1' && return 0
+        sleep 1
+      done
+      return 1
+    }
+    if ! wait_up18 "$APP18A_CID"; then
+      fail "case18-21 staging container (persistent=off) did not come up in time"
+    fi
+
+    # ---- Case 19 (OFF half): every /api/health opens its own connection ----
+    WM19_OFF0="$(pg_auth18)"
+    off19_all200=1
+    for i in $(seq 1 10); do
+      [ "$(code_of18 "$APP18A_CID" http://127.0.0.1:8080/api/health)" = "200" ] || off19_all200=0
+    done
+    sleep 2
+    WM19_OFF1="$(pg_auth18)"
+    DELTA19_OFF=$((WM19_OFF1 - WM19_OFF0))
+    if [ "$off19_all200" = "1" ] && [ "$DELTA19_OFF" -ge 10 ]; then
+      ok "case19a persistent OFF: 10/10 health 200, $DELTA19_OFF new connections authorized (>= 10)"
+    else
+      fail "case19a persistent OFF must open a fresh connection per request (health all 200: $off19_all200, new connections: $DELTA19_OFF)"
+    fi
+
+    # ---- Case 18b + 19 (ON half) + 20 + 21 run on the persistent=true container ----
+    APP18B_CID="$(docker run -d --name "cf-tdd-app18b-$$" --network "$NET18" "${common_env[@]}" -e DB_PERSISTENT=true --entrypoint sh "$IMAGE" -c "$FPM_ONE_CHILD")"
+    if ! wait_up18 "$APP18B_CID"; then
+      fail "case18b staging container (persistent=on) did not come up in time"
+    fi
+
+    # 18b-1: entrypoint boot log proves the forwarded env reached the container
+    if docker logs "$APP18B_CID" 2>&1 | grep -q 'boot: app_env=staging registration_open=false db_persistent=true'; then
+      ok "case18b boot log: app_env=staging registration_open=false db_persistent=true"
+    else
+      fail "case18b boot log must report app_env=staging registration_open=false db_persistent=true"
+    fi
+
+    # 18b-2: CLI process keeps ATTR_PERSISTENT off (config:cache ran in CLI;
+    # the injection must be runtime-only for HTTP)
+    CLI18="$(docker exec "$APP18B_CID" php artisan tinker --execute="echo var_export(config('database.connections.pgsql.persistent'), true).'|'.var_export(config('database.connections.pgsql.options'), true);" 2>/dev/null || true)"
+    if [[ "$CLI18" == true\|* ]] && [[ "$CLI18" != *"12 =>"* ]]; then
+      ok "case18b CLI (tinker): persistent=true in config but no PDO::ATTR_PERSISTENT (12) in options"
+    else
+      fail "case18b CLI must see persistent config on WITHOUT PDO::ATTR_PERSISTENT in options; got: $CLI18"
+    fi
+
+    # 18b-3: registration closed with an empty AND a full payload
+    REG18_EMPTY="$(code_of18 "$APP18B_CID" -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8080/api/auth/register)"
+    REG18_FULL="$(code_of18 "$APP18B_CID" -X POST -H 'Content-Type: application/json' -d '{"name":"Local Test","email":"case18@test.local","password":"local-test-only-123","password_confirmation":"local-test-only-123"}' http://127.0.0.1:8080/api/auth/register)"
+    if [ "$REG18_EMPTY" = "403" ] && [ "$REG18_FULL" = "403" ]; then
+      ok "case18b POST /api/auth/register -> 403 (empty and full payload)"
+    else
+      fail "case18b register must be 403 with empty and full payload (got $REG18_EMPTY / $REG18_FULL)"
+    fi
+
+    # 18b-4: /up must not open any DB connection (cleanup hooks stay passive)
+    WM18_UP0="$(pg_auth18)"
+    up18_all200=1
+    for i in $(seq 1 3); do
+      [ "$(code_of18 "$APP18B_CID" http://127.0.0.1:8080/up)" = "200" ] || up18_all200=0
+    done
+    sleep 1
+    WM18_UP1="$(pg_auth18)"
+    DELTA18_UP=$((WM18_UP1 - WM18_UP0))
+    if [ "$up18_all200" = "1" ] && [ "$DELTA18_UP" = "0" ]; then
+      ok "case18b 3x GET /up -> 200 with 0 new connections authorized"
+    else
+      fail "case18b /up must stay DB-free (all 200: $up18_all200, new connections: $DELTA18_UP)"
+    fi
+
+    # ---- Case 19 (ON half): ONE persistent connection across 10 requests ----
+    WM19_ON0="$(pg_auth18)"
+    on19_codes=""
+    for i in $(seq 1 10); do on19_codes="$on19_codes $(code_of18 "$APP18B_CID" http://127.0.0.1:8080/api/health)"; done
+    sleep 2
+    WM19_ON1="$(pg_auth18)"
+    DELTA19_ON=$((WM19_ON1 - WM19_ON0))
+    # psql probes run AFTER the watermark close so their own TCP connections
+    # are never counted inside the measurement window.
+    ROWS19_A="$(pg_client_rows18)"
+    ROWS19_B="$(pg_client_rows18)"
+    NROWS19_A="$(grep -c . <<<"$ROWS19_A" || true)"; NROWS19_B="$(grep -c . <<<"$ROWS19_B" || true)"
+    if [ "$on19_codes" = " 200 200 200 200 200 200 200 200 200 200" ] \
+      && [ "$DELTA19_ON" = "1" ] \
+      && [ "$NROWS19_A" = "1" ] && [[ "$ROWS19_A" == *'|true|idle|'* ]] \
+      && [ "$ROWS19_A" = "$ROWS19_B" ]; then
+      ok "case19b persistent ON: 10/10 health 200, exactly 1 new connection, single ssl idle backend with same pid+backend_start ($(echo "$ROWS19_A" | cut -d'|' -f1,4))"
+    else
+      fail "case19b persistent ON must reuse ONE connection (codes:$on19_codes, new connections: $DELTA19_ON, rows before/after: '$ROWS19_A' / '$ROWS19_B')"
+    fi
+
+    # ---- Case 20: two mock users on the shared connection + mid-transaction death ----
+    # Seeding runs as a plain php script (tinker's stdout formatting proved
+    # flaky without a TTY across runs); same bootstrap as the abort fixture.
+    docker exec -i "$APP18B_CID" sh -c 'cat > /tmp/seed20.php' <<'PHP'
+<?php
+
+// Temporary round-4 test fixture (entrypoint.test.sh case 20 seed).
+// Deleted by the test right after the case; never committed to the repo.
+require '/var/www/html/vendor/autoload.php';
+$app = require '/var/www/html/bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+
+$a = new App\Models\User();
+$a->name = 'Isolation User A';
+$a->email = 'case20-a@test.local';
+$a->password = Hash::make('local-test-only-123');
+$a->role = 'owner';   // accessibleBots() must return the user's own bots
+$a->save();
+
+$ba = new App\Models\Bot();
+$ba->user_id = $a->id;
+$ba->name = 'isolation-bot-a';
+$ba->status = 'active';
+$ba->channel_type = 'demo';
+$ba->save();
+
+$b = new App\Models\User();
+$b->name = 'Isolation User B';
+$b->email = 'case20-b@test.local';
+$b->password = Hash::make('local-test-only-123');
+$b->role = 'owner';
+$b->save();
+
+$bb = new App\Models\Bot();
+$bb->user_id = $b->id;
+$bb->name = 'isolation-bot-b';
+$bb->status = 'active';
+$bb->channel_type = 'demo';
+$bb->save();
+
+file_put_contents('/tmp/tok_a', $a->createToken('case20-a')->plainTextToken);
+file_put_contents('/tmp/tok_b', $b->createToken('case20-b')->plainTextToken);
+
+// Done marker: tinker's stdout formatting is not stable without a TTY,
+// so the test asserts on this file instead of the output.
+file_put_contents('/tmp/seed20_done', '1');
+PHP
+    SEED20_ERR="$(docker exec "$APP18B_CID" php /tmp/seed20.php 2>&1 || true)"
+    if [ "$(docker exec "$APP18B_CID" sh -c 'cat /tmp/seed20_done 2>/dev/null' || true)" = "1" ]; then
+      ok "case20 seed: 2 mock users + bots + tokens created"
+    else
+      fail "case20 seeding mock users failed; script output: $(echo "$SEED20_ERR" | tail -3)"
+    fi
+
+    ROWS20_BEFORE="$(pg_client_rows18)"
+    PID20_BEFORE="$(cut -d'|' -f1 <<<"$ROWS20_BEFORE")"
+    WM20_0="$(pg_auth18)"
+
+    user_a_hit()   { docker exec "$APP18B_CID" sh -c 'curl -s -o /tmp/ra -w "%{http_code}" -H "Authorization: Bearer $(cat /tmp/tok_a)" http://127.0.0.1:8080/api/auth/user'; }
+    user_a_iso()   { docker exec "$APP18B_CID" sh -c 'grep -q isolation-bot-a /tmp/ra && grep -q case20-a /tmp/ra && ! grep -q isolation-bot-b /tmp/ra'; }
+    user_b_hit()   { docker exec "$APP18B_CID" sh -c 'curl -s -o /tmp/rb -w "%{http_code}" -H "Authorization: Bearer $(cat /tmp/tok_b)" http://127.0.0.1:8080/api/auth/user'; }
+    user_b_iso()   { docker exec "$APP18B_CID" sh -c 'grep -q isolation-bot-b /tmp/rb && grep -q case20-b /tmp/rb && ! grep -q isolation-bot-a /tmp/rb'; }
+    bots_a_hit()   { docker exec "$APP18B_CID" sh -c 'curl -s -o /tmp/rba -w "%{http_code}" -H "Authorization: Bearer $(cat /tmp/tok_a)" http://127.0.0.1:8080/api/bots'; }
+    bots_a_iso()   { docker exec "$APP18B_CID" sh -c 'grep -q isolation-bot-a /tmp/rba && ! grep -q isolation-bot-b /tmp/rba'; }
+
+    UA1="$(user_a_hit)";   UA1_ISO=$(user_a_iso && echo ok || echo no)
+    UB1="$(user_b_hit)";   UB1_ISO=$(user_b_iso && echo ok || echo no)
+    UA2="$(user_a_hit)";   UA2_ISO=$(user_a_iso && echo ok || echo no)
+    BA1="$(bots_a_hit)";   BA1_ISO=$(bots_a_iso && echo ok || echo no)
+    sleep 2
+    WM20_1="$(pg_auth18)"
+    DELTA20=$((WM20_1 - WM20_0))
+    ROWS20_AFTER="$(pg_client_rows18)"
+    if [ "$UA1" = "200" ] && [ "$UA1_ISO" = "ok" ] \
+      && [ "$UB1" = "200" ] && [ "$UB1_ISO" = "ok" ] \
+      && [ "$UA2" = "200" ] && [ "$UA2_ISO" = "ok" ] \
+      && [ "$BA1" = "200" ] && [ "$BA1_ISO" = "ok" ] \
+      && [ "$DELTA20" = "0" ] && [ "$ROWS20_AFTER" = "$ROWS20_BEFORE" ]; then
+      ok "case20a isolation A->B->A on ONE connection: all 200, own data only, +0 connections, same pid+backend_start"
+    else
+      fail "case20a isolation must hold on the reused connection (A: $UA1/$UA1_ISO, B: $UB1/$UB1_ISO, A2: $UA2/$UA2_ISO, bots A: $BA1/$BA1_ISO, +connections: $DELTA20, rows '$ROWS20_BEFORE' -> '$ROWS20_AFTER')"
+    fi
+
+    # 20b: request dies mid-transaction — uncaught exception AND abrupt exit
+    docker exec -i "$APP18B_CID" sh -c 'cat > /var/www/html/public/_test_txn_abort.php' <<'PHP'
+<?php
+
+// Temporary round-4 test fixture (entrypoint.test.sh case 20b).
+// Deleted by the test right after the case; never committed to the repo.
+$mode = $_GET['mode'] ?? 'exception';
+require __DIR__.'/../vendor/autoload.php';
+$app = require __DIR__.'/../bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+
+Illuminate\Support\Facades\DB::beginTransaction();
+Illuminate\Support\Facades\DB::table('users')->insert([
+    'name' => 'txn-abort-dummy',
+    'email' => 'txn-abort-dummy@test.local',
+    'password' => 'local-test-only',
+]);
+try {
+    // Abort the transaction (division by zero -> aborted tx state)
+    Illuminate\Support\Facades\DB::statement('SELECT 1/0');
+} catch (Throwable $e) {
+    if ($mode === 'exit') {
+        // marker = direct proof this exit path ran (PHP prints no warning
+        // for exit(); the test asserts this file exists right after)
+        file_put_contents('/tmp/case20_exit_marker', '1');
+        exit(1);   // skips terminating(); only register_shutdown_function() runs
+    }
+    throw $e;      // uncaught -> fatal 500, shutdown function still runs
+}
+PHP
+    for mode20 in exception exit; do
+      ABORT20_CODE="$(docker exec "$APP18B_CID" curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8080/_test_txn_abort.php?mode=$mode20")"
+      sleep 2
+      # exit(1) proof: the fixture writes a marker file right before exit,
+      # so a present marker proves the abrupt-exit path actually ran
+      if [ "$mode20" = "exit" ]; then
+        ABORT20_PROOF="$(docker exec "$APP18B_CID" sh -c 'cat /tmp/case20_exit_marker 2>/dev/null' || true)"
+        [ -z "$ABORT20_PROOF" ] && ABORT20_PROOF=0
+      else
+        ABORT20_PROOF="$ABORT20_CODE"
+      fi
+      REC20_HEALTH="$(code_of18 "$APP18B_CID" http://127.0.0.1:8080/api/health)"
+      REC20_USER="$(user_a_hit)"; REC20_ISO=$(user_a_iso && echo ok || echo no)
+      ROWS20_REC="$(pg_client_rows18)"
+      DUMMY20="$(psql18 "select count(*) from users where email='txn-abort-dummy@test.local'")"
+      P2502_20="$(docker exec "$APP18B_CID" sh -c 'grep -c "25P02" /var/www/html/storage/logs/laravel.log 2>/dev/null' || true)"
+      [ -z "$P2502_20" ] && P2502_20=0
+      if [ "$REC20_HEALTH" = "200" ] \
+        && [ "$REC20_USER" = "200" ] && [ "$REC20_ISO" = "ok" ] \
+        && [ "$ROWS20_REC" = "$ROWS20_BEFORE" ] \
+        && [ "$DUMMY20" = "0" ] \
+        && [ "$P2502_20" = "0" ] \
+        && { { [ "$mode20" = "exception" ] && [ "$ABORT20_CODE" = "500" ]; } || { [ "$mode20" = "exit" ] && [ "$ABORT20_PROOF" = "1" ]; }; }; then
+        ok "case20b mode=$mode20: request died mid-transaction (proof: $ABORT20_PROOF), next health+user 200 on the SAME pid, no uncommitted row, no 25P02"
+      else
+        fail "case20b mode=$mode20 recovery must hold (abort: $ABORT20_CODE, proof: $ABORT20_PROOF, health: $REC20_HEALTH, user: $REC20_USER/$REC20_ISO, rows '$ROWS20_REC', dummy rows: $DUMMY20, 25P02 count: $P2502_20)"
+      fi
+    done
+    docker exec "$APP18B_CID" rm -f /var/www/html/public/_test_txn_abort.php /tmp/seed20.php /tmp/seed20_done /tmp/case20_exit_marker
+    if [ "$(docker exec "$APP18B_CID" sh -c '[ -f /var/www/html/public/_test_txn_abort.php ] && echo exists || echo gone')" = "gone" ]; then
+      ok "case20c temporary transaction-abort fixture deleted from the container"
+    else
+      fail "case20c temporary fixture must be deleted after the case"
+    fi
+
+    # ---- Case 21: server drops the connection; next request reconnects transparently ----
+    ROWS21_0="$(pg_client_rows18)"
+    PID21_BEFORE="$(cut -d'|' -f1 <<<"$ROWS21_0")"
+    docker exec "$PG18_CID" psql -U postgres -c "SELECT pg_terminate_backend($PID21_BEFORE);" >/dev/null
+    sleep 2
+    HEALTH21_1="$(code_of18 "$APP18B_CID" http://127.0.0.1:8080/api/health)"
+    sleep 1
+    ROWS21_1="$(pg_client_rows18)"
+    PID21_NEW="$(cut -d'|' -f1 <<<"$ROWS21_1")"
+    HEALTH21_2="$(code_of18 "$APP18B_CID" http://127.0.0.1:8080/api/health)"
+    sleep 1
+    ROWS21_2="$(pg_client_rows18)"
+    if [ "$HEALTH21_1" = "200" ] \
+      && [ "$(grep -c . <<<"$ROWS21_1" || true)" = "1" ] && [[ "$ROWS21_1" == *'|true|idle|'* ]] \
+      && [ -n "$PID21_NEW" ] && [ "$PID21_NEW" != "$PID21_BEFORE" ] \
+      && [ "$HEALTH21_2" = "200" ] \
+      && [ "$ROWS21_2" = "$ROWS21_1" ]; then
+      ok "case21 pg_terminate_backend($PID21_BEFORE) recovered: health 200 on NEW pid $PID21_NEW (ssl idle), reused again after"
+    else
+      fail "case21 must reconnect transparently (health: $HEALTH21_1/$HEALTH21_2, pid before: $PID21_BEFORE, rows after: '$ROWS21_1' / '$ROWS21_2')"
+    fi
+  else
+    fail "case18-21 local SSL postgres did not become ready in time"
   fi
 fi
 
