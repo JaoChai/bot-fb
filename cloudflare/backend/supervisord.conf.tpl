@@ -37,6 +37,13 @@ stderr_logfile_maxbytes=0
 command=sh -c "while true; do php /var/www/html/artisan schedule:run --verbose --no-interaction; sleep 60; done"
 ; QA 2026-12-09: cache files must be www-data-owned like php-fpm's writes
 user=www-data
+; QA 2026-12-12: supervisord passes its own HOME=/root (0700) through to
+; setuid'ed children; libpq then probes /root/.postgresql/postgresql.crt on
+; every SSL connection and dies with Permission denied (crash-loop).
+; /tmp is world-readable (1777) and holds no client certs, so libpq silently
+; skips the default cert file. environment= only adds HOME — nothing else is
+; overridden. php-fpm/nginx don't need this (the fpm pool clears the env).
+environment=HOME="/tmp"
 autostart=@SCHEDULER_AUTOSTART@
 autorestart=true
 stdout_logfile=/dev/stdout
@@ -49,6 +56,8 @@ process_name=%(program_name)s_%(process_num)02d
 command=php /var/www/html/artisan queue:work --queue=llm,webhooks,default --sleep=3 --tries=3 --backoff=5 --max-jobs=1000 --max-time=3600 --timeout=160
 ; QA 2026-12-09: cache files must be www-data-owned like php-fpm's writes
 user=www-data
+; QA 2026-12-12: see the scheduler block — HOME=/root breaks libpq SSL certs
+environment=HOME="/tmp"
 autostart=@QUEUE_WORKERS_AUTOSTART@
 autorestart=true
 stopasgroup=true
@@ -67,6 +76,8 @@ process_name=%(program_name)s_%(process_num)02d
 command=php /var/www/html/artisan queue:work --queue=webhooks,default,low --sleep=3 --tries=3 --backoff=5 --max-jobs=1000 --max-time=3600 --timeout=160
 ; QA 2026-12-09: cache files must be www-data-owned like php-fpm's writes
 user=www-data
+; QA 2026-12-12: see the scheduler block — HOME=/root breaks libpq SSL certs
+environment=HOME="/tmp"
 autostart=@QUEUE_WORKERS_AUTOSTART@
 autorestart=true
 stopasgroup=true
