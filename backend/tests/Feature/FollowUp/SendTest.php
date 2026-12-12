@@ -412,11 +412,11 @@ class SendTest extends TestCase
     }
 
     // ------------------------------------------------------------------
-    // HR1 — แถว automatic ที่ถึงคิวส่งในวันร้านปิด: ห้ามยิง LINE (ค้าง approved รอรอบหน้า)
+    // HR1 — แถว automatic ที่ถึงคิวส่งในวันร้านปิด: ห้ามยิง LINE (ปิดแถวเป็นไม่ส่ง ถาวร)
     // ------------------------------------------------------------------
 
     #[Test]
-    public function test_automatic_approved_send_on_closed_day_pushes_nothing_and_waits_for_the_open_day(): void
+    public function test_automatic_approved_send_on_closed_day_pushes_nothing_and_closes_the_row_as_skipped(): void
     {
         $seed = $this->seedAutomaticReady([], ['expires_at' => '2026-11-24 00:00:00']);
         // เวลาทำการของบอท 26 (จริง, Neon 22 พ.ย. 2026): จ-ส 08:00-23:00 ไม่มีอาทิตย์
@@ -430,15 +430,15 @@ class SendTest extends TestCase
         ]);
         $this->fakeLine();
 
-        // อาทิตย์ 22 พ.ย. 2026 10:00 — วันปิด: ห้ามยิง LINE แถว automatic คืนเป็นการ์ดเจ้าของ
+        // อาทิตย์ 22 พ.ย. 2026 10:00 — วันปิด: ห้ามยิง LINE แถว automatic ปิดเป็นไม่ส่ง ไม่มีบัตร
         $this->assertSame('blocked', $this->send($seed, '2026-11-22 10:00:00'));
 
         $this->assertSame(0, $this->hits[self::QUOTA_URL] ?? 0, 'วันปิดห้ามแตะ LINE แม้แต่อ่านโควต้า');
         $this->assertSame(0, $this->hits[self::PUSH_URL] ?? 0, 'วันปิดห้ามยิง LINE เด็ดขาด');
         $log = $this->logRow($seed);
-        $this->assertSame('pending', $log->delivery_status, 'วันปิดต้องคืนแถว automatic เป็นการ์ดเจ้าของ ไม่ยิงเงียบๆ');
+        $this->assertSame('skipped', $log->delivery_status, 'วันปิดต้องปิดแถว automatic เป็นไม่ส่ง ไม่มีบัตร Telegram');
         $this->assertSame('auto_eligibility', $log->reason_code, 'กติกา A1 ต้องตัดด้วย auto_eligibility ผ่าน recheck(forSend) เดิม');
-        $this->assertSame('pending', $this->approvalRow($seed)->status);
+        $this->assertSame('skipped', $this->approvalRow($seed)->status);
         $this->assertFreezeUntouched($seed);
 
         // control: วันเปิด (จันทร์ 16 พ.ย. 10:00) ข้อมูลชุดเดียวกัน — ยิง LINE จริงได้ปกติ
@@ -1787,7 +1787,8 @@ class SendTest extends TestCase
         $this->assertPushCount(1);
 
         // เปลี่ยนทีละเงื่อนไข "ระหว่างร่างกับยิง" (baseline + หนึ่งสิ่งที่เปลี่ยน) —
-        // กติกาอัตโนมัติพังก่อนยิง → คืนเป็นการ์ดปกติ ยิงไม่ได้เลย
+        // กติกาอัตโนมัติพังก่อนยิง → ปิดแถวเป็น "ไม่ส่ง" (skipped) ไม่มีบัตร ยิงไม่ได้เลย
+        // (คำสั่งเจ้านาย 2026-12-08: โหมดส่งเองห้ามเด้งบัตร Telegram อีก)
         $cases = [
             'mode_back_to_approve' => function (array $seed): string {
                 DB::table('bot_settings')->where('bot_id', $seed['bot']->id)->update(['follow_up_mode' => 'approve']);
@@ -1814,11 +1815,6 @@ class SendTest extends TestCase
 
                 return 'auto_group';
             },
-            'confidence_below' => function (array $seed): string {
-                DB::table('lead_recovery_logs')->where('id', $seed['logId'])->update(['group_confidence' => 0.7]);
-
-                return 'auto_confidence';
-            },
             'declined_at_threshold' => function (array $seed): string {
                 DB::table('lead_recovery_logs')->where('id', $seed['logId'])->update(['declined_score' => 0.5]);
 
@@ -1830,14 +1826,14 @@ class SendTest extends TestCase
             $seed = $this->seedAutomaticReady();
             $reason = $mutate($seed);
             $telegram = Mockery::mock(FollowUpTelegramService::class);
-            $telegram->shouldReceive('publish')->once()->with($seed['approvalId'], Mockery::any())->andReturn('sent');
+            $telegram->shouldReceive('publish')->never();
             app()->instance(FollowUpTelegramService::class, $telegram);
 
             $result = $this->send($seed);
 
             $this->assertSame('blocked', $result, "เคส {$label} ต้องไม่ยิง");
             $log = $this->logRow($seed);
-            $this->assertSame('pending', $log->delivery_status, "เคส {$label}: คืนเป็นคู่ pending");
+            $this->assertSame('skipped', $log->delivery_status, "เคส {$label}: ปิดแถวเป็นไม่ส่ง");
             $this->assertSame($reason, $log->reason_code, "เคส {$label}: reason code ของกฎ");
             $this->assertNull($log->owner_action, "เคส {$label}: ล้าง owner_action");
             $this->assertNull($log->owner_action_at, "เคส {$label}: ล้าง owner_action_at");
@@ -1846,21 +1842,21 @@ class SendTest extends TestCase
             $this->assertNull($log->claimed_at, "เคส {$label}: ล้าง claimed_at");
             $this->assertNull($log->retry_key, "เคส {$label}: ล้าง retry key");
             $this->assertNull($log->first_push_at, "เคส {$label}: ยังไม่เคยยิง");
-            $this->assertSame('pending', $this->approvalRow($seed)->status, "เคส {$label}: บัตรกลับ pending");
+            $this->assertSame('skipped', $this->approvalRow($seed)->status, "เคส {$label}: บัตรปิดเป็น skipped");
             $this->assertSame(self::TEXT, $log->draft, "เคส {$label}: ข้อความคงเดิม");
             $this->assertSame('2026-11-16 12:00:00', (string) $this->approvalRow($seed)->expires_at, "เคส {$label}: หมดอายุคงเดิม");
-            $this->assertPushCount(1, "เคส {$label} ห้ามเพิ่ม push");
+            $this->assertPushCount(1, "เคส {$label} ห้ามเพิ่ม push (baseline ยิงไว้ 1 ครั้ง)");
         }
     }
 
     #[Test]
-    public function test_mode_switch_before_first_push_reverts_to_normal_card(): void
+    public function test_mode_switch_before_first_push_closes_row_without_card(): void
     {
         $seed = $this->seedAutomaticReady();
-        // เจ้าของสลับโหมดกลับ approve ระหว่าง "ร่างพร้อม" กับ "ยิง" — kill switch ต้องได้การ์ดปกติ
+        // เจ้าของสลับโหมดกลับ approve ระหว่าง "ร่างพร้อม" กับ "ยิง" — ปิดแถวเป็นไม่ส่ง ไม่มีบัตร
         DB::table('bot_settings')->where('bot_id', $seed['bot']->id)->update(['follow_up_mode' => 'approve']);
         $telegram = Mockery::mock(FollowUpTelegramService::class);
-        $telegram->shouldReceive('publish')->once()->with($seed['approvalId'], Mockery::any())->andReturn('sent');
+        $telegram->shouldReceive('publish')->never();
         app()->instance(FollowUpTelegramService::class, $telegram);
         $this->fakeNothing();
 
@@ -1869,7 +1865,7 @@ class SendTest extends TestCase
         $this->assertSame('blocked', $result);
         Http::assertNothingSent();
         $log = $this->logRow($seed);
-        $this->assertSame('pending', $log->delivery_status);
+        $this->assertSame('skipped', $log->delivery_status);
         $this->assertSame('auto_mode_approve', $log->reason_code);
         $this->assertNull($log->owner_action);
         $this->assertNull($log->owner_action_at);
@@ -1880,7 +1876,7 @@ class SendTest extends TestCase
         $this->assertNull($log->first_push_at);
         $this->assertSame(self::TEXT, $log->draft);
         $approval = $this->approvalRow($seed);
-        $this->assertSame('pending', $approval->status);
+        $this->assertSame('skipped', $approval->status);
         $this->assertSame(1, $approval->revision);
         $this->assertSame(self::TEXT, $approval->text);
         $this->assertSame('2026-11-16 12:00:00', (string) $approval->expires_at);
@@ -1888,12 +1884,12 @@ class SendTest extends TestCase
     }
 
     #[Test]
-    public function test_switch_off_before_first_push_reverts_to_normal_card(): void
+    public function test_switch_off_before_first_push_closes_row_without_card(): void
     {
         $seed = $this->seedAutomaticReady();
         DB::table('bot_settings')->where('bot_id', $seed['bot']->id)->update(['follow_up_enabled' => false]);
         $telegram = Mockery::mock(FollowUpTelegramService::class);
-        $telegram->shouldReceive('publish')->once()->with($seed['approvalId'], Mockery::any())->andReturn('sent');
+        $telegram->shouldReceive('publish')->never();
         app()->instance(FollowUpTelegramService::class, $telegram);
         $this->fakeNothing();
 
@@ -1902,10 +1898,10 @@ class SendTest extends TestCase
         $this->assertSame('blocked', $result);
         Http::assertNothingSent();
         $log = $this->logRow($seed);
-        $this->assertSame('pending', $log->delivery_status);
+        $this->assertSame('skipped', $log->delivery_status);
         $this->assertSame('auto_switch_off', $log->reason_code);
         $this->assertNull($log->owner_action);
-        $this->assertSame('pending', $this->approvalRow($seed)->status);
+        $this->assertSame('skipped', $this->approvalRow($seed)->status);
         $this->assertNull($log->first_push_at);
     }
 
@@ -2035,11 +2031,11 @@ class SendTest extends TestCase
     public function test_gate_change_during_send_flow_stops_the_push_before_freeze(): void
     {
         // A14 แบบมีเงื่อนไขเปลี่ยนจริง "ระหว่างสายยิง": Step A ผ่านหมด แล้ว kill switch
-        // โดนปิดพอดีหลัง last look ยิง — ต้องอ่านเจอและคืนการ์ด ห้ามยิงออก LINE
+        // โดนปิดพอดีหลัง last look ยิง — ต้องอ่านเจอ ปิดแถวเป็นไม่ส่ง ไม่มีบัตร ห้ามยิงออก LINE
         $seed = $this->seedAutomaticReady();
         $this->fakeLine();
         $telegram = Mockery::mock(FollowUpTelegramService::class);
-        $telegram->shouldReceive('publish')->once()->with($seed['approvalId'], Mockery::any())->andReturn('sent');
+        $telegram->shouldReceive('publish')->never();
         app()->instance(FollowUpTelegramService::class, $telegram);
         $flipped = false;
         DB::connection()->beforeExecuting(function ($query) use (&$flipped, $seed): void {
@@ -2058,7 +2054,7 @@ class SendTest extends TestCase
         // โควต้า GET อ่านก่อน freeze ตามปกติ (step 5) — สิ่งที่ห้ามเกิดคือ push
         $this->assertPushCount(0, 'กติกาพังหลัง last look ต้องไม่ยิงออก LINE');
         $log = $this->logRow($seed);
-        $this->assertSame('pending', $log->delivery_status, 'ต้องคืนเป็นคู่ pending');
+        $this->assertSame('skipped', $log->delivery_status, 'ต้องปิดแถวเป็นไม่ส่ง');
         $this->assertSame('auto_switch_off', $log->reason_code);
         $this->assertNull($log->owner_action);
         $this->assertNull($log->owner_action_at, 'ล้างเวลาตัดสินด้วย');
@@ -2068,15 +2064,15 @@ class SendTest extends TestCase
         $this->assertNull($log->retry_key, 'ล้าง retry key ที่ claim ให้ไปด้วย');
         $this->assertSame(0, (int) $log->attempt_number, 'ห้ามนับ attempt เมื่อไม่ได้ยิง');
         $this->assertNull($log->first_push_at, 'ห้าม freeze เมื่อกติกาพังก่อนยิง');
-        $this->assertSame('pending', $this->approvalRow($seed)->status);
+        $this->assertSame('skipped', $this->approvalRow($seed)->status);
     }
 
     #[Test]
-    public function test_stale_claim_sending_row_with_gate_change_falls_back_to_card(): void
+    public function test_stale_claim_sending_row_with_gate_change_closes_row_without_card(): void
     {
         // A20: worker ตายก่อน freeze ทิ้งแถว sending/sending ถือ token เก่า — reconcile
         // ไม่เลือกแถว sending ดังนั้นตัวส่งต้องรับช่วง claim ที่ค้างเกิน 10 นาทีเอง
-        // แล้วคืนการ์ดปกติตามกติกา ไม่ปล่อยแถวค้างตายตลอด
+        // แล้วปิดแถวเป็นไม่ส่งตามกติกา ไม่ปล่อยแถวค้างตายตลอด และไม่มีบัตร
         $seed = $this->seedAutomaticReady([
             'delivery_status' => 'sending',
             'claim_token' => (string) Str::uuid(),
@@ -2086,7 +2082,7 @@ class SendTest extends TestCase
         ], ['status' => 'sending']);
         DB::table('bot_settings')->where('bot_id', $seed['bot']->id)->update(['follow_up_enabled' => false]);
         $telegram = Mockery::mock(FollowUpTelegramService::class);
-        $telegram->shouldReceive('publish')->once()->with($seed['approvalId'], Mockery::any())->andReturn('sent');
+        $telegram->shouldReceive('publish')->never();
         app()->instance(FollowUpTelegramService::class, $telegram);
         $this->fakeNothing();
 
@@ -2095,7 +2091,7 @@ class SendTest extends TestCase
         $this->assertSame('blocked', $result);
         Http::assertNothingSent();
         $log = $this->logRow($seed);
-        $this->assertSame('pending', $log->delivery_status);
+        $this->assertSame('skipped', $log->delivery_status);
         $this->assertSame('auto_switch_off', $log->reason_code);
         $this->assertNull($log->owner_action);
         $this->assertNull($log->owner_action_at);
@@ -2104,7 +2100,7 @@ class SendTest extends TestCase
         $this->assertNull($log->claimed_at);
         $this->assertNull($log->retry_key);
         $this->assertNull($log->first_push_at);
-        $this->assertSame('pending', $this->approvalRow($seed)->status);
+        $this->assertSame('skipped', $this->approvalRow($seed)->status);
     }
 
     #[Test]

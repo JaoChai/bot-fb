@@ -96,8 +96,9 @@ class FollowUpSendService
         if ($log->first_push_at === null) {
             $ownerReason = self::ownerGateReason($log, $approval, $now);
             if ($ownerReason !== null) {
-                // B3a/A3: แถวอัตโนมัติจริงที่กติกา A1 เปลี่ยนก่อนยิง (kill switch ฯลฯ) —
-                // คืนเป็นการ์ดปกติ ไม่ยิง; โครงสร้างผิด (ปลอม) = fail closed แบบไม่เขียน
+                // B3a + คำสั่งเจ้านาย 2026-12-08: แถวอัตโนมัติจริงที่กติกา A1 เปลี่ยนก่อนยิง
+                // (kill switch ฯลฯ) — ปิดแถวเป็น "ไม่ส่ง" (skipped) ไม่มีบัตร Telegram;
+                // โครงสร้างผิด (ปลอม) = fail closed แบบไม่เขียน
                 if ($log->owner_action === LeadRecoveryLog::OWNER_ACTION_AUTOMATIC
                     && str_starts_with($ownerReason, 'auto_')) {
                     // A20: แถว sending ที่ถือ claim ค้างเกิน 10 นาที = worker ตายก่อน freeze
@@ -109,13 +110,12 @@ class FollowUpSendService
                         return $this->finish($approvalId, $logId, $botId, 'blocked', $ownerReason);
                     }
 
-                    return $this->revertAutomaticToPending(
+                    return $this->closeAutomaticAsSkipped(
                         $approvalId,
                         $logId,
                         $botId,
                         $observedToken === '' ? null : $observedToken,
                         $ownerReason,
-                        $now,
                         $nowStr,
                     );
                 }
@@ -227,8 +227,9 @@ class FollowUpSendService
                 return $pushed
                     // ยิงไปแล้ว = ไม่รู้ผลตามเดิม ห้ามกลายเป็นการ์ด (A11/A16)
                     ? $this->endWrite($approvalId, $logId, $botId, $token, 'send_failed', 'cancelled', 'acceptance_unknown_gate_changed', 'failed', $nowStr)
-                    // ยังไม่ยิง = คืนการ์ดปกติให้เจ้าของ แบบ atomic ตาม claim token ที่ถืออยู่
-                    : $this->revertAutomaticToPending($approvalId, $logId, $botId, $token, $autoReason, $now, $nowStr);
+                    // ยังไม่ยิง = ปิดแถวเป็น "ไม่ส่ง" แบบ atomic ตาม claim token ที่ถืออยู่
+                    // ไม่มีบัตร Telegram (คำสั่งเจ้านาย 2026-12-08)
+                    : $this->closeAutomaticAsSkipped($approvalId, $logId, $botId, $token, $autoReason, $nowStr);
             }
         }
 
@@ -628,14 +629,14 @@ class FollowUpSendService
     }
 
     /**
-     * B3a/A3+A16: กติกา A1 ของแถว automatic พัง "ก่อนยิง" (first_push_at ยังว่าง) — คืน
-     * แถวเป็นคู่ pending/pending เหมือนแถวมนุษย์ ล้าง owner_action/เวลาตัดสิน/telegram id/
-     * claim/retry key คงข้อความ เช็ค revision และวันหมดอายุเดิม บันทึก reason ของกฎ
-     * แล้วเสนอการ์ดปกติ "หนึ่งใบ" นอก transaction ($token = null คือสาย Step A: ต้องยัง
-     * ไม่ถูกยืม; มี token = สาย A14: ต้องตรง token ที่ถือ คู่ sending/sending หรือ
-     * approved/approved) บัตรหมดอายุ = ใช้ผลจบเดิม ไม่มีการ์ดที่กดได้
+     * B3a + คำสั่งเจ้านาย 2026-12-08: กติกา A1 ของแถว automatic พัง "ก่อนยิง" (first_push_at
+     * ยังว่าง) — ปิดแถวเป็น "ไม่ส่ง" (skipped) ทั้ง log และบัตรใน transaction เดียว ล้าง
+     * owner_action/เวลาตัดสิน/telegram id/claim/retry key คงข้อความ เช็ค revision และวันหมดอายุ
+     * เดิม บันทึก reason ของกฎไว้ดูย้อนหลัง — ไม่มีบัตร Telegram และไม่มีข้อความถึงลูกค้า
+     * ($token = null คือสาย Step A: ต้องยังไม่ถูกยืม; มี token = สาย A14: ต้องตรง token
+     * ที่ถือ คู่ sending/sending หรือ approved/approved) บัตรหมดอายุ = ใช้ผลจบเดิม
      */
-    private function revertAutomaticToPending(int $approvalId, int $logId, int $botId, ?string $token, string $reason, CarbonImmutable $now, string $nowStr): string
+    private function closeAutomaticAsSkipped(int $approvalId, int $logId, int $botId, ?string $token, string $reason, string $nowStr): string
     {
         $expiry = DB::table('follow_up_approvals')->where('id', $approvalId)->value('expires_at');
         if ($expiry !== null && $nowStr >= (string) $expiry) {
@@ -676,7 +677,7 @@ class FollowUpSendService
                     ->whereNull('first_push_at')
                     ->where('claim_token', $token)
                     ->update([
-                        'delivery_status' => LeadRecoveryLog::DELIVERY_STATUS_PENDING,
+                        'delivery_status' => LeadRecoveryLog::DELIVERY_STATUS_SKIPPED,
                         'reason_code' => $reason,
                         'owner_action' => null,
                         'owner_action_at' => null,
@@ -690,7 +691,7 @@ class FollowUpSendService
                 $approvalMoved = DB::table('follow_up_approvals')
                     ->where('id', $approvalId)
                     ->where('status', $approvalPair)
-                    ->update(['status' => 'pending', 'updated_at' => $nowStr]) === 1;
+                    ->update(['status' => 'skipped', 'updated_at' => $nowStr]) === 1;
 
                 if (! $logMoved || ! $approvalMoved) {
                     throw new ClaimLostException;
@@ -698,15 +699,6 @@ class FollowUpSendService
             });
         } catch (ClaimLostException) {
             return $this->finish($approvalId, $logId, $botId, 'blocked', 'claim_lost');
-        }
-
-        try {
-            $this->telegram->publish($approvalId, $now);
-        } catch (Throwable) {
-            // การ์ดพังไม่เปลี่ยนผลการคืนแถว — log เตือนบรรทัดเดียวไม่มีข้อความลูกค้า
-            Log::warning('Customer follow-up automatic fallback card publish failed', [
-                'approval_id' => $approvalId,
-            ]);
         }
 
         return $this->finish($approvalId, $logId, $botId, 'blocked', $reason);

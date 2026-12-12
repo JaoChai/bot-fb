@@ -891,7 +891,7 @@ class PaymentFlexServiceTest extends TestCase
         $flex = $this->service->buildTermsFlexMessage();
         $bodyContents = $flex['contents']['body']['contents'];
 
-        $notice = '📌 กฎใหม่: FB อาจขอยืนยันตัวตนหลังยิงแอด (ระบบสุ่ม) ทีมงานช่วยยื่นได้ มีค่าบริการ';
+        $notice = '📌 กฎใหม่: FB อาจขอยืนยันตัวตน/ผู้รับผลประโยชน์ (ความโปร่งใส) หลังยิงแอด — วิธีการทั้งหมดทีมงาน Support จัดการให้ รวมในราคาบัญชีแล้ว ไม่มีค่าใช้จ่ายเพิ่ม';
 
         $introIndex = null;
         $noticeBoxIndex = null;
@@ -941,6 +941,16 @@ class PaymentFlexServiceTest extends TestCase
         }
         $this->assertNotNull($separatorIndex, 'Terms body must keep its separator');
         $this->assertLessThan($separatorIndex, $noticeBoxIndex);
+
+        // Support-managed policy (owner rule 2026-12-02): the notice must never
+        // tell customers to use their own documents, imply a paid add-on, or
+        // suggest they file the verification themselves; JSON stays within
+        // LINE's 30,000-byte Flex payload limit.
+        $encodedUtf8 = json_encode($flex, JSON_UNESCAPED_UNICODE);
+        foreach (['ใช้เอกสาร', 'มีค่าบริการ', 'ยื่นเอง'] as $bannedPhrase) {
+            $this->assertStringNotContainsString($bannedPhrase, $encodedUtf8);
+        }
+        $this->assertLessThan(30000, strlen(json_encode($flex)));
     }
 
     #[Test]

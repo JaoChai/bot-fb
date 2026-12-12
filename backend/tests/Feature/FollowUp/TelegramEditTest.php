@@ -78,7 +78,7 @@ class TelegramEditTest extends TestCase
 
     private const EXPIRES = '2026-11-16 22:12:00';
 
-    /** golden จาก b6c-strings.json (sha256 d58ff51c…) — คัดลอกมาแบบคำต่อคำ */
+    /** golden จาก b6c-strings.json (sha256 d58ff51c…) — คัดลอกมาแบบคำต่อคำ ตัดบรรทัด "เปิดห้อง:" ของการ์ดออกตามคำสั่งเจ้านาย 3 ธ.ค. */
     private const GOLDEN_PROMPT = <<<'TEXT'
 ✏️ แก้ข้อความ #123
 ตอบกลับ (Reply) ข้อความนี้ด้วยข้อความใหม่ที่จะส่งให้ลูกค้า
@@ -101,7 +101,6 @@ TEXT;
 ตรวจข้อความ: ⏳ ยังไม่ได้ตรวจ
 ข้อความนี้เจ้านายแก้เอง กด ยืนยันส่ง ถ้าจะส่งทั้งที่ยังไม่ผ่านการตรวจ
 หมดอายุ: 16/11 22:12 (12 ชั่วโมง)
-เปิดห้อง: https://admin.example.test/chat?botId=26&amp;conversationId=1317
 TEXT;
 
     private const GOLDEN_AFTER_EDIT_CLEAN_CHECK = <<<'TEXT'
@@ -118,7 +117,6 @@ TEXT;
 
 ตรวจข้อความ: ✅ ผ่าน
 หมดอายุ: 16/11 22:12 (12 ชั่วโมง)
-เปิดห้อง: https://admin.example.test/chat?botId=26&amp;conversationId=1317
 TEXT;
 
     private const LINE_QUOTA_URL = 'https://api.line.me/v2/bot/message/quota';

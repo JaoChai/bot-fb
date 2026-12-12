@@ -75,7 +75,6 @@ class EditCheckJobTest extends TestCase
 
 ตรวจข้อความ: {result}
 {note}หมดอายุ: 16/11 22:12 (12 ชั่วโมง)
-เปิดห้อง: https://admin.example.test/chat?botId=26&amp;conversationId=1317
 TEXT;
 
     private const NOTE = "ข้อความนี้เจ้านายแก้เอง กด ยืนยันส่ง ถ้าจะส่งทั้งที่ยังไม่ผ่านการตรวจ\n";

@@ -63,6 +63,8 @@ class RAGIntentDetectorTest extends TestCase
         $this->assertTrue($this->detector->isHighStakesMessage('ราคานี้รวม VAT หรือยัง'));
         $this->assertTrue($this->detector->isHighStakesMessage('ต้องเสียภาษีเพิ่มไหม'));
         $this->assertTrue($this->detector->isHighStakesMessage('สินค้านี้รับประกันกี่ปี'));
+        $this->assertTrue($this->detector->isHighStakesMessage('บัญชีนี้ต้องยืนยันความโปร่งใสไหมครับ'));
+        $this->assertTrue($this->detector->isHighStakesMessage('เรื่องโปร่งใสเพจทีมงานทำให้ไหม'));
     }
 
     public function test_is_high_stakes_message_does_not_match_bare_confirm_keyword(): void

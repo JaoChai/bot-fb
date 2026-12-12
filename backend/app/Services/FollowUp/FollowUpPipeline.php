@@ -337,7 +337,17 @@ class FollowUpPipeline
                             ->where('id', $approvalId)
                             ->update(['status' => FollowUpApproval::STATUS_APPROVED, 'updated_at' => $decisionNowStr]);
                     } else {
-                        $this->write($logId, ['reason_code' => $autoReason, 'updated_at' => $nowStr]);
+                        // คำสั่งเจ้านาย 2026-12-08: ตกข้อกันพลาดใด ๆ ตอนร่าง = ปิดแถวเป็น
+                        // "ไม่ส่ง" (skipped) ทั้ง log และบัตรใน transaction เดียว — ไม่มีบัตร
+                        // Telegram ไม่มีข้อความลูกค้า เหลือ reason_code ไว้ดูย้อนหลัง
+                        $this->write($logId, [
+                            'delivery_status' => LeadRecoveryLog::DELIVERY_STATUS_SKIPPED,
+                            'reason_code' => $autoReason,
+                            'updated_at' => $nowStr,
+                        ]);
+                        DB::table('follow_up_approvals')
+                            ->where('id', $approvalId)
+                            ->update(['status' => FollowUpApproval::STATUS_SKIPPED, 'updated_at' => $nowStr]);
                     }
                 }
             });
