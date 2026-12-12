@@ -17,6 +17,13 @@
 # Case 12: entrypoint recreates /run/nginx before exec supervisord (B2: Cloudflare
 #          mounts /run as a fresh tmpfs on every boot, so the build-time
 #          mkdir -p /run/nginx is gone and nginx crash-loops on its pid path)
+# Case 13: scheduler + both queue workers run as www-data (QA 2026-12-09:
+#          root-owned cache files would make php-fpm fail with Permission
+#          denied); php-fpm/nginx blocks keep no supervisor user= override
+# Case 14: REAL IMAGE (needs Docker): 14a the image renders user=www-data for
+#          the 3 background programs; 14b www-data writes/overwrites cache keys
+#          and can replace a root-written key, storage/framework/health stays
+#          www-data-owned
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -238,7 +245,76 @@ else
   fail "case12 entrypoint must recreate /run/nginx BEFORE exec supervisord (mkdir at line '${RUN_MKDIR_LINE:-none}', exec at '${EXEC_LINE:-none}')"
 fi
 
-echo
+# ---- Case 13: background programs drop root and run as www-data (QA 2026-12-09) ----
+# storage/ + bootstrap/cache are www-data:www-data 775 in the image; a root
+# scheduler/queue-worker would create root-owned cache files that php-fpm
+# (www-data) can no longer overwrite -> Permission denied on live requests.
+# nginx/php-fpm blocks keep NO user= override: they manage their own privilege
+# drop (www.conf pool user, nginx worker user) as in the Railway image.
+user_of() {
+  awk -v prog="$1" '
+    /^\[program:/ { in_prog = ($0 == prog) }
+    in_prog && /^user=/ { print $0; exit }
+  ' "$2"
+}
+OUT13="$WORK/case13"
+run_dry "$OUT13" bash "$ENTRYPOINT" >/dev/null 2>&1
+CONF13="$OUT13/supervisord.conf"
+if [ -f "$CONF13" ] \
+  && [ "$(user_of '[program:scheduler]' "$CONF13")" = "user=www-data" ] \
+  && [ "$(user_of '[program:queue-worker-llm]' "$CONF13")" = "user=www-data" ] \
+  && [ "$(user_of '[program:queue-worker-fast]' "$CONF13")" = "user=www-data" ]; then
+  ok "case13 conf runs scheduler and both queue workers as www-data"
+else
+  fail "case13 conf must set user=www-data for scheduler/queue-worker-llm/queue-worker-fast"
+fi
+if [ -z "$(user_of '[program:php-fpm]' "$CONF13")" ] && [ -z "$(user_of '[program:nginx]' "$CONF13")" ]; then
+  ok "case13 php-fpm/nginx blocks keep no supervisor user= override"
+else
+  fail "case13 must not add user= to php-fpm/nginx (Railway behaviour preserved)"
+fi
+
+# ---- Case 14: real image — rendered conf + cache-key write permissions -------
+IMAGE="${ENTRYPOINT_TEST_IMAGE:-bot-fb-cf-backend:test}"
+IMAGE_BUILT_BY_TEST=0
+if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+  echo "case14: image $IMAGE not found, building (linux/amd64) from the repo root..."
+  REPO_ROOT="$HERE/../.."
+  if docker build --platform linux/amd64 -f "$HERE/Dockerfile" -t "$IMAGE" "$REPO_ROOT" >/dev/null; then
+    IMAGE_BUILT_BY_TEST=1
+  else
+    fail "case14 docker build of $IMAGE failed (see stderr above)"
+  fi
+fi
+
+if docker image inspect "$IMAGE" >/dev/null 2>&1; then
+  CID="$(docker run -d --entrypoint sh "$IMAGE" -c 'sleep 120')"
+  trap 'rm -rf "$WORK"; docker rm -f "$CID" >/dev/null 2>&1; [ "$IMAGE_BUILT_BY_TEST" = "1" ] && docker rmi "$IMAGE" >/dev/null 2>&1; exit "$FINAL"' EXIT
+
+  # 14a: the image itself must render user=www-data for the 3 background
+  # programs (proves the built image ships the fixed template, not just the
+  # worktree copy). Dry-run exits before artisan — no DB needed.
+  if docker exec "$CID" sh -c 'DRY_RUN=1 sh /usr/local/bin/entrypoint.sh >/dev/null 2>&1 && [ "$(grep -c "^user=www-data$" /tmp/entrypoint-dry-run/supervisord.conf)" -ge 3 ]'; then
+    ok "case14a real image renders user=www-data for scheduler + both queue workers"
+  else
+    fail "case14a real image must render user=www-data for the 3 background programs"
+  fi
+
+  # 14b: the exact permission shape QA hit — www-data (workers + php-fpm after
+  # the fix) writes cache keys, overwrites its own key in place, and can still
+  # replace a root-written key via the www-data-owned parent dir. The image's
+  # storage tree and storage/framework/health must stay www-data-owned.
+  if docker exec "$CID" sh -c 'echo boot > /var/www/html/storage/framework/cache/root-key && chown root:root /var/www/html/storage/framework/cache/root-key && chmod 644 /var/www/html/storage/framework/cache/root-key' \
+    && docker exec -u www-data "$CID" sh -c 'mkdir -p /var/www/html/storage/framework/cache/data && echo v1 > /var/www/html/storage/framework/cache/data/www-key && echo v2 > /var/www/html/storage/framework/cache/data/www-key && [ "$(cat /var/www/html/storage/framework/cache/data/www-key)" = "v2" ]' \
+    && docker exec -u www-data "$CID" sh -c 'rm /var/www/html/storage/framework/cache/root-key && echo www > /var/www/html/storage/framework/cache/root-key' \
+    && docker exec "$CID" sh -c '[ "$(stat -c %U /var/www/html/storage/framework/health)" = "www-data" ] && [ "$(stat -c %U /var/www/html/storage/framework/cache)" = "www-data" ]'; then
+    ok "case14b real image: www-data writes/overwrites cache keys, replaces root key, storage dirs stay www-data"
+  else
+    fail "case14b real image: www-data cache writes must succeed without Permission denied"
+  fi
+fi
+
+FINAL=$FAILURES
 if [ "$FAILURES" -eq 0 ]; then
   echo "ALL ENTRYPOINT TESTS PASSED"
   exit 0

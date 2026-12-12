@@ -240,6 +240,56 @@ describe("container request rewrite (B1)", () => {
   });
 });
 
+describe("client header sanitization (QA 2026-12-09: spoofed IP/host)", () => {
+  it("overwrites client X-Forwarded-For with the real CF-Connecting-IP", async () => {
+    const { container, portFetch } = fakeContainer();
+    const instance = new ReverbContainer(fakeCtx(container), {} as Env);
+
+    await instance.fetch(new Request(`${BASE_URL}/apps/fake-app-id/channels`, {
+      headers: {
+        // Spoofed: an outsider tries to make the backend log a different IP
+        // than the real client (TrustProxies.php trusts all proxies).
+        "x-forwarded-for": "10.0.0.1, 10.0.0.2",
+        // What the Cloudflare edge sets: the real client IP.
+        "cf-connecting-ip": "203.0.113.9",
+      },
+    }));
+
+    const forwarded = portFetch.mock.calls[0][0] as Request;
+    expect(forwarded.headers.get("x-forwarded-for")).toBe("203.0.113.9");
+    expect(forwarded.headers.get("x-forwarded-for")).not.toContain("10.0.0.1");
+  });
+
+  it("drops client-supplied X-Forwarded-Host and X-Forwarded-Port", async () => {
+    const { container, portFetch } = fakeContainer();
+    const instance = new ReverbContainer(fakeCtx(container), {} as Env);
+
+    await instance.fetch(new Request(`${BASE_URL}/app/fake-key`, {
+      headers: {
+        "x-forwarded-host": "evil.example",
+        "x-forwarded-port": "1337",
+        "cf-connecting-ip": "203.0.113.9",
+      },
+    }));
+
+    const forwarded = portFetch.mock.calls[0][0] as Request;
+    expect(forwarded.headers.get("x-forwarded-host")).toBeNull();
+    expect(forwarded.headers.get("x-forwarded-port")).toBeNull();
+  });
+
+  it("fails closed: client X-Forwarded-For without CF-Connecting-IP is removed", async () => {
+    const { container, portFetch } = fakeContainer();
+    const instance = new ReverbContainer(fakeCtx(container), {} as Env);
+
+    await instance.fetch(new Request(`${BASE_URL}/apps/fake-app-id/channels`, {
+      headers: { "x-forwarded-for": "10.0.0.1" },
+    }));
+
+    const forwarded = portFetch.mock.calls[0][0] as Request;
+    expect(forwarded.headers.get("x-forwarded-for")).toBeNull();
+  });
+});
+
 describe("cold-start readiness before body requests (P1)", () => {
   /** Probes go out as plain strings; the real request goes out as a Request. */
   function countPostCalls(portFetch: ReturnType<typeof vi.fn>): number {

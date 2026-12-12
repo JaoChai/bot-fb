@@ -328,6 +328,71 @@ describe("container request rewrite (B1)", () => {
   });
 });
 
+describe("client header sanitization (QA 2026-12-09: spoofed IP/host)", () => {
+  let errorSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  afterEach(() => errorSpy.mockRestore());
+
+  it("overwrites client X-Forwarded-For with the real CF-Connecting-IP", async () => {
+    const { container, portFetch } = fakeContainer();
+    const instance = new BackendContainer(fakeCtx(container), {} as Env);
+
+    await instance.fetch(new Request(`${BASE_URL}/api/auth/login`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        // Spoofed: an outsider tries to dodge the login rate limiter
+        // (TrustProxies.php trusts all proxies, so Laravel reads XFF).
+        "x-forwarded-for": "10.0.0.1, 10.0.0.2",
+        // What the Cloudflare edge sets: the real client IP.
+        "cf-connecting-ip": "203.0.113.9",
+      },
+      body: JSON.stringify({ email: "user@example.com" }),
+    }));
+
+    // Calls include the string /up readiness probes; pick the forwarded Request.
+    const forwarded = portFetch.mock.calls.map((c) => c[0]).find((input) => typeof input !== "string") as Request;
+    expect(forwarded.headers.get("x-forwarded-for")).toBe("203.0.113.9");
+    expect(forwarded.headers.get("x-forwarded-for")).not.toContain("10.0.0.1");
+  });
+
+  it("drops client-supplied X-Forwarded-Host and X-Forwarded-Port", async () => {
+    const { container, portFetch } = fakeContainer();
+    const instance = new BackendContainer(fakeCtx(container), {} as Env);
+
+    await instance.fetch(new Request(`${BASE_URL}/password/reset`, {
+      headers: {
+        "x-forwarded-host": "evil.example",
+        "x-forwarded-port": "1337",
+        "cf-connecting-ip": "203.0.113.9",
+      },
+    }));
+
+    const forwarded = portFetch.mock.calls[0][0] as Request;
+    expect(forwarded.headers.get("x-forwarded-host")).toBeNull();
+    expect(forwarded.headers.get("x-forwarded-port")).toBeNull();
+  });
+
+  it("fails closed: client X-Forwarded-For without CF-Connecting-IP is removed", async () => {
+    const { container, portFetch } = fakeContainer();
+    const instance = new BackendContainer(fakeCtx(container), {} as Env);
+
+    await instance.fetch(new Request(`${BASE_URL}/api/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-forwarded-for": "10.0.0.1" },
+      body: JSON.stringify({ email: "user@example.com" }),
+    }));
+
+    // Calls include the string /up readiness probes; pick the forwarded Request.
+    const forwarded = portFetch.mock.calls.map((c) => c[0]).find((input) => typeof input !== "string") as Request;
+    expect(forwarded.headers.get("x-forwarded-for")).toBeNull();
+  });
+});
+
 describe("cold-start readiness before body requests (P1)", () => {
   let errorSpy: ReturnType<typeof vi.spyOn>;
 
