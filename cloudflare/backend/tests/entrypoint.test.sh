@@ -35,6 +35,10 @@
 #          default client cert must break HOME=/root connections (staging
 #          symptom replayed), and the HOME the rendered conf gives the
 #          scheduler must connect cleanly
+# Case 18a: wrangler.jsonc keeps env.staging.vars.REGISTRATION_OPEN="false"
+#          permanently and the top-level (production) vars carry no
+#          REGISTRATION_OPEN key at all (round 4: a CLI --var override does
+#          not survive the next deploy that re-reads the file)
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -283,6 +287,22 @@ if [ -z "$(user_of '[program:php-fpm]' "$CONF13")" ] && [ -z "$(user_of '[progra
   ok "case13 php-fpm/nginx blocks keep no supervisor user= override"
 else
   fail "case13 must not add user= to php-fpm/nginx (Railway behaviour preserved)"
+fi
+
+# ---- Case 18a: staging closes registration permanently in wrangler.jsonc (round 4) ----
+# A CLI `--var REGISTRATION_OPEN:false` override only lasts until the next
+# deploy reads the file's value again. The file itself must carry "false"
+# for env.staging.vars (exactly one occurrence of the flag in the whole
+# file), and the top-level (production) vars block must never carry the
+# flag at all.
+WJ="$HERE/wrangler.jsonc"
+STAGING_REG_VALUE="$(awk '/"staging": \{/{f=1} f && /"REGISTRATION_OPEN"/{gsub(/"/, "", $2); print $2; exit}' "$WJ")"
+TOP_VARS_REG_HITS="$(grep -cE '^  "vars":.*REGISTRATION_OPEN' "$WJ" || true)"
+REG_OPEN_COUNT="$(grep -c '"REGISTRATION_OPEN"' "$WJ" || true)"
+if [ "$REG_OPEN_COUNT" = "1" ] && [ "$STAGING_REG_VALUE" = "false" ] && [ "$TOP_VARS_REG_HITS" = "0" ]; then
+  ok "case18a wrangler.jsonc: staging REGISTRATION_OPEN=\"false\", single occurrence, top-level vars carry none"
+else
+  fail "case18a staging REGISTRATION_OPEN must be \"false\" in wrangler.jsonc env.staging.vars (value '${STAGING_REG_VALUE:-<none>}', occurrences '$REG_OPEN_COUNT', top-level hits '$TOP_VARS_REG_HITS')"
 fi
 
 # ---- Case 14: real image — rendered conf + cache-key write permissions -------
