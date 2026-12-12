@@ -6,9 +6,11 @@ use App\Support\PostgresPersistentConnection;
 use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Mockery;
 use PDO;
 use PHPUnit\Framework\Attributes\DataProvider;
+use RuntimeException;
 use Tests\TestCase;
 
 class PostgresPersistentConnectionTest extends TestCase
@@ -150,5 +152,155 @@ class PostgresPersistentConnectionTest extends TestCase
         PostgresPersistentConnection::cleanupOpenTransaction();
 
         $this->assertFalse($pdo->inTransaction(), 'a healthy connection must not get a rollback');
+    }
+
+    // ---- Round 4b: cleanup must never throw and never log raw values ----
+
+    /**
+     * Controllable fake PDO for the cleanup failure paths. The FAKE-MARKER
+     * strings stand in for what a real driver exception message may embed
+     * (SQL fragments, column values) — they are NOT real secrets, and every
+     * test below proves they never reach the log.
+     */
+    private function fakePdo(bool $inTransaction, ?string $inTransactionThrow = null, ?string $rollBackThrow = null): PDO
+    {
+        return new class($inTransaction, $inTransactionThrow, $rollBackThrow) extends PDO
+        {
+            public int $inTransactionCalls = 0;
+            public int $rollBackCalls = 0;
+
+            public function __construct(
+                private bool $inTransaction,
+                private ?string $inTransactionThrow,
+                private ?string $rollBackThrow,
+            ) {
+                // No parent::__construct(): skip the driver bootstrap.
+            }
+
+            public function inTransaction(): bool
+            {
+                $this->inTransactionCalls++;
+
+                if ($this->inTransactionThrow !== null) {
+                    throw new RuntimeException($this->inTransactionThrow);
+                }
+
+                return $this->inTransaction;
+            }
+
+            public function rollBack(): bool
+            {
+                $this->rollBackCalls++;
+
+                if ($this->rollBackThrow !== null) {
+                    throw new RuntimeException($this->rollBackThrow);
+                }
+
+                return true;
+            }
+        };
+    }
+
+    private function bindCleanupPdo(PDO $pdo): void
+    {
+        $connection = Mockery::mock(Connection::class);
+        $connection->shouldReceive('getRawPdo')->andReturn($pdo);
+        $manager = Mockery::mock(DatabaseManager::class);
+        $manager->shouldReceive('getConnections')->andReturn(['pgsql' => $connection]);
+        $this->app->instance('db', $manager);
+    }
+
+    public function test_cleanup_survives_inTransaction_failure(): void
+    {
+        // A dead connection can make inTransaction() throw inside
+        // terminating()/shutdown: cleanup must swallow it, never escape.
+        $pdo = $this->fakePdo(false, inTransactionThrow: 'FAKE-MARKER inTransaction blew up with FAKE session values');
+        $this->bindCleanupPdo($pdo);
+
+        PostgresPersistentConnection::cleanupOpenTransaction();
+
+        $this->assertSame(1, $pdo->inTransactionCalls);
+        $this->assertSame(0, $pdo->rollBackCalls, 'an unreadable transaction state must not get a rollback attempt');
+    }
+
+    public function test_cleanup_survives_connection_lookup_failure(): void
+    {
+        // The manager lookup itself (getConnections) sits inside shutdown:
+        // if it throws, cleanup must swallow it.
+        $manager = Mockery::mock(DatabaseManager::class);
+        $manager->shouldReceive('getConnections')->andThrow(new RuntimeException('FAKE-MARKER manager blew up'));
+        $this->app->instance('db', $manager);
+
+        PostgresPersistentConnection::cleanupOpenTransaction();
+    }
+
+    public function test_cleanup_logs_safe_failure_without_raw_message_when_rollBack_fails(): void
+    {
+        // rollBack() throws with a message that (in real life) can embed SQL
+        // values: the log must carry the constant failure message + the
+        // exception CLASS only — never the raw message, and the failure must
+        // never be reported as a successful rollback.
+        $pdo = $this->fakePdo(true, rollBackThrow: 'FAKE-MARKER rollBack blew up with FAKE column values');
+        $this->bindCleanupPdo($pdo);
+
+        Log::shouldReceive('warning')
+            ->once()
+            ->withArgs(function (string $message, array $context = []): bool {
+                return $message === 'Persistent-connection transaction cleanup FAILED to roll back an open transaction'
+                    && ($context['exception_class'] ?? null) === RuntimeException::class
+                    && ! array_key_exists('message', $context)
+                    && ! str_contains(json_encode($context) ?: '', 'FAKE-MARKER');
+            });
+
+        PostgresPersistentConnection::cleanupOpenTransaction();
+
+        $this->assertSame(1, $pdo->rollBackCalls);
+    }
+
+    public function test_cleanup_survives_logger_failure_after_successful_rollback(): void
+    {
+        // Even the logger failing must not let anything escape cleanup
+        // during terminating()/shutdown.
+        $pdo = $this->fakePdo(true);
+        $this->bindCleanupPdo($pdo);
+
+        Log::shouldReceive('warning')->andThrow(new RuntimeException('FAKE-MARKER logger is down'));
+
+        PostgresPersistentConnection::cleanupOpenTransaction();
+
+        $this->assertSame(1, $pdo->rollBackCalls, 'the rollback itself must still have happened');
+    }
+
+    public function test_cleanup_survives_logger_failure_after_failed_rollback(): void
+    {
+        // Double failure (rollback threw AND logger threw): still no escape,
+        // and no misleading "rolled back" report anywhere.
+        $pdo = $this->fakePdo(true, rollBackThrow: 'FAKE-MARKER rollBack blew up');
+        $this->bindCleanupPdo($pdo);
+
+        Log::shouldReceive('warning')->andThrow(new RuntimeException('FAKE-MARKER logger is down'));
+
+        PostgresPersistentConnection::cleanupOpenTransaction();
+
+        $this->assertSame(1, $pdo->rollBackCalls);
+    }
+
+    public function test_cleanup_success_log_stays_constant_and_value_free(): void
+    {
+        // Normal case: the success log keeps its constant message and carries
+        // no raw values in context.
+        $pdo = $this->fakePdo(true);
+        $this->bindCleanupPdo($pdo);
+
+        Log::shouldReceive('warning')
+            ->once()
+            ->withArgs(function (string $message, array $context = []): bool {
+                return $message === 'Rolled back an open pgsql transaction left behind by an earlier request (persistent connection cleanup)'
+                    && $context === [];
+            });
+
+        PostgresPersistentConnection::cleanupOpenTransaction();
+
+        $this->assertSame(1, $pdo->rollBackCalls);
     }
 }
