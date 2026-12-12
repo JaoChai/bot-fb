@@ -63,9 +63,11 @@
         // Cache/session off the database: same rationale as production above.
         "CACHE_STORE": "file",
         "SESSION_DRIVER": "cookie",
-        // Staging only: let QA create test accounts (auth.registration_open).
-        // Production must NEVER open self-registration.
-        "REGISTRATION_OPEN": "true"
+        // Registration stays CLOSED on staging permanently (round 4,
+        // 2026-12-13: the old "true" here was only kept alive by a CLI
+        // --var override, which the next deploy would undo). QA accounts are
+        // seeded directly; production must NEVER open self-registration.
+        "REGISTRATION_OPEN": "false"
       },
       "triggers": { "crons": ["* * * * *"] },
       "containers": [
