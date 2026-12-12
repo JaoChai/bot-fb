@@ -68,9 +68,6 @@
         "REGISTRATION_OPEN": "true"
       },
       "triggers": { "crons": ["* * * * *"] },
-      // envs do not inherit keep_vars: repeat it here so a staging deploy also
-      // keeps the dashboard-managed vars.
-      "keep_vars": true,
       "containers": [
         {
           "class_name": "BackendContainer",

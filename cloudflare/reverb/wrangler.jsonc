@@ -61,8 +61,6 @@
           "constraints": { "regions": ["APAC"] }
         }
       ],
-      // envs do not inherit keep_vars: repeat it here.
-      "keep_vars": true,
       "durable_objects": {
         "bindings": [
           { "name": "CONTAINER", "class_name": "ReverbContainer" }

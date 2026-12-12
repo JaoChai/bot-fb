@@ -195,6 +195,23 @@ export class ReverbContainer extends DurableObject<Env> {
     url.protocol = "http:";
     const headers = new Headers(request.headers);
     headers.set("X-Forwarded-Proto", originalProto);
+    // QA 2026-12-09 (Important): the client is untrusted. The backend trusts
+    // all proxies (TrustProxies.php), so a client-supplied X-Forwarded-For
+    // could spoof its IP, and X-Forwarded-Host/Port could poison URL
+    // generation. The edge sets CF-Connecting-IP to the real client IP:
+    // overwrite XFF with it and drop client-supplied XFH/XFP. No
+    // CF-Connecting-IP (non-edge request) fails closed: the client XFF is
+    // removed entirely. X-Forwarded-Proto stays worker-set above (the real
+    // scheme, B1); Railway is untouched — this code runs only on the
+    // Cloudflare Workers.
+    const clientIp = request.headers.get("CF-Connecting-IP");
+    if (clientIp) {
+      headers.set("X-Forwarded-For", clientIp);
+    } else {
+      headers.delete("X-Forwarded-For");
+    }
+    headers.delete("X-Forwarded-Host");
+    headers.delete("X-Forwarded-Port");
     // Buffer once: ArrayBuffers are not consumed by Request construction,
     // so a retry could rebuild the request without touching a used body.
     const hasBody = METHODS_WITH_BODY.has(request.method);
