@@ -45,9 +45,17 @@
 #          19 reuse OFF (>=10 connections) vs ON (exactly 1, same
 #          pid+backend_start in pg_stat_activity/pg_stat_ssl); 20 two mock
 #          users share the one connection without data leaking and a request
-#          dying mid-transaction (uncaught exception or abrupt exit) leaves
-#          no open transaction / uncommitted rows; 21 pg_terminate_backend
-#          is recovered transparently and the new connection is reused.
+#          dying mid-transaction leaves no open transaction / uncommitted
+#          rows — 20b uncaught exception or abrupt exit after an ABORTED
+#          transaction (SELECT 1/0), 20d an abrupt exit with a HEALTHY
+#          still-open transaction holding an uncommitted row; 21
+#          pg_terminate_backend is recovered transparently and the new
+#          connection is reused. 18c (round 4b guard): the Railway-like
+#          negative — staging + pgsql + PHP-FPM + DB_PERSISTENT=true WITHOUT
+#          the CLOUDFLARE_CONTAINER marker keeps the persistent option AND
+#          the cleanup hooks OFF (>=10 new connections, hooks probe 0),
+#          while the same setup with the marker (18b) enables them (hooks
+#          probe 1 in the real FPM child).
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -521,8 +529,8 @@ if docker image inspect "$IMAGE" >/dev/null 2>&1; then
   PG18_CID="$(docker run -d --name "cf-tdd-pg18-$$" --network "$NET18" \
     -e POSTGRES_HOST_AUTH_METHOD=trust \
     pgvector/pgvector:pg16 sh -c 'openssl req -new -x509 -days 1 -nodes -subj "/CN=tdd18" -out /tmp/server.crt -keyout /tmp/server.key && cp /tmp/server.crt /var/lib/postgresql/server.crt && cp /tmp/server.key /var/lib/postgresql/server.key && chown postgres:postgres /var/lib/postgresql/server.crt /var/lib/postgresql/server.key && chmod 600 /var/lib/postgresql/server.key && chmod 644 /var/lib/postgresql/server.crt && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/var/lib/postgresql/server.crt -c ssl_key_file=/var/lib/postgresql/server.key -c log_connections=on -c log_disconnections=on')"
-  APP18A_CID=""; APP18B_CID=""
-  trap 'rm -rf "$WORK"; docker rm -f "$CID" "$APP16_CID" "$PG16_CID" "$PG18_CID" "$APP18A_CID" "$APP18B_CID" >/dev/null 2>&1; docker network rm "$NET16" "$NET18" >/dev/null 2>&1; [ "$IMAGE_BUILT_BY_TEST" = "1" ] && docker rmi "$IMAGE" >/dev/null 2>&1; exit "$FINAL"' EXIT
+  APP18A_CID=""; APP18B_CID=""; APP18C_CID=""
+  trap 'rm -rf "$WORK"; docker rm -f "$CID" "$APP16_CID" "$PG16_CID" "$PG18_CID" "$APP18A_CID" "$APP18B_CID" "$APP18C_CID" >/dev/null 2>&1; docker network rm "$NET16" "$NET18" >/dev/null 2>&1; [ "$IMAGE_BUILT_BY_TEST" = "1" ] && docker rmi "$IMAGE" >/dev/null 2>&1; exit "$FINAL"' EXIT
 
   pg18_ready=0
   for i in $(seq 1 60); do
@@ -576,7 +584,10 @@ if docker image inspect "$IMAGE" >/dev/null 2>&1; then
     fi
 
     # ---- Case 18b + 19 (ON half) + 20 + 21 run on the persistent=true container ----
-    APP18B_CID="$(docker run -d --name "cf-tdd-app18b-$$" --network "$NET18" "${common_env[@]}" -e DB_PERSISTENT=true --entrypoint sh "$IMAGE" -c "$FPM_ONE_CHILD")"
+    # CLOUDFLARE_CONTAINER=true simulates the Worker forwarding its own
+    # marker (src/index.ts containerEnv) into the container env — staging
+    # behind the Worker looks exactly like this. 18c below runs WITHOUT it.
+    APP18B_CID="$(docker run -d --name "cf-tdd-app18b-$$" --network "$NET18" "${common_env[@]}" -e DB_PERSISTENT=true -e CLOUDFLARE_CONTAINER=true --entrypoint sh "$IMAGE" -c "$FPM_ONE_CHILD")"
     if ! wait_up18 "$APP18B_CID"; then
       fail "case18b staging container (persistent=on) did not come up in time"
     fi
@@ -619,6 +630,26 @@ if docker image inspect "$IMAGE" >/dev/null 2>&1; then
       ok "case18b 3x GET /up -> 200 with 0 new connections authorized"
     else
       fail "case18b /up must stay DB-free (all 200: $up18_all200, new connections: $DELTA18_UP)"
+    fi
+
+    # 18b-5: the five-signal guard must REGISTER the cleanup hooks in the
+    # real FPM child (all signals true here). Temporary probe fixture,
+    # deleted right after the case (same pattern as 20c); 18c reuses the
+    # same probe and must report 0 (guard closed without the marker).
+    docker exec -i "$APP18B_CID" sh -c 'cat > /var/www/html/public/_test_hooks.php' <<'PHP'
+<?php
+// Temporary round-4 test fixture (entrypoint.test.sh cases 18b-5/18c).
+// Deleted by the test right after use; never committed to the repo.
+require __DIR__.'/../vendor/autoload.php';
+$app = require __DIR__.'/../bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+echo App\Support\PostgresPersistentConnection::cleanupHooksRegistered() ? '1' : '0';
+PHP
+    HOOKS18B="$(docker exec "$APP18B_CID" sh -c 'curl -s http://127.0.0.1:8080/_test_hooks.php')"
+    if [ "$HOOKS18B" = "1" ]; then
+      ok "case18b hooks probe: cleanup hooks REGISTERED in the real FPM child (all 5 signals true)"
+    else
+      fail "case18b hooks probe must report registered=1 in the real FPM child; got: '$HOOKS18B'"
     fi
 
     # ---- Case 19 (ON half): ONE persistent connection across 10 requests ----
@@ -742,6 +773,13 @@ Illuminate\Support\Facades\DB::table('users')->insert([
     'email' => 'txn-abort-dummy@test.local',
     'password' => 'local-test-only',
 ]);
+if ($mode === 'exit_open') {
+    // 20d: leave the transaction OPEN and HEALTHY (never aborted by 1/0),
+    // one row uncommitted, then exit abruptly — the cleanup must roll it
+    // back so the reused connection stays clean for the next request.
+    file_put_contents('/tmp/case20_exit_open_marker', '1');
+    exit(1);
+}
 try {
     // Abort the transaction (division by zero -> aborted tx state)
     Illuminate\Support\Facades\DB::statement('SELECT 1/0');
@@ -783,7 +821,34 @@ PHP
         fail "case20b mode=$mode20 recovery must hold (abort: $ABORT20_CODE, proof: $ABORT20_PROOF, health: $REC20_HEALTH, user: $REC20_USER/$REC20_ISO, rows '$ROWS20_REC', dummy rows: $DUMMY20, 25P02 count: $P2502_20)"
       fi
     done
-    docker exec "$APP18B_CID" rm -f /var/www/html/public/_test_txn_abort.php /tmp/seed20.php /tmp/seed20_done /tmp/case20_exit_marker
+
+    # 20d: abrupt exit with a HEALTHY still-open transaction (NOT aborted by
+    # 1/0) holding one uncommitted row — separate from the 20b aborted
+    # cases. The cleanup must roll it back: the next request on the reused
+    # connection sees none of it (marker file = direct proof the exit path
+    # ran while the transaction was still open and healthy).
+    ABORT20_CODE_D="$(docker exec "$APP18B_CID" curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8080/_test_txn_abort.php?mode=exit_open")"
+    sleep 2
+    OPEN_PROOF20="$(docker exec "$APP18B_CID" sh -c 'cat /tmp/case20_exit_open_marker 2>/dev/null' || true)"
+    [ -z "$OPEN_PROOF20" ] && OPEN_PROOF20=0
+    REC20_HEALTH_D="$(code_of18 "$APP18B_CID" http://127.0.0.1:8080/api/health)"
+    REC20_USER_D="$(user_a_hit)"; REC20_ISO_D=$(user_a_iso && echo ok || echo no)
+    ROWS20_REC_D="$(pg_client_rows18)"
+    DUMMY20_D="$(psql18 "select count(*) from users where email='txn-abort-dummy@test.local'")"
+    P2502_20_D="$(docker exec "$APP18B_CID" sh -c 'grep -c "25P02" /var/www/html/storage/logs/laravel.log 2>/dev/null' || true)"
+    [ -z "$P2502_20_D" ] && P2502_20_D=0
+    if [ "$OPEN_PROOF20" = "1" ] \
+      && [ "$REC20_HEALTH_D" = "200" ] \
+      && [ "$REC20_USER_D" = "200" ] && [ "$REC20_ISO_D" = "ok" ] \
+      && [ "$ROWS20_REC_D" = "$ROWS20_BEFORE" ] \
+      && [ "$DUMMY20_D" = "0" ] \
+      && [ "$P2502_20_D" = "0" ]; then
+      ok "case20d exit with HEALTHY open transaction (proof: $OPEN_PROOF20, http $ABORT20_CODE_D): rolled back, next health+user 200 on same pid+backend_start ('$ROWS20_REC_D'), no uncommitted row, no 25P02"
+    else
+      fail "case20d recovery must hold (proof: $OPEN_PROOF20, http: $ABORT20_CODE_D, health: $REC20_HEALTH_D, user: $REC20_USER_D/$REC20_ISO_D, rows '$ROWS20_REC_D' vs '$ROWS20_BEFORE', dummy rows: $DUMMY20_D, 25P02 count: $P2502_20_D)"
+    fi
+
+    docker exec "$APP18B_CID" rm -f /var/www/html/public/_test_txn_abort.php /var/www/html/public/_test_hooks.php /tmp/seed20.php /tmp/seed20_done /tmp/case20_exit_marker /tmp/case20_exit_open_marker
     if [ "$(docker exec "$APP18B_CID" sh -c '[ -f /var/www/html/public/_test_txn_abort.php ] && echo exists || echo gone')" = "gone" ]; then
       ok "case20c temporary transaction-abort fixture deleted from the container"
     else
@@ -811,6 +876,45 @@ PHP
     else
       fail "case21 must reconnect transparently (health: $HEALTH21_1/$HEALTH21_2, pid before: $PID21_BEFORE, rows after: '$ROWS21_1' / '$ROWS21_2')"
     fi
+
+    # ---- Case 18c: Railway-like staging (flag on, NO container marker) stays OFF ----
+    # Same staging + pgsql + PHP-FPM + DB_PERSISTENT=true as 18b, but
+    # WITHOUT CLOUDFLARE_CONTAINER: the guard must keep the persistent
+    # option AND the cleanup hooks off (this is what protects production /
+    # Railway when someone sets the flag there by mistake).
+    APP18C_CID="$(docker run -d --name "cf-tdd-app18c-$$" --network "$NET18" "${common_env[@]}" -e DB_PERSISTENT=true --entrypoint sh "$IMAGE" -c "$FPM_ONE_CHILD")"
+    if ! wait_up18 "$APP18C_CID"; then
+      fail "case18c container (persistent=true, no container marker) did not come up in time"
+    fi
+    docker exec -i "$APP18C_CID" sh -c 'cat > /var/www/html/public/_test_hooks.php' <<'PHP'
+<?php
+// Temporary round-4 test fixture (entrypoint.test.sh case 18c).
+// Deleted by the test right after use; never committed to the repo.
+require __DIR__.'/../vendor/autoload.php';
+$app = require __DIR__.'/../bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+echo App\Support\PostgresPersistentConnection::cleanupHooksRegistered() ? '1' : '0';
+PHP
+    HOOKS18C="$(docker exec "$APP18C_CID" sh -c 'curl -s http://127.0.0.1:8080/_test_hooks.php')"
+    WM18C0="$(pg_auth18)"
+    off18c_all200=1
+    for i in $(seq 1 10); do
+      [ "$(code_of18 "$APP18C_CID" http://127.0.0.1:8080/api/health)" = "200" ] || off18c_all200=0
+    done
+    sleep 2
+    WM18C1="$(pg_auth18)"
+    DELTA18C=$((WM18C1 - WM18C0))
+    if [ "$off18c_all200" = "1" ] && [ "$DELTA18C" -ge 10 ]; then
+      ok "case18c persistent WITHOUT container marker (Railway-like staging): 10/10 health 200, $DELTA18C new connections (>= 10) — reuse stays OFF"
+    else
+      fail "case18c must keep reuse OFF without the container marker (health all 200: $off18c_all200, new connections: $DELTA18C, hooks probe: '$HOOKS18C')"
+    fi
+    if [ "$HOOKS18C" = "0" ]; then
+      ok "case18c hooks probe: cleanup hooks NOT installed in the real FPM child (guard closed without the marker)"
+    else
+      fail "case18c hooks probe must report registered=0 without the container marker; got: '$HOOKS18C'"
+    fi
+    docker exec "$APP18C_CID" rm -f /var/www/html/public/_test_hooks.php
   else
     fail "case18-21 local SSL postgres did not become ready in time"
   fi

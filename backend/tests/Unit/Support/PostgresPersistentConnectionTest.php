@@ -4,6 +4,7 @@ namespace Tests\Unit\Support;
 
 use App\Support\PostgresPersistentConnection;
 use Illuminate\Database\Connection;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Support\Facades\DB;
 use Mockery;
@@ -12,38 +13,87 @@ use Tests\TestCase;
 
 class PostgresPersistentConnectionTest extends TestCase
 {
-    public function test_http_with_default_off_does_not_inject_persistent_option(): void
+    public function test_should_enable_requires_all_five_runtime_signals_together(): void
     {
+        // The single enabling combination: a real HTTP PHP-FPM request inside
+        // the Cloudflare container (marker forwarded by src/index.ts), on
+        // staging, with a pgsql default connection and a strict-boolean
+        // DB_PERSISTENT=true flag.
+        $this->assertTrue(PostgresPersistentConnection::shouldEnable(
+            false, 'fpm-fcgi', 'true', 'staging', 'pgsql', true,
+        ));
+    }
+
+    public static function provide_disabled_combinations(): array
+    {
+        // Every combination with ONE signal missing or wrong must stay OFF
+        // (fail-closed): production/Railway with the flag set, a Railway-like
+        // staging without the Cloudflare container marker, non-FPM SAPIs,
+        // CLI processes, non-pgsql connections, and any non-boolean flag.
+        return [
+            'console process (CLI worker/scheduler/artisan)' => [true, 'fpm-fcgi', 'true', 'staging', 'pgsql', true],
+            'sapi cli' => [false, 'cli', 'true', 'staging', 'pgsql', true],
+            'sapi cli-server' => [false, 'cli-server', 'true', 'staging', 'pgsql', true],
+            'sapi cgi-fcgi' => [false, 'cgi-fcgi', 'true', 'staging', 'pgsql', true],
+            'container marker missing (Railway-like staging)' => [false, 'fpm-fcgi', null, 'staging', 'pgsql', true],
+            'container marker wrong value' => [false, 'fpm-fcgi', 'TRUE', 'staging', 'pgsql', true],
+            'app_env production with flag and marker set' => [false, 'fpm-fcgi', 'true', 'production', 'pgsql', true],
+            'app_env local' => [false, 'fpm-fcgi', 'true', 'local', 'pgsql', true],
+            'app_env missing' => [false, 'fpm-fcgi', 'true', null, 'pgsql', true],
+            'default connection not pgsql' => [false, 'fpm-fcgi', 'true', 'staging', 'sqlite', true],
+            'default connection missing' => [false, 'fpm-fcgi', 'true', 'staging', null, true],
+            'flag off' => [false, 'fpm-fcgi', 'true', 'staging', 'pgsql', false],
+            'flag missing' => [false, 'fpm-fcgi', 'true', 'staging', 'pgsql', null],
+            'flag string "true"' => [false, 'fpm-fcgi', 'true', 'staging', 'pgsql', 'true'],
+            'flag int 1' => [false, 'fpm-fcgi', 'true', 'staging', 'pgsql', 1],
+        ];
+    }
+
+    #[DataProvider('provide_disabled_combinations')]
+    public function test_any_missing_or_wrong_signal_keeps_the_experiment_off(
+        bool $runningInConsole,
+        string $sapi,
+        ?string $containerMarker,
+        ?string $appEnv,
+        ?string $defaultConnection,
+        mixed $persistentFlag,
+    ): void {
+        $this->assertFalse(PostgresPersistentConnection::shouldEnable(
+            $runningInConsole, $sapi, $containerMarker, $appEnv, $defaultConnection, $persistentFlag,
+        ));
+    }
+
+    public function test_disabled_process_injects_nothing_and_never_registers_cleanup_hooks(): void
+    {
+        // This phpunit process boots the REAL AppServiceProvider::register()
+        // on a CLI SAPI with APP_ENV=testing: the five-signal gate must keep
+        // BOTH the PDO option and the cleanup hooks off.
         $before = (array) config('database.connections.pgsql.options');
+        config(['database.connections.pgsql.persistent' => true]);
 
-        $result = PostgresPersistentConnection::configure(false);
-
-        $this->assertFalse($result);
+        $this->assertFalse(PostgresPersistentConnection::configure(false));
+        $this->assertFalse(PostgresPersistentConnection::cleanupHooksRegistered());
         $this->assertSame($before, (array) config('database.connections.pgsql.options'));
         $this->assertArrayNotHasKey(PDO::ATTR_PERSISTENT, (array) config('database.connections.pgsql.options'));
     }
 
-    public function test_console_never_gets_persistent_option_even_when_enabled(): void
+    public function test_inject_persistent_option_requires_strict_boolean_flag(): void
     {
-        // CLI processes (queue workers, scheduler, artisan) must never share
-        // a PDO handle across jobs — even when DB_PERSISTENT=true.
-        config(['database.connections.pgsql.persistent' => true]);
+        $before = (array) config('database.connections.pgsql.options');
 
-        $result = PostgresPersistentConnection::configure(true);
-
-        $this->assertFalse($result);
+        $this->assertFalse(PostgresPersistentConnection::injectPersistentOption());
+        $this->assertSame($before, (array) config('database.connections.pgsql.options'));
         $this->assertArrayNotHasKey(PDO::ATTR_PERSISTENT, (array) config('database.connections.pgsql.options'));
     }
 
-    public function test_http_with_flag_on_injects_persistent_and_preserves_existing_options(): void
+    public function test_inject_persistent_option_preserves_existing_integer_option_keys(): void
     {
         config(['database.connections.pgsql.persistent' => true]);
 
-        $result = PostgresPersistentConnection::configure(false);
+        $this->assertTrue(PostgresPersistentConnection::injectPersistentOption());
 
-        $this->assertTrue($result);
-        $options = config('database.connections.pgsql.options');
-        $this->assertTrue($options[PDO::ATTR_PERSISTENT]);
+        $options = (array) config('database.connections.pgsql.options');
+        $this->assertSame(true, $options[PDO::ATTR_PERSISTENT]);
         // The pre-existing integer key must survive untouched (an
         // array_merge() here would renumber the keys and silently drop it).
         $this->assertSame(
@@ -51,20 +101,10 @@ class PostgresPersistentConnectionTest extends TestCase
             $options[PDO::ATTR_EMULATE_PREPARES],
             'ATTR_EMULATE_PREPARES must keep its original value'
         );
+        $this->assertSame([PDO::ATTR_EMULATE_PREPARES, PDO::ATTR_PERSISTENT], array_keys($options));
         foreach (array_keys($options) as $optionKey) {
             $this->assertIsInt($optionKey, 'option keys must stay integer PDO constants');
         }
-    }
-
-    public function test_configure_writes_options_back_into_config(): void
-    {
-        config(['database.connections.pgsql.persistent' => true]);
-
-        PostgresPersistentConnection::configure(false);
-
-        $options = (array) config('database.connections.pgsql.options');
-        $this->assertSame(true, $options[PDO::ATTR_PERSISTENT]);
-        $this->assertSame([PDO::ATTR_EMULATE_PREPARES, PDO::ATTR_PERSISTENT], array_keys($options));
     }
 
     public function test_cleanup_does_not_boot_the_database_manager(): void
