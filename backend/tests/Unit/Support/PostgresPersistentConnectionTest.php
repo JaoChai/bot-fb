@@ -167,6 +167,7 @@ class PostgresPersistentConnectionTest extends TestCase
         return new class($inTransaction, $inTransactionThrow, $rollBackThrow) extends PDO
         {
             public int $inTransactionCalls = 0;
+
             public int $rollBackCalls = 0;
 
             public function __construct(
@@ -210,7 +211,7 @@ class PostgresPersistentConnectionTest extends TestCase
         $this->app->instance('db', $manager);
     }
 
-    public function test_cleanup_survives_inTransaction_failure(): void
+    public function test_cleanup_survives_in_transaction_failure(): void
     {
         // A dead connection can make inTransaction() throw inside
         // terminating()/shutdown: cleanup must swallow it, never escape.
@@ -232,9 +233,11 @@ class PostgresPersistentConnectionTest extends TestCase
         $this->app->instance('db', $manager);
 
         PostgresPersistentConnection::cleanupOpenTransaction();
+
+        $this->assertSame($manager, app('db'), 'cleanup must not replace or re-resolve the manager');
     }
 
-    public function test_cleanup_logs_safe_failure_without_raw_message_when_rollBack_fails(): void
+    public function test_cleanup_logs_safe_failure_without_raw_message_when_roll_back_fails(): void
     {
         // rollBack() throws with a message that (in real life) can embed SQL
         // values: the log must carry the constant failure message + the

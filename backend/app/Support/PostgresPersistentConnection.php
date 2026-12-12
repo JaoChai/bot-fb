@@ -151,6 +151,13 @@ class PostgresPersistentConnection
      * on the reused connection. Safe to call from anywhere, any number of
      * times: it never resolves the database manager and only inspects
      * ALREADY-established connections (getConnections() never connects).
+     *
+     * Also the last line of defense during terminating()/shutdown: NOTHING
+     * in here may throw (connection reads, driver state checks, the
+     * rollback itself, even the logger) and NOTHING raw may reach the log
+     * (driver messages can embed SQL fragments and values) — logging goes
+     * through logSafe(): constant messages + exception CLASS only, and a
+     * failed rollback is reported as a failure, never as success.
      */
     public static function cleanupOpenTransaction(): void
     {
@@ -158,7 +165,12 @@ class PostgresPersistentConnection
             return;
         }
 
-        $connection = DB::getConnections()['pgsql'] ?? null;
+        try {
+            $connection = DB::getConnections()['pgsql'] ?? null;
+        } catch (Throwable) {
+            return; // manager lookup failed inside shutdown — swallow
+        }
+
         if ($connection === null) {
             return;
         }
@@ -169,20 +181,46 @@ class PostgresPersistentConnection
             return; // connection already gone — the server rolls back on disconnect
         }
 
-        if (! $pdo instanceof PDO || ! $pdo->inTransaction()) {
+        if (! $pdo instanceof PDO) {
+            return;
+        }
+
+        try {
+            $transactionOpen = $pdo->inTransaction();
+        } catch (Throwable) {
+            return; // driver state unreadable (e.g. dead connection) — no rollback attempt, server rolls back on disconnect
+        }
+
+        if (! $transactionOpen) {
             return;
         }
 
         try {
             $pdo->rollBack();
-            Log::warning('Rolled back an open pgsql transaction left behind by an earlier request (persistent connection cleanup)');
         } catch (Throwable $e) {
-            // Never let cleanup break shutdown: class + message only, no
-            // SQL or values (no customer data, no secrets).
-            Log::warning('Persistent-connection transaction cleanup failed', [
-                'exception' => $e::class,
-                'message' => $e->getMessage(),
-            ]);
+            // A failed rollback must never read as success, and the driver
+            // message (which can embed SQL values) must never reach the log:
+            // constant message + exception CLASS only.
+            self::logSafe('Persistent-connection transaction cleanup FAILED to roll back an open transaction', $e::class);
+
+            return;
+        }
+
+        self::logSafe('Rolled back an open pgsql transaction left behind by an earlier request (persistent connection cleanup)');
+    }
+
+    /**
+     * Cleanup logging that must NEVER throw and NEVER carry raw exception
+     * messages, traces, SQL or values: constant message, optional exception
+     * class. A failing logger is swallowed — observability here is
+     * best-effort and must not break terminating()/shutdown.
+     */
+    private static function logSafe(string $message, ?string $exceptionClass = null): void
+    {
+        try {
+            Log::warning($message, $exceptionClass === null ? [] : ['exception_class' => $exceptionClass]);
+        } catch (Throwable) {
+            // swallow: logging is best-effort inside cleanup
         }
     }
 
