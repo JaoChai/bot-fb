@@ -24,6 +24,17 @@
 #          the 3 background programs; 14b www-data writes/overwrites cache keys
 #          and can replace a root-written key, storage/framework/health stays
 #          www-data-owned
+# Case 15: rendered conf gives the 3 www-data background programs a HOME that
+#          is not /root (HOME bug 2026-12-12: supervisord passes its own
+#          HOME=/root (0700) through to setuid'ed children, so libpq probes
+#          /root/.postgresql/postgresql.crt on every SSL connection and dies
+#          with Permission denied -> scheduler/worker crash-loop)
+# Case 16: REAL IMAGE (needs Docker): a www-data process of each of the 3
+#          programs has HOME set and not /root (read from /proc/<pid>/environ)
+# Case 17: REAL IMAGE + LOCAL postgres with SSL forced (no Neon): an unreadable
+#          default client cert must break HOME=/root connections (staging
+#          symptom replayed), and the HOME the rendered conf gives the
+#          scheduler must connect cleanly
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -289,7 +300,8 @@ fi
 
 if docker image inspect "$IMAGE" >/dev/null 2>&1; then
   CID="$(docker run -d --entrypoint sh "$IMAGE" -c 'sleep 120')"
-  trap 'rm -rf "$WORK"; docker rm -f "$CID" >/dev/null 2>&1; [ "$IMAGE_BUILT_BY_TEST" = "1" ] && docker rmi "$IMAGE" >/dev/null 2>&1; exit "$FINAL"' EXIT
+  APP16_CID=""; PG16_CID=""; NET16="cf-tdd-net-$$"
+  trap 'rm -rf "$WORK"; docker rm -f "$CID" "$APP16_CID" "$PG16_CID" >/dev/null 2>&1; docker network rm "$NET16" >/dev/null 2>&1; [ "$IMAGE_BUILT_BY_TEST" = "1" ] && docker rmi "$IMAGE" >/dev/null 2>&1; exit "$FINAL"' EXIT
 
   # 14a: the image itself must render user=www-data for the 3 background
   # programs (proves the built image ships the fixed template, not just the
@@ -311,6 +323,137 @@ if docker image inspect "$IMAGE" >/dev/null 2>&1; then
     ok "case14b real image: www-data writes/overwrites cache keys, replaces root key, storage dirs stay www-data"
   else
     fail "case14b real image: www-data cache writes must succeed without Permission denied"
+  fi
+fi
+
+# ---- Case 15: rendered conf gives the 3 www-data programs a readable HOME (HOME bug 2026-12-12) ----
+# supervisord runs as root and passes its own HOME=/root through to children
+# whose user= is www-data; nothing else in the stack fixes it (php-fpm is
+# unaffected only because its pool wipes the env). The rendered conf must
+# therefore set HOME itself, to an absolute path outside /root, in exactly
+# these 3 program blocks — without overriding any other variable.
+env_line_of() {
+  awk -v prog="$1" '
+    /^\[program:/ { in_prog = ($0 == prog) }
+    in_prog && /^environment=/ { print $0; exit }
+  ' "$2"
+}
+OUT15="$WORK/case15"
+run_dry "$OUT15" bash "$ENTRYPOINT" >/dev/null 2>&1
+CONF15="$OUT15/supervisord.conf"
+for p in scheduler queue-worker-llm queue-worker-fast; do
+  line15="$(env_line_of "[program:$p]" "$CONF15")"
+  val15="$(sed -n 's/^environment=HOME="\([^"]*\)"$/\1/p' <<<"$line15")"
+  if [ -n "$val15" ] && [ "${val15#/}" != "$val15" ] && [ "${val15#/root}" = "$val15" ]; then
+    ok "case15 [program:$p] sets environment=HOME=\"$val15\" (absolute, outside /root)"
+  else
+    fail "case15 [program:$p] must set environment=HOME=\"<absolute path outside /root>\"; got: ${line15:-<none>}"
+  fi
+done
+if [ -z "$(env_line_of '[program:php-fpm]' "$CONF15")" ] && [ -z "$(env_line_of '[program:nginx]' "$CONF15")" ]; then
+  ok "case15 php-fpm/nginx blocks keep no environment= override (clear_env handles them)"
+else
+  fail "case15 must not add environment= to php-fpm/nginx blocks"
+fi
+
+# ---- Cases 16-17: real image + local SSL postgres (HOME bug 2026-12-12) ----
+# 16: boot the container with the flags on against a LOCAL database (full
+#     migrations so the queue workers stay alive); every www-data process of
+#     the 3 programs must carry a non-/root HOME in its environment — read
+#     from /proc/<pid>/environ, which only same-uid readers may open inside a
+#     container (no CAP_SYS_PTRACE).
+# 17: replay the staging EACCES without touching Neon: a local postgres with
+#     ssl=on; the client container holds an unreadable root-owned default
+#     client cert (/root is 0700 in the image). HOME=/root must then fail
+#     exactly like staging did ("could not open certificate file ..."), and
+#     the HOME value the rendered conf gives the scheduler must connect.
+#
+# MSYS_NO_PATHCONV: Git Bash mangles arguments like HOME=/root or
+# ssl_cert_file=/ssl/... into Windows paths; the variable is unknown on Linux
+# and ignored there.
+if docker image inspect "$IMAGE" >/dev/null 2>&1; then
+  MSYS_NO_PATHCONV=1
+  export MSYS_NO_PATHCONV
+  docker network create "$NET16" >/dev/null
+  # local postgres with SSL forced (pgvector/pgvector:pg16: the backend
+  # migrations need the `vector` extension, and the image ships openssl, so it
+  # can generate its self-signed server cert in place — no volume, no uid
+  # guessing; all cert paths live inside the quoted sh -c, safe from Git Bash)
+  PG16_CID="$(docker run -d --name "cf-tdd-pg-$$" --network "$NET16" \
+    -e POSTGRES_HOST_AUTH_METHOD=trust \
+    pgvector/pgvector:pg16 sh -c 'openssl req -new -x509 -days 1 -nodes -subj "/CN=tdd" -out /tmp/server.crt -keyout /tmp/server.key && cp /tmp/server.crt /var/lib/postgresql/server.crt && cp /tmp/server.key /var/lib/postgresql/server.key && chown postgres:postgres /var/lib/postgresql/server.crt /var/lib/postgresql/server.key && chmod 600 /var/lib/postgresql/server.key && chmod 644 /var/lib/postgresql/server.crt && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/var/lib/postgresql/server.crt -c ssl_key_file=/var/lib/postgresql/server.key')"
+  pg_ready16=0
+  for i in $(seq 1 60); do
+    if docker exec "$PG16_CID" pg_isready -h localhost -U postgres >/dev/null 2>&1; then
+      sleep 2
+      if docker exec "$PG16_CID" pg_isready -h localhost -U postgres >/dev/null 2>&1; then pg_ready16=1; break; fi
+    fi
+    sleep 1
+  done
+
+  if [ "$pg_ready16" = "1" ]; then
+    APP16_CID="$(docker run -d --name "cf-tdd-app-$$" --network "$NET16" \
+      -e APP_ENV=production -e FILESYSTEM_DISK=r2 \
+      -e ENABLE_SCHEDULER=true -e ENABLE_QUEUE_WORKERS=true \
+      -e RUN_MIGRATIONS_ON_BOOT=true \
+      -e DB_URL="postgresql://postgres@cf-tdd-pg-$$:5432/postgres" \
+      "$IMAGE")"
+
+    # ---- Case 16: /proc/<pid>/environ of the 3 programs (as www-data) ----
+    for pat in 'schedule:run' 'queue=llm,webhooks,default' 'queue=webhooks,default,low'; do
+      case16_done=""
+      home16=""
+      for i in $(seq 1 30); do
+        pid16="$(docker exec "$APP16_CID" sh -c "pgrep -u www-data -f '$pat' 2>/dev/null | head -1")"
+        if [ -n "$pid16" ]; then
+          home16="$(docker exec -u www-data "$APP16_CID" sh -c "tr '\\0' '\\n' < '/proc/$pid16/environ' 2>/dev/null | grep '^HOME=' | head -1")"
+          case "$home16" in
+            HOME=/root | HOME=/root/* | "" ) ;;   # still the bug (or process died) — retry
+            HOME=/*)
+              ok "case16 www-data process of '$pat' has $home16 in /proc/$pid16/environ"
+              case16_done=1
+              ;;
+          esac
+        fi
+        [ -n "$case16_done" ] && break
+        sleep 1
+      done
+      if [ -z "$case16_done" ]; then
+        fail "case16 no www-data process for '$pat' with a non-/root HOME (last HOME: '${home16:-<none>}')"
+      fi
+    done
+
+    # ---- Case 17: libpq EACCES replay against local SSL-forced postgres ----
+    # fake default client cert, root-owned 0600 under /root — unreadable for
+    # www-data, exactly the shape staging crashed on.
+    docker exec "$APP16_CID" sh -c \
+      'mkdir -p /root/.postgresql && printf -- "-----BEGIN CERTIFICATE-----\nTDDFAKE\n-----END CERTIFICATE-----\n" > /root/.postgresql/postgresql.crt && chown root:root /root/.postgresql/postgresql.crt && chmod 600 /root/.postgresql/postgresql.crt' >/dev/null
+    try_pdo() {
+      docker exec -u www-data -e PGCONN="$1" -e HOME="$2" "$APP16_CID" php -r \
+        'try { new PDO(getenv("PGCONN"), "postgres", ""); echo "CONNECTED"; } catch (Throwable $e) { echo "ERR: " . $e->getMessage(); }'
+    }
+    DSN17="pgsql:host=cf-tdd-pg-$$;port=5432;dbname=postgres;sslmode=require"
+
+    ERR17="$(try_pdo "$DSN17" /root || true)"
+    if [ "$ERR17" != "CONNECTED" ] && [[ "$ERR17" == *postgresql.crt* ]] && [[ "$ERR17" == *"Permission denied"* ]]; then
+      ok "case17a HOME=/root + unreadable default cert -> libpq EACCES replayed (staging symptom)"
+    else
+      fail "case17a expected Permission denied on postgresql.crt with HOME=/root; got: ${ERR17:-<empty>}"
+    fi
+
+    # the HOME the rendered conf hands the scheduler decides the real outcome
+    docker exec "$APP16_CID" sh -c 'DRY_RUN=1 /usr/local/bin/entrypoint.sh >/dev/null 2>&1'
+    LINE17="$(docker exec "$APP16_CID" sh -c 'awk "/^\[program:scheduler\]/{f=1;next} f&&/^environment=/{print;exit}" /tmp/entrypoint-dry-run/supervisord.conf')"
+    HOME17="$(sed -n 's/^environment=HOME="\([^"]*\)"$/\1/p' <<<"$LINE17")"
+    [ -n "$HOME17" ] || HOME17="/root"   # pre-fix: conf sets nothing, /root is inherited
+    GOT17="$(try_pdo "$DSN17" "$HOME17" || true)"
+    if [ "$GOT17" = "CONNECTED" ]; then
+      ok "case17b scheduler HOME from rendered conf (HOME=$HOME17) connects over forced SSL"
+    else
+      fail "case17b connection with scheduler HOME=$HOME17 must succeed; got: ${GOT17:-<empty>}"
+    fi
+  else
+    fail "case16/17 local SSL postgres did not become ready in time"
   fi
 fi
 
