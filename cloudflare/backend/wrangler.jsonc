@@ -64,11 +64,13 @@
         "CACHE_STORE": "file",
         "SESSION_DRIVER": "cookie",
         // Registration stays CLOSED on staging permanently (round 4,
-        // 2026-12-13: the old "true" here was only kept alive by a CLI
-        // --var override, which the next deploy would undo). QA accounts are
-        // seeded directly; production must NEVER open self-registration.
+        // 2026-12-12: the file used to carry "true" and staging was only
+        // kept closed by a CLI --var REGISTRATION_OPEN:false override,
+        // which the next deploy would have undone by re-reading the file).
+        // QA accounts are seeded directly; production must NEVER open
+        // self-registration.
         "REGISTRATION_OPEN": "false",
-        // Round-4 experiment (2026-12-13): reuse one PostgreSQL TCP+TLS
+        // Round-4 experiment (2026-12-12): reuse one PostgreSQL TCP+TLS
         // connection across HTTP requests. Injected at runtime for HTTP/FPM
         // only — CLI workers/scheduler always stay normal, and production
         // vars (and Railway) must NEVER carry this key. Default false;

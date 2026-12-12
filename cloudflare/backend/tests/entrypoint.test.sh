@@ -564,6 +564,20 @@ if docker image inspect "$IMAGE" >/dev/null 2>&1; then
       done
       return 1
     }
+    # Shared hooks probe (one PHP fixture, written into whichever container
+    # is passed): the response body is 1 when the cleanup hooks are
+    # registered in that real FPM child, 0 when the guard kept them off.
+    write_hooks_probe_fixture() {
+      docker exec -i "$1" sh -c 'cat > /var/www/html/public/_test_hooks.php' <<'PHP'
+<?php
+// Temporary round-4 test fixture (entrypoint.test.sh cases 18b-5/18c).
+// Deleted by the test right after use; never committed to the repo.
+require __DIR__.'/../vendor/autoload.php';
+$app = require __DIR__.'/../bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+echo App\Support\PostgresPersistentConnection::cleanupHooksRegistered() ? '1' : '0';
+PHP
+    }
     if ! wait_up18 "$APP18A_CID"; then
       fail "case18-21 staging container (persistent=off) did not come up in time"
     fi
@@ -636,15 +650,7 @@ if docker image inspect "$IMAGE" >/dev/null 2>&1; then
     # real FPM child (all signals true here). Temporary probe fixture,
     # deleted right after the case (same pattern as 20c); 18c reuses the
     # same probe and must report 0 (guard closed without the marker).
-    docker exec -i "$APP18B_CID" sh -c 'cat > /var/www/html/public/_test_hooks.php' <<'PHP'
-<?php
-// Temporary round-4 test fixture (entrypoint.test.sh cases 18b-5/18c).
-// Deleted by the test right after use; never committed to the repo.
-require __DIR__.'/../vendor/autoload.php';
-$app = require __DIR__.'/../bootstrap/app.php';
-$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
-echo App\Support\PostgresPersistentConnection::cleanupHooksRegistered() ? '1' : '0';
-PHP
+    write_hooks_probe_fixture "$APP18B_CID"
     HOOKS18B="$(docker exec "$APP18B_CID" sh -c 'curl -s http://127.0.0.1:8080/_test_hooks.php')"
     if [ "$HOOKS18B" = "1" ]; then
       ok "case18b hooks probe: cleanup hooks REGISTERED in the real FPM child (all 5 signals true)"
@@ -886,15 +892,7 @@ PHP
     if ! wait_up18 "$APP18C_CID"; then
       fail "case18c container (persistent=true, no container marker) did not come up in time"
     fi
-    docker exec -i "$APP18C_CID" sh -c 'cat > /var/www/html/public/_test_hooks.php' <<'PHP'
-<?php
-// Temporary round-4 test fixture (entrypoint.test.sh case 18c).
-// Deleted by the test right after use; never committed to the repo.
-require __DIR__.'/../vendor/autoload.php';
-$app = require __DIR__.'/../bootstrap/app.php';
-$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
-echo App\Support\PostgresPersistentConnection::cleanupHooksRegistered() ? '1' : '0';
-PHP
+    write_hooks_probe_fixture "$APP18C_CID"
     HOOKS18C="$(docker exec "$APP18C_CID" sh -c 'curl -s http://127.0.0.1:8080/_test_hooks.php')"
     WM18C0="$(pg_auth18)"
     off18c_all200=1

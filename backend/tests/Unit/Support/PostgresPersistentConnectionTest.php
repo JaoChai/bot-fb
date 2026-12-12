@@ -4,11 +4,11 @@ namespace Tests\Unit\Support;
 
 use App\Support\PostgresPersistentConnection;
 use Illuminate\Database\Connection;
-use PHPUnit\Framework\Attributes\DataProvider;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Support\Facades\DB;
 use Mockery;
 use PDO;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 class PostgresPersistentConnectionTest extends TestCase

@@ -12,17 +12,24 @@ use Throwable;
  * Round-4 experiment (Cloudflare staging only): reuse one PostgreSQL
  * TCP+TLS connection across HTTP requests via PDO::ATTR_PERSISTENT.
  *
- * Opt-in and fail-closed:
- * - The switch is `database.connections.pgsql.persistent`, set from
- *   DB_PERSISTENT in config/database.php. Default is false everywhere
- *   (Railway, production, CLI, tests) — a missing or mistyped value can
- *   never enable it.
- * - configure(true) (any CLI process: queue workers, scheduler, artisan)
- *   ALWAYS returns false: workers already keep their PDO handle for their
- *   whole lifetime, and a persistent handle would survive queue restarts.
- * - config:cache safety: the flag is read from the (cached) config here,
- *   never from PHP_SAPI or env at runtime, so a CLI-time config:cache does
- *   not bake the wrong value in for HTTP.
+ * Fail-closed five-signal gate (round 4b, PM review): the experiment —
+ * the injected PDO option AND the terminating/shutdown cleanup hooks —
+ * turns on ONLY when ALL of these hold at once:
+ *  - real HTTP PHP-FPM request       (PHP_SAPI === 'fpm-fcgi')
+ *  - inside the Cloudflare container (CLOUDFLARE_CONTAINER === 'true',
+ *    the marker src/index.ts forwards into the container env)
+ *  - staging                         (config('app.env') === 'staging')
+ *  - pgsql default connection        (config('database.default') === 'pgsql')
+ *  - strict-boolean flag             (config('database.connections.pgsql.persistent') === true)
+ *
+ * Any missing or wrong value — production or Railway (even with the flag
+ * set), a Railway-like staging without the marker, local, CLI, non-FPM,
+ * non-pgsql, a string/int flag — keeps everything OFF, hooks included.
+ *
+ * config:cache safety: the flag/app.env/default connection are read from
+ * the (cached) config baked at container boot; PHP_SAPI and the container
+ * marker are read LIVE at runtime, so a CLI-time config:cache can never
+ * bake the wrong SAPI or marker into HTTP decisions.
  *
  * Because a reused connection can outlive a request that died mid-
  * transaction (uncaught exception, abrupt exit), the cleanup hooks roll
@@ -36,16 +43,73 @@ class PostgresPersistentConnection
     private static bool $cleanupHooksRegistered = false;
 
     /**
-     * Inject PDO::ATTR_PERSISTENT into the pgsql connection options for
-     * HTTP (PHP-FPM) requests when the config flag is on. Returns whether
-     * the persistent option was injected.
+     * The fail-closed decision core. Pure (no config/env reads) so the
+     * full truth table is unit-testable; configure() feeds it the real
+     * runtime facts.
      */
-    public static function configure(bool $runningInConsole): bool
-    {
+    public static function shouldEnable(
+        bool $runningInConsole,
+        string $sapi,
+        ?string $containerMarker,
+        ?string $appEnv,
+        ?string $defaultConnection,
+        mixed $persistentFlag,
+    ): bool {
         if ($runningInConsole) {
+            return false; // queue workers, scheduler, artisan
+        }
+
+        if ($sapi !== 'fpm-fcgi') {
+            return false; // real HTTP PHP-FPM requests only
+        }
+
+        if ($containerMarker !== 'true') {
+            return false; // Cloudflare container only (src/index.ts marker)
+        }
+
+        if ($appEnv !== 'staging') {
+            return false; // staging only; production/Railway never
+        }
+
+        if ($defaultConnection !== 'pgsql') {
             return false;
         }
 
+        if ($persistentFlag !== true) {
+            return false; // strict boolean; missing/mistyped = off
+        }
+
+        return true;
+    }
+
+    /**
+     * Evaluate the five signals against THIS process and inject
+     * PDO::ATTR_PERSISTENT into the pgsql connection options when the
+     * experiment is on. Returns whether the option was injected.
+     */
+    public static function configure(bool $runningInConsole): bool
+    {
+        if (! self::shouldEnable(
+            $runningInConsole,
+            PHP_SAPI,
+            self::containerMarker(),
+            config('app.env'),
+            config('database.default'),
+            config('database.connections.pgsql.persistent'),
+        )) {
+            return false;
+        }
+
+        return self::injectPersistentOption();
+    }
+
+    /**
+     * Inject PDO::ATTR_PERSISTENT (guarded again by the strict-boolean
+     * flag). Exposed separately so the write-back behavior (integer-key
+     * preservation) stays unit-testable without an FPM process.
+     */
+    public static function injectPersistentOption(): bool
+    {
         if (config('database.connections.pgsql.persistent', false) !== true) {
             return false;
         }
@@ -58,6 +122,28 @@ class PostgresPersistentConnection
         config(['database.connections.pgsql.options' => $options]);
 
         return true;
+    }
+
+    /**
+     * The marker src/index.ts (containerEnv) forwards into the container
+     * process env; read live so config:cache cannot bake it in.
+     */
+    private static function containerMarker(): ?string
+    {
+        $value = getenv('CLOUDFLARE_CONTAINER');
+
+        return $value === false || $value === '' ? null : $value;
+    }
+
+    /**
+     * Whether the cleanup hooks are installed in this process: they may
+     * only be registered where configure() returned true (see
+     * AppServiceProvider::register). Test/wiring observability — no
+     * secrets, safe to probe from fixtures.
+     */
+    public static function cleanupHooksRegistered(): bool
+    {
+        return self::$cleanupHooksRegistered;
     }
 
     /**
