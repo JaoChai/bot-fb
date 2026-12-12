@@ -98,6 +98,12 @@ return [
             'prefix_indexes' => true,
             'search_path' => 'public',
             'sslmode' => env('DB_SSLMODE', 'prefer'),
+            // Round-4 experiment: reuse one TCP+TLS connection across HTTP
+            // requests (PDO::ATTR_PERSISTENT). Injected at runtime by
+            // App\Support\PostgresPersistentConnection for HTTP/FPM only —
+            // CLI processes never get it. Default off everywhere (this key
+            // must NOT be set to true on Railway or production).
+            'persistent' => filter_var(env('DB_PERSISTENT', false), FILTER_VALIDATE_BOOLEAN),
             // ATTR_EMULATE_PREPARES:
             // - false: Uses PostgreSQL native prepared statements (better for booleans)
             // - true: PDO emulates prepares (avoids "cached plan must not change result type" after migrations)

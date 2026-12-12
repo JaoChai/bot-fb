@@ -115,6 +115,11 @@ fi
 # `php artisan optimize` is NOT used: it also runs view:cache, which fails
 # because this API has no resources/views directory.
 php artisan config:cache
+# Round-4 boot log (plain-text flags only, never secrets): proves the env
+# the Worker forwarded actually reached THIS boot — a `--var` alone does
+# not restart an already-running container, so a fresh line here is the
+# only visible proof of a real restart with the new values.
+echo "boot: app_env=${APP_ENV:-unset} registration_open=${REGISTRATION_OPEN:-unset} db_persistent=${DB_PERSISTENT:-unset}"
 php artisan event:cache
 php artisan route:cache
 

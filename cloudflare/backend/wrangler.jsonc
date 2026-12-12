@@ -67,7 +67,14 @@
         // 2026-12-13: the old "true" here was only kept alive by a CLI
         // --var override, which the next deploy would undo). QA accounts are
         // seeded directly; production must NEVER open self-registration.
-        "REGISTRATION_OPEN": "false"
+        "REGISTRATION_OPEN": "false",
+        // Round-4 experiment (2026-12-13): reuse one PostgreSQL TCP+TLS
+        // connection across HTTP requests. Injected at runtime for HTTP/FPM
+        // only — CLI workers/scheduler always stay normal, and production
+        // vars (and Railway) must NEVER carry this key. Default false;
+        // DevOps flips it per A/B phase with --var and MUST restart/roll
+        // the container (boot log must show db_persistent=...).
+        "DB_PERSISTENT": "false"
       },
       "triggers": { "crons": ["* * * * *"] },
       "containers": [

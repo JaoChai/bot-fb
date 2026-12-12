@@ -27,6 +27,7 @@ use App\Services\SemanticCacheService;
 use App\Services\SemanticSearchService;
 use App\Services\StockInjectionService;
 use App\Services\StreamInitRetryPredisConnector;
+use App\Support\PostgresPersistentConnection;
 use App\Support\WorkerControlQueueManager;
 use Illuminate\Cache\Events\CacheFailedOver;
 use Illuminate\Cache\RateLimiting\Limit;
@@ -51,6 +52,18 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
+        // Round-4 experiment: reuse one PostgreSQL TCP+TLS connection across
+        // HTTP requests (PDO::ATTR_PERSISTENT), opt-in via DB_PERSISTENT=true
+        // — Cloudflare staging only for now. CLI processes (queue workers,
+        // scheduler, artisan) never get it, and production/Railway keep the
+        // flag unset (= false). The terminating/shutdown cleanup rolls back
+        // a transaction a crashed request may have left on the reused
+        // connection so the next request never inherits it (25P02).
+        // config:cache-safe: the switch is read from the (cached) config,
+        // never from PHP_SAPI/env at runtime.
+        PostgresPersistentConnection::configure($this->app->runningInConsole());
+        PostgresPersistentConnection::registerCleanupHooks($this->app);
+
         // Cache-layer failover visibility (2026-11-09 incident, spec item 5).
         // Wired through an `events` extension instead of boot(): package
         // providers (Telescope) read the DEFAULT cache store during their
