@@ -55,11 +55,24 @@
     "staging": {
       "name": "bot-fb-backend-staging",
       "vars": {
+        "APP_ENV": "staging",
+        "APP_DEBUG": "true",
+        "DB_CONNECTION": "pgsql",
+        "BROADCAST_CONNECTION": "reverb",
+        "QUEUE_CONNECTION": "database",
+        "RUN_MIGRATIONS_ON_BOOT": "false",
+        "ENABLE_SCHEDULER": "true",
+        "ENABLE_QUEUE_WORKERS": "true",
+        // Worker overwrites X-Forwarded-For from CF-Connecting-IP (or deletes it),
+        // so trusting all proxies inside the Cloudflare container is safe; Railway
+        // leaves TRUSTED_PROXIES unset (default: trust none).
+        "TRUSTED_PROXIES": "*",
         // R2 staging bucket (bot-fb-staging, Task 7 Step 2). Production keeps
         // r2 via dashboard/vars untouched here; boot guard enforces it on prod.
         "FILESYSTEM_DISK": "r2",
         // Cache/session off the database: same rationale as production above.
         "CACHE_STORE": "file",
+        "CACHE_PREFIX": "botfb_cf_staging_",
         "SESSION_DRIVER": "cookie",
         // Registration stays CLOSED on staging permanently (round 4,
         // 2026-12-12: the file used to carry "true" and staging was only
@@ -74,7 +87,14 @@
         // vars (and Railway) must NEVER carry this key. Default false;
         // DevOps flips it per A/B phase with --var and MUST restart/roll
         // the container (boot log must show db_persistent=...).
-        "DB_PERSISTENT": "false"
+        "DB_PERSISTENT": "false",
+        "CORS_ALLOWED_ORIGINS": "https://cf-app.botjao.com",
+        "SANCTUM_STATEFUL_DOMAINS": "cf-app.botjao.com",
+        "REVERB_HOST": "cf-ws.botjao.com",
+        "REVERB_PORT": "443",
+        "REVERB_SCHEME": "https",
+        "REVERB_ALLOWED_ORIGINS": "cf-app.botjao.com",
+        "REVERB_SCALING_ENABLED": "false"
       },
       "triggers": { "crons": ["* * * * *"] },
       "containers": [
