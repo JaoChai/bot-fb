@@ -393,6 +393,26 @@ else
   fail "case15 must not add environment= to php-fpm/nginx blocks"
 fi
 
+# ---- Case 15b: scheduler uses schedule:work + process-group clean stop ------
+prop_of() {
+  awk -v prog="$1" -v key="$2" '
+    /^\[program:/ { in_prog = ($0 == prog) }
+    in_prog && index($0, key "=") == 1 { print substr($0, length(key) + 2); exit }
+  ' "$3"
+}
+SCHED_CMD="$(prop_of '[program:scheduler]' command "$CONF15")"
+SCHED_SG="$(prop_of '[program:scheduler]' stopasgroup "$CONF15")"
+SCHED_KG="$(prop_of '[program:scheduler]' killasgroup "$CONF15")"
+SCHED_SW="$(prop_of '[program:scheduler]' stopwaitsecs "$CONF15")"
+if [ "$SCHED_CMD" = "php /var/www/html/artisan schedule:work --no-interaction" ] \
+  && [ "$SCHED_SG" = "true" ] \
+  && [ "$SCHED_KG" = "true" ] \
+  && [ "$SCHED_SW" = "60" ]; then
+  ok "case15b [program:scheduler] uses schedule:work --no-interaction with stopasgroup/killasgroup/stopwaitsecs=60"
+else
+  fail "case15b [program:scheduler] config mismatch (cmd='$SCHED_CMD', stopasgroup='$SCHED_SG', killasgroup='$SCHED_KG', stopwaitsecs='$SCHED_SW')"
+fi
+
 # ---- Cases 16-17: real image + local SSL postgres (HOME bug 2026-12-12) ----
 # 16: boot the container with the flags on against a LOCAL database (full
 #     migrations so the queue workers stay alive); every www-data process of
@@ -437,7 +457,7 @@ if docker image inspect "$IMAGE" >/dev/null 2>&1; then
       "$IMAGE")"
 
     # ---- Case 16: /proc/<pid>/environ of the 3 programs (as www-data) ----
-    for pat in 'schedule:run' 'queue=llm,webhooks,default' 'queue=webhooks,default,low'; do
+    for pat in 'schedule:work' 'queue=llm,webhooks,default' 'queue=webhooks,default,low'; do
       case16_done=""
       home16=""
       for i in $(seq 1 30); do

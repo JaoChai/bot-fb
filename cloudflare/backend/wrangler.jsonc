@@ -30,10 +30,11 @@
       "image_build_context": "../..",
       "instance_type": "basic",
       "max_instances": 1,
-      // Run the container in APAC, next to the Neon database (ap-southeast-1)
-      // and the Thai users. Only "default" scheduling policy supports region
-      // constraints (verified in node_modules/wrangler/config-schema.json).
-      "constraints": { "regions": ["APAC"] }
+      // Avoid APAC: Cloudflare places APAC containers in hkg11 (Hong Kong),
+      // where OpenRouter returns 403. OC is limited-capacity so it must be
+      // paired with a standard region (WNAM; observed placement: sea08).
+      // Only "default" scheduling policy supports region constraints.
+      "constraints": { "regions": ["OC", "WNAM"] }
     }
   ],
   "durable_objects": {
@@ -54,12 +55,9 @@
     "staging": {
       "name": "bot-fb-backend-staging",
       "vars": {
-        // FILESYSTEM_DISK=local (temporary): no R2 keys exist for staging, so
-        // uploads go to the container's local disk and are LOST on container
-        // restart — acceptable for staging tests only. Production must keep r2
-        // (its value is attached separately and untouched here; the boot guard
-        // refuses any other value when APP_ENV=production).
-        "FILESYSTEM_DISK": "local",
+        // R2 staging bucket (bot-fb-staging, Task 7 Step 2). Production keeps
+        // r2 via dashboard/vars untouched here; boot guard enforces it on prod.
+        "FILESYSTEM_DISK": "r2",
         // Cache/session off the database: same rationale as production above.
         "CACHE_STORE": "file",
         "SESSION_DRIVER": "cookie",
@@ -86,7 +84,7 @@
           "image_build_context": "../..",
           "instance_type": "basic",
           "max_instances": 1,
-          "constraints": { "regions": ["APAC"] }
+          "constraints": { "regions": ["OC", "WNAM"] }
         }
       ],
       "durable_objects": {

@@ -119,7 +119,7 @@ php artisan config:cache
 # the Worker forwarded actually reached THIS boot — a `--var` alone does
 # not restart an already-running container, so a fresh line here is the
 # only visible proof of a real restart with the new values.
-echo "boot: app_env=${APP_ENV:-unset} registration_open=${REGISTRATION_OPEN:-unset} db_persistent=${DB_PERSISTENT:-unset}"
+echo "boot: app_env=${APP_ENV:-unset} registration_open=${REGISTRATION_OPEN:-unset} db_persistent=${DB_PERSISTENT:-unset} health_emulated=${HEALTH_EMULATED_CONSTANTS:-unset} health_timing=${HEALTH_TIMING:-unset}"
 php artisan event:cache
 php artisan route:cache
 

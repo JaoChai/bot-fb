@@ -34,7 +34,7 @@ stderr_logfile=/dev/stderr
 stderr_logfile_maxbytes=0
 
 [program:scheduler]
-command=sh -c "while true; do php /var/www/html/artisan schedule:run --verbose --no-interaction; sleep 60; done"
+command=php /var/www/html/artisan schedule:work --no-interaction
 ; QA 2026-12-09: cache files must be www-data-owned like php-fpm's writes
 user=www-data
 ; QA 2026-12-12: supervisord passes its own HOME=/root (0700) through to
@@ -46,6 +46,9 @@ user=www-data
 environment=HOME="/tmp"
 autostart=@SCHEDULER_AUTOSTART@
 autorestart=true
+stopasgroup=true
+killasgroup=true
+stopwaitsecs=60
 stdout_logfile=/dev/stdout
 stdout_logfile_maxbytes=0
 stderr_logfile=/dev/stderr
