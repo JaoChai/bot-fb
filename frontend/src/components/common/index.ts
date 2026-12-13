@@ -1,4 +1,5 @@
 export { EmptyState } from './EmptyState';
+export { BotAccessErrorPanel } from './BotAccessErrorPanel';
 export { ErrorState } from './ErrorState';
 export { Metric } from './Metric';
 export { Panel } from './Panel';

@@ -14,6 +14,7 @@ import {
   type TimeSlot,
 } from '@/hooks/useResponseHours';
 import { PageHeader, StickyActionBar } from '@/components/connections';
+import { BotAccessErrorPanel } from '@/components/common';
 import { RateLimitTab } from '@/components/bot-settings/RateLimitTab';
 import { ResponseHoursTab } from '@/components/bot-settings/ResponseHoursTab';
 import { BehaviorTab } from '@/components/bot-settings/BehaviorTab';
@@ -120,7 +121,7 @@ export function BotSettingsPage() {
   const { toast } = useToast();
   const numericBotId = botId ? Number(botId) : null;
 
-  const { data: serverSettings, isLoading, isError, refetch: refetchSettings } = useBotSettings(numericBotId);
+  const { data: serverSettings, isLoading, isError, error, refetch: refetchSettings } = useBotSettings(numericBotId);
   const updateMutation = useUpdateBotSettings(numericBotId);
   const isSaving = updateMutation.isPending;
 
@@ -412,6 +413,13 @@ export function BotSettingsPage() {
         <Loader2 className="size-7 animate-spin text-muted-foreground" />
       </div>
     );
+  }
+
+  // 403/404 on the settings load: another owner's bot or a deleted one —
+  // never render the settings form or its save action (QA staging 2026-12).
+  const settingsErrorStatus = (error as { status?: number } | null)?.status;
+  if (numericBotId && (settingsErrorStatus === 403 || settingsErrorStatus === 404)) {
+    return <BotAccessErrorPanel status={settingsErrorStatus} />;
   }
 
   return (

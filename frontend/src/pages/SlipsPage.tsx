@@ -16,6 +16,7 @@ import {
 } from '@/components/ui/table';
 import { PageHeader } from '@/components/connections';
 import { Metric, BotPicker, EmptyState, ErrorState, Toolbar } from '@/components/common';
+import { getErrorMessage } from '@/lib/api';
 import type { Slip } from '@/types/api';
 
 const PER_PAGE = 20;
@@ -133,7 +134,16 @@ export function SlipsPage() {
       {isLoading && (
         <div className="py-10 text-center text-muted-foreground text-sm">กำลังโหลด...</div>
       )}
-      {error && <ErrorState title="เกิดข้อผิดพลาด" description={String(error)} />}
+      {error && (
+        (error as { status?: number } | null)?.status === 403 ? (
+          <ErrorState
+            title="ไม่มีสิทธิ์เข้าถึงรายการสลิป"
+            description="ระบบปฏิเสธการเข้าถึงรายการสลิปของบัญชีนี้"
+          />
+        ) : (
+          <ErrorState title="เกิดข้อผิดพลาด" description={getErrorMessage(error)} />
+        )
+      )}
 
       {!isLoading && !error && (
         <Card>

@@ -18,6 +18,7 @@ import {
   ChatEmulator,
 } from '@/components/flows';
 import { StickyActionBar } from '@/components/connections';
+import { BotAccessErrorPanel } from '@/components/common';
 import { FlowEditorTabsPanel, type EditorTab } from '@/components/flow-editor/FlowEditorTabsPanel';
 import { FlowEditorMobileLayout, type MobileTab } from '@/components/flow-editor/FlowEditorMobileLayout';
 import type { CreateFlowData, CreateFlowKnowledgeBaseData } from '@/types/api';
@@ -74,7 +75,7 @@ export function FlowEditorPage() {
 
   const isEditorEntryMode = location.pathname === '/flows/editor';
 
-  const { flows, isLoading: isLoadingFlows, isSuccess: isFlowsSuccess } = useFlowOperations(botId);
+  const { flows, isLoading: isLoadingFlows, isSuccess: isFlowsSuccess, error: flowsError } = useFlowOperations(botId);
 
   const parsedFlowId = flowId && flowId !== 'new' ? parseInt(flowId, 10) : null;
   const selectedFlowId = parsedFlowId && !isNaN(parsedFlowId) ? parsedFlowId : null;
@@ -186,6 +187,14 @@ export function FlowEditorPage() {
     }
     setHasChanges(false);
   }, [existingFlow]);
+
+  // 403/404 on the flows load: another owner's bot or a deleted one — never
+  // render the flow list or the editor form (QA staging 2026-12). Placed
+  // after every hook so the early return keeps the hook order stable.
+  const flowsErrorStatus = (flowsError as { status?: number } | null)?.status;
+  if (botId && (flowsErrorStatus === 403 || flowsErrorStatus === 404)) {
+    return <BotAccessErrorPanel status={flowsErrorStatus} variant="screen" />;
+  }
 
   if (isEditorEntryMode && (isLoadingFlows || flows.length > 0)) {
     return (

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, Routes, Route } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { EditConnectionPage } from './EditConnectionPage';
 import type { Bot } from '@/types/api';
@@ -53,11 +53,14 @@ const updateMutateAsync = vi.fn();
 // stable reference per test (a fresh object per render would re-trigger the
 // state-sync loop in useConnectionForm).
 const botState: { current: Bot } = { current: mockBot };
+// Bot-load error (ApiError shape from the axios interceptor) for the
+// permission/not-found guard; null = the load succeeded.
+const queryErrorState: { current: { status?: number } | null } = { current: null };
 vi.mock('@/hooks/useConnections', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/hooks/useConnections')>();
   return {
     ...actual,
-    useConnection: () => ({ data: botState.current, isLoading: false }),
+    useConnection: () => ({ data: botState.current, isLoading: false, error: queryErrorState.current }),
     useCreateConnection: () => ({ mutateAsync: vi.fn(), isPending: false }),
     useUpdateConnection: () => ({ mutateAsync: updateMutateAsync, isPending: false }),
     useDeleteConnection: () => ({ mutateAsync: vi.fn(), isPending: false }),
@@ -65,8 +68,9 @@ vi.mock('@/hooks/useConnections', async (importOriginal) => {
   };
 });
 
-function renderPage(botOverrides: Partial<Bot> = {}) {
+function renderPage(botOverrides: Partial<Bot> = {}, options: { errorStatus?: number } = {}) {
   botState.current = { ...mockBot, ...botOverrides };
+  queryErrorState.current = options.errorStatus === undefined ? null : { status: options.errorStatus };
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -118,5 +122,63 @@ describe('EditConnectionPage support router save guards', () => {
     expect(payload.support_router_mode).toBe('on');
     expect(payload.support_router_model).toBe('openai/gpt-6-luna-decisions');
     expect(payload.support_handover_message).toBe('ส่งต่อทีม Support แล้วครับ');
+  });
+});
+
+describe('EditConnectionPage bot load permission errors', () => {
+  const forbiddenFormParts = [
+    () => screen.queryByDisplayValue('Bot ทดสอบ'),
+    () => screen.queryByRole('button', { name: 'บันทึกการเปลี่ยนแปลง' }),
+    () => screen.queryByRole('button', { name: 'ลบบอท' }),
+    () => screen.queryByText('Danger Zone'),
+  ];
+
+  it('shows the no-permission panel and hides the form for a 403 bot load', () => {
+    renderPage({}, { errorStatus: 403 });
+
+    expect(screen.getByText('ไม่มีสิทธิ์แก้ไขบอทนี้')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'กลับไปหน้ารายการบอท' })).toBeInTheDocument();
+    for (const query of forbiddenFormParts) {
+      expect(query()).not.toBeInTheDocument();
+    }
+  });
+
+  it('shows the not-found panel and hides the form for a 404 bot load', () => {
+    renderPage({}, { errorStatus: 404 });
+
+    expect(screen.getByText('ไม่พบบอทนี้')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'กลับไปหน้ารายการบอท' })).toBeInTheDocument();
+    for (const query of forbiddenFormParts) {
+      expect(query()).not.toBeInTheDocument();
+    }
+  });
+
+  it('keeps the full edit form visible for an own bot without a load error', async () => {
+    renderPage();
+
+    expect(await screen.findByDisplayValue('Bot ทดสอบ')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'บันทึกการเปลี่ยนแปลง' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'ลบบอท' })).toBeInTheDocument();
+  });
+
+  it('navigates back to the bots list from the no-permission panel', async () => {
+    const user = userEvent.setup();
+    queryErrorState.current = { status: 403 };
+    render(
+      <MemoryRouter initialEntries={['/bots/28/edit']}>
+        <QueryClientProvider
+          client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        >
+          <Routes>
+            <Route path="/bots/:botId/edit" element={<EditConnectionPage />} />
+            <Route path="/bots" element={<div>รายการบอท</div>} />
+          </Routes>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+
+    await user.click(screen.getByRole('button', { name: 'กลับไปหน้ารายการบอท' }));
+
+    expect(screen.getByText('รายการบอท')).toBeInTheDocument();
   });
 });

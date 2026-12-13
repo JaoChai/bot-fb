@@ -12,6 +12,8 @@ const h = vi.hoisted(() => {
     botId: '28',
     settings: undefined as Record<string, unknown> | undefined,
     loadError: false,
+    // ApiError shape from the axios interceptor when loadError is true
+    loadErrorStatus: null as number | null,
     isPending: false,
   };
   const mutateAsync = vi.fn();
@@ -29,7 +31,11 @@ vi.mock('@/hooks/useBotSettings', () => ({
     data: h.state.settings,
     isLoading: !h.state.settings && !h.state.loadError,
     isError: h.state.loadError,
-    error: h.state.loadError ? new Error('boom') : null,
+    error: h.state.loadError
+      ? h.state.loadErrorStatus
+        ? { status: h.state.loadErrorStatus }
+        : new Error('boom')
+      : null,
     refetch: h.refetch,
   }),
   useUpdateBotSettings: () => ({
@@ -134,6 +140,7 @@ beforeEach(() => {
   h.state.botId = '28';
   h.state.settings = undefined;
   h.state.loadError = false;
+  h.state.loadErrorStatus = null;
   h.state.isPending = false;
 });
 
@@ -641,5 +648,38 @@ describe('BotSettingsPage (customer follow-up tab)', () => {
     // Back to the stored value restores clean state
     fireEvent.click(screen.getByRole('switch'));
     expect(screen.queryByText('มีการเปลี่ยนแปลง')).toBeNull();
+  });
+});
+
+describe('BotSettingsPage bot load permission errors', () => {
+  it('shows the no-permission panel and hides the settings form for a 403 bot load', () => {
+    h.state.loadError = true;
+    h.state.loadErrorStatus = 403;
+    renderPage();
+
+    expect(screen.getByText('ไม่มีสิทธิ์เข้าถึงบอทนี้')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'กลับไปหน้ารายการบอท' })).toBeInTheDocument();
+    // No form, no save button, no tab navigation
+    expect(screen.queryByRole('button', { name: 'บันทึกตั้งค่า' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'เมื่อบอทล่ม' })).not.toBeInTheDocument();
+    expect(screen.queryByText('โหลดการตั้งค่าไม่สำเร็จ ยังไม่สามารถบันทึกได้')).not.toBeInTheDocument();
+  });
+
+  it('shows the not-found panel for a 404 bot load', () => {
+    h.state.loadError = true;
+    h.state.loadErrorStatus = 404;
+    renderPage();
+
+    expect(screen.getByText('ไม่พบบอทนี้')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'กลับไปหน้ารายการบอท' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'บันทึกตั้งค่า' })).not.toBeInTheDocument();
+  });
+
+  it('keeps the settings form visible for an own bot without a load error', () => {
+    h.state.settings = makeSettings();
+    renderPage();
+
+    expect(screen.getByRole('button', { name: 'บันทึกตั้งค่า' })).toBeInTheDocument();
+    expect(screen.queryByText('ไม่มีสิทธิ์เข้าถึงบอทนี้')).not.toBeInTheDocument();
   });
 });

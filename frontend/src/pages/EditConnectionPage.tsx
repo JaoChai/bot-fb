@@ -21,9 +21,9 @@ import {
   useToggleBotStatus,
 } from '@/hooks/useConnections';
 import { useConnectionForm } from '@/hooks/useConnectionForm';
-import { Loader2, Zap, Trash2, User } from 'lucide-react';
+import { Loader2, Zap, Trash2, User, ShieldAlert, SearchX } from 'lucide-react';
 import { PageHeader, StickyActionBar } from '@/components/connections';
-import { Panel } from '@/components/common';
+import { Panel, EmptyState } from '@/components/common';
 import { BasicInfoSection } from '@/components/connections/sections/BasicInfoSection';
 import { LineCredentialsSection } from '@/components/connections/sections/LineCredentialsSection';
 import { TelegramCredentialsSection } from '@/components/connections/sections/TelegramCredentialsSection';
@@ -44,7 +44,7 @@ export function EditConnectionPage() {
   const { toast } = useToast();
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
 
-  const { formData, handleChange, existingBot, isLoadingBot, isEditMode, botIdNumber } =
+  const { formData, handleChange, existingBot, isLoadingBot, isEditMode, botIdNumber, botError } =
     useConnectionForm();
 
   const createMutation = useCreateConnection();
@@ -222,6 +222,30 @@ export function EditConnectionPage() {
     return (
       <div className="flex items-center justify-center min-h-[50vh]">
         <Loader2 className="size-8 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+
+  // 403/404 on the bot load: another owner's bot or a deleted one — never
+  // render the edit form or its destructive actions (QA staging 2026-12).
+  const botErrorStatus = (botError as { status?: number } | null)?.status;
+  if (isEditMode && (botErrorStatus === 403 || botErrorStatus === 404)) {
+    const noPermission = botErrorStatus === 403;
+    return (
+      <div className="mx-auto max-w-3xl w-full">
+        <div className="flex items-center justify-center min-h-[50vh]">
+          <EmptyState
+            icon={noPermission ? ShieldAlert : SearchX}
+            size="lg"
+            title={noPermission ? 'ไม่มีสิทธิ์แก้ไขบอทนี้' : 'ไม่พบบอทนี้'}
+            description={
+              noPermission ? 'บัญชีนี้ไม่มีสิทธิ์เข้าถึงบอทนี้' : 'บอทนี้อาจถูกลบ หรือลิงก์ไม่ถูกต้อง'
+            }
+            action={
+              <Button onClick={() => navigate('/bots')}>กลับไปหน้ารายการบอท</Button>
+            }
+          />
+        </div>
       </div>
     );
   }
