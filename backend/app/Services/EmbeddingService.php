@@ -19,7 +19,7 @@ class EmbeddingService
     {
         $this->model = config_string('services.embeddings.model', 'openai/text-embedding-3-small');
         $this->dimensions = config_int('services.embeddings.dimensions', 1536);
-        $this->baseUrl = config_string('services.openrouter.base_url', 'https://openrouter.ai/api/v1');
+        $this->baseUrl = rtrim(config_string('services.openrouter.base_url', 'https://openrouter.ai/api/v1'), '/');
     }
 
     public function generate(string $text): array
@@ -108,12 +108,11 @@ class EmbeddingService
 
     protected function getHeaders(): array
     {
-        return [
-            'Authorization' => 'Bearer '.$this->credentials->key(),
+        return array_merge($this->credentials->authHeaders(), [
             'Content-Type' => 'application/json',
             'HTTP-Referer' => config('services.openrouter.site_url', config('app.url')),
             'X-Title' => config('services.openrouter.site_name', config('app.name')),
-        ];
+        ]);
     }
 
     public function getDimensions(): int

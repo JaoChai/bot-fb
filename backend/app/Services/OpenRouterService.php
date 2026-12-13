@@ -28,7 +28,7 @@ class OpenRouterService
         private ModelCapabilityService $modelCapability,
         private OpenRouterCredentials $credentials,
     ) {
-        $this->baseUrl = config_string('services.openrouter.base_url', 'https://openrouter.ai/api/v1');
+        $this->baseUrl = rtrim(config_string('services.openrouter.base_url', 'https://openrouter.ai/api/v1'), '/');
         $this->siteUrl = config_string('services.openrouter.site_url', config_string('app.url'));
         $this->siteName = config_string('services.openrouter.site_name', config_string('app.name', 'BotFacebook'));
         $this->timeout = config_int('services.openrouter.timeout', 60);
@@ -750,15 +750,13 @@ class OpenRouterService
      */
     protected function client(?int $timeout = null): PendingRequest
     {
-        $key = $this->credentials->key();
         $requestTimeout = $timeout ?? $this->timeout;
 
         return Http::baseUrl($this->baseUrl)
-            ->withHeaders([
-                'Authorization' => 'Bearer '.$key,
+            ->withHeaders(array_merge($this->credentials->authHeaders(), [
                 'HTTP-Referer' => $this->siteUrl,
                 'X-Title' => $this->siteName,
-            ])
+            ]))
             ->timeout($requestTimeout)
             ->retry(3, function (int $attempt) {
                 return $attempt * 200;

@@ -92,13 +92,14 @@ class BotApiTest extends TestCase
 
     public function test_cannot_update_other_user_bot(): void
     {
-        $bot = Bot::factory()->create();
+        $bot = Bot::factory()->create(['name' => 'Original Name']);
 
         $response = $this->actingAs($this->user)->putJson("/api/bots/{$bot->id}", [
             'name' => 'Hacked',
         ]);
 
         $response->assertForbidden();
+        $this->assertDatabaseHas('bots', ['id' => $bot->id, 'name' => 'Original Name']);
     }
 
     public function test_can_delete_own_bot(): void
@@ -118,6 +119,22 @@ class BotApiTest extends TestCase
         $response = $this->actingAs($this->user)->deleteJson("/api/bots/{$bot->id}");
 
         $response->assertForbidden();
+        $this->assertDatabaseHas('bots', ['id' => $bot->id, 'deleted_at' => null]);
+    }
+
+    public function test_returns_404_for_missing_bot_on_read_and_write_routes(): void
+    {
+        $this->actingAs($this->user)
+            ->getJson('/api/bots/999999')
+            ->assertNotFound();
+
+        $this->actingAs($this->user)
+            ->putJson('/api/bots/999999', ['name' => 'Ghost'])
+            ->assertNotFound();
+
+        $this->actingAs($this->user)
+            ->deleteJson('/api/bots/999999')
+            ->assertNotFound();
     }
 
     public function test_can_get_webhook_url(): void

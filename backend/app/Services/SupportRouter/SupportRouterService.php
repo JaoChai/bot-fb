@@ -99,6 +99,15 @@ class SupportRouterService
     ) {}
 
     /**
+     * Headers for the Decisions pool. authHeaders() keeps the X-Proxy-Secret
+     * wiring in one place alongside every other OpenRouter call.
+     */
+    private function decisionsHeaders(): array
+    {
+        return $this->credentials->authHeaders();
+    }
+
+    /**
      * @param  array<int, array{sender: string, content: string}>  $history  messages BEFORE
      *                                                                       $latestMessage (already deduplicated by the caller)
      * @return array{score: float, buying_score: float|null, buying_blocked: bool, handover: bool, mode: string, model: string, latency_ms: int, cost: float, kb_score?: float|null, kb_ctx_score?: float|null}|null
@@ -158,7 +167,7 @@ class SupportRouterService
 
         $timeout = (int) config('services.openrouter.support_router_timeout', 5);
         $url = config_string('services.openrouter.decisions_url', 'https://openrouter.ai/api/alpha/decisions');
-        $headers = ['Authorization' => 'Bearer '.$this->credentials->key()];
+        $headers = $this->decisionsHeaders();
         // LK2 shadow measurement: OFF (default) = today's two requests, byte-identical.
         $kbShadow = (bool) config('services.openrouter.support_router_kb_shadow', false);
 

@@ -37,6 +37,10 @@ return [
 
     'openrouter' => [
         'api_key' => env('OPENROUTER_API_KEY'),
+        // Singapore proxy (staging): when set, X-Proxy-Secret rides along on every
+        // OpenRouter call via OpenRouterCredentials::authHeaders(). Unset (Railway)
+        // = direct openrouter.ai, byte-identical headers.
+        'proxy_secret' => env('OPENROUTER_PROXY_SECRET'),
         'base_url' => env('OPENROUTER_BASE_URL', 'https://openrouter.ai/api/v1'),
         'site_url' => env('OPENROUTER_SITE_URL', env('APP_URL')),
         'site_name' => env('OPENROUTER_SITE_NAME', env('APP_NAME', 'BotFacebook')),

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Services\CircuitBreakerService;
 use App\Services\Health\RealtimeHealthSnapshotStore;
+use App\Support\HealthConstantSql;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Cache;
@@ -23,7 +24,8 @@ class HealthController extends Controller
     private const QUEUE_RECENT_FAILURE_THRESHOLD = 10;
 
     public function __construct(
-        private CircuitBreakerService $circuitBreaker
+        private CircuitBreakerService $circuitBreaker,
+        private HealthConstantSql $healthConstants,
     ) {}
 
     /**
@@ -33,7 +35,15 @@ class HealthController extends Controller
      */
     public function index(): JsonResponse
     {
+        $start = microtime(true);
         $checks = $this->runHealthChecks();
+
+        // Round-5 experiment timing (staging, HEALTH_TIMING): internal log
+        // with constant labels + numbers only; silently skipped when the
+        // fail-closed gate is closed and never touching this response. The
+        // runner records pdo acquire / statement times as it runs.
+        $this->healthConstants->logTiming($checks, microtime(true) - $start);
+
         $status = $this->determineOverallStatus($checks);
 
         return response()->json([
@@ -189,7 +199,18 @@ class HealthController extends Controller
         ];
 
         try {
-            DB::select('SELECT 1');
+            // Round-5 experiment: the emulation runner is for the PUBLIC
+            // path only — /api/health/detailed keeps the original plain
+            // DB::select on every runtime, and with BOTH flags off the
+            // public path must too (QA rework B1: the runner would ask
+            // for the read PDO first and fail outside the framework's
+            // retry flow — 1 raw PDOException attempt instead of HEAD's
+            // 2 attempts + QueryException).
+            if ($detailed || ! $this->healthConstants->handlesRequest()) {
+                DB::select('SELECT 1');
+            } else {
+                $this->healthConstants->selectScalar();
+            }
             $result['status'] = 'up';
             $result['latency_ms'] = round((microtime(true) - $start) * 1000, 2);
 
@@ -263,8 +284,14 @@ class HealthController extends Controller
             $connection = config('queue.default');
 
             if ($connection === 'database') {
-                // Check pending jobs in database queue
-                $pendingJobs = DB::table('jobs')->count();
+                // Check pending jobs in database queue. The detailed path
+                // keeps the plain query builder untouched; the public path
+                // uses the round-5 runner ONLY when the gate is on — with
+                // both flags off it must stay the original builder call
+                // (QA rework B1: same retry semantics as HEAD).
+                $pendingJobs = ($detailed || ! $this->healthConstants->handlesRequest())
+                    ? DB::table('jobs')->count()
+                    : $this->healthConstants->countJobs();
                 $result['pending_jobs'] = $pendingJobs;
 
                 // Check for stuck jobs (available_at in the past, reserved_at is null)

@@ -230,7 +230,7 @@ class FollowUpDecisionsService
         $this->startedAt = microtime(true);
 
         try {
-            return Http::withHeaders(['Authorization' => 'Bearer '.$this->credentials->key()])
+            return Http::withHeaders($this->credentials->authHeaders())
                 ->connectTimeout((int) config('customer_follow_up.http_connect_timeout_seconds', 3))
                 ->timeout((int) config('customer_follow_up.decisions_timeout_seconds', 10))
                 ->post($url, $body);

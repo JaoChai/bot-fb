@@ -106,6 +106,15 @@ return [
             // production and Railway never get it even with the flag set.
             // Default off everywhere.
             'persistent' => filter_var(env('DB_PERSISTENT', false), FILTER_VALIDATE_BOOLEAN),
+            // Round-5 experiment: per-statement emulation for the two
+            // constant health probes + the experiment timing log. Read by
+            // App\Support\HealthConstantSql behind the same fail-closed
+            // gate (Cloudflare container + staging + real HTTP PHP-FPM +
+            // pgsql + this flag strictly true). Defaults off everywhere;
+            // the connection-wide ATTR_EMULATE_PREPARES below is NOT
+            // touched by this experiment (it stays per-statement only).
+            'health_emulated_constants' => filter_var(env('HEALTH_EMULATED_CONSTANTS', false), FILTER_VALIDATE_BOOLEAN),
+            'health_timing' => filter_var(env('HEALTH_TIMING', false), FILTER_VALIDATE_BOOLEAN),
             // ATTR_EMULATE_PREPARES:
             // - false: Uses PostgreSQL native prepared statements (better for booleans)
             // - true: PDO emulates prepares (avoids "cached plan must not change result type" after migrations)

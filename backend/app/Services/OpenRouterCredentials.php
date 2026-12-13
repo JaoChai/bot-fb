@@ -35,6 +35,24 @@ final class OpenRouterCredentials
         return $key;
     }
 
+    /**
+     * Authorization headers for every OpenRouter call. When OPENROUTER_PROXY_SECRET
+     * is configured (staging behind the Singapore proxy), X-Proxy-Secret rides
+     * along; without it the headers are identical to the direct openrouter.ai calls.
+     */
+    public function authHeaders(): array
+    {
+        $headers = ['Authorization' => 'Bearer '.$this->key()];
+
+        $proxySecret = trim((string) config('services.openrouter.proxy_secret'));
+
+        if ($proxySecret !== '') {
+            $headers['X-Proxy-Secret'] = $proxySecret;
+        }
+
+        return $headers;
+    }
+
     private function rawKey(): string
     {
         return trim(config_string('services.openrouter.api_key'));
