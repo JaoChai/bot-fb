@@ -9,7 +9,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/pre-commit-review.sh"
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/pre-commit-review.mjs\""
           }
         ]
       }
@@ -20,7 +20,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/post-implement.sh"
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/post-implement.mjs\""
           }
         ]
       }
