@@ -39,7 +39,8 @@ export function SemanticSearch({ kbId, hasChunks }: SemanticSearchProps) {
 
     try {
       const response = await searchMutation.mutateAsync({ query: query.trim() });
-      setResults(response.results);
+      // Guard: never crash the page if results is absent from the payload.
+      setResults(response.results ?? []);
       setSearchedQuery(query.trim());
     } catch {
       setResults([]);

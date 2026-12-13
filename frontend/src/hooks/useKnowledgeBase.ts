@@ -243,11 +243,13 @@ export interface SearchParams {
 export function useSemanticSearch(kbId: number) {
   return useMutation({
     mutationFn: async (params: SearchParams): Promise<SearchResponse> => {
-      const response = await apiPost<SearchResponse>(
+      // ApiResponseTrait::success wraps the payload as {data, meta}; unwrap
+      // `data` so callers see the flat {query, results, count} shape.
+      const response = await apiPost<{ data: SearchResponse; meta?: { timestamp: string } }>(
         `/knowledge-bases/${kbId}/search`,
         params
       );
-      return response;
+      return response.data;
     },
   });
 }
