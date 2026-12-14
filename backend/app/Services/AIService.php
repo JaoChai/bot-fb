@@ -90,7 +90,7 @@ class AIService
             $routerDecision = ReplyPhaseTimingCollector::measure(
                 $timing,
                 'router_ms',
-                fn () => $this->supportRouter->decide($bot, $userMessage, $history)
+                fn () => $this->supportRouter->decide($bot, $userMessage, $history, $conversation->customer_profile_id)
             );
 
             if ($routerDecision !== null && $routerDecision['handover']) {

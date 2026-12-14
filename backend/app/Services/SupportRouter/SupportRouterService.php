@@ -3,6 +3,7 @@
 namespace App\Services\SupportRouter;
 
 use App\Models\Bot;
+use App\Models\Order;
 use App\Services\OpenRouterCredentials;
 use App\Services\Payment\TelegramAlertBotService;
 use Illuminate\Http\Client\ConnectionException;
@@ -111,10 +112,10 @@ class SupportRouterService
      * @param  array<int, array{sender: string, content: string}>  $history  messages BEFORE
      *                                                                       $latestMessage (already deduplicated by the caller)
      * @return array{score: float, buying_score: float|null, buying_blocked: bool, handover: bool, mode: string, model: string, latency_ms: int, cost: float, kb_score?: float|null, kb_ctx_score?: float|null}|null
-     *                                                                                                                                                                                                               null = router off or support-call failure — reply as today
+     *                                                                                                                                                                                                               null = router off, customer has no order (GATE ก่อนซื้อ), or support-call failure — reply as today
      *                                                                                                                                                                                                               kb_score / kb_ctx_score are present ONLY when the KB shadow flag is on (LK2, recorded, nothing reads them)
      */
-    public function decide(Bot $bot, string $latestMessage, array $history): ?array
+    public function decide(Bot $bot, string $latestMessage, array $history, ?int $customerProfileId = null): ?array
     {
         $mode = $bot->support_router_mode ?? 'off';
 
@@ -127,6 +128,14 @@ class SupportRouterService
         if (! is_string($model) || $model === '') {
             Log::warning('Support router: mode enabled but no decisions model set', ['bot_id' => $bot->id]);
 
+            return null;
+        }
+
+        // GATE ก่อนซื้อ: support handover is for customers with at least one order.
+        // Pre-sale questions (even with "เคลม/ผูกบัตรแดง" wording) must be answered
+        // by the sales flow — skipping the routing here also skips both Decisions
+        // API calls (cost + latency).
+        if ($customerProfileId === null || ! Order::where('customer_profile_id', $customerProfileId)->exists()) {
             return null;
         }
 
