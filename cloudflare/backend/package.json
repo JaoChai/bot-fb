@@ -5,8 +5,16 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "deploy": "wrangler deploy",
-    "deploy:staging": "wrangler deploy -e staging"
+    "deploy": "cf deploy -m standby",
+    "deploy:standby": "cf deploy -m standby",
+    "deploy:cutover-app": "cf deploy -m cutover-app --containers-rollout immediate --durable-objects-code-update-mode immediate",
+    "deploy:cutover-active": "cf deploy -m cutover-active --containers-rollout immediate --durable-objects-code-update-mode immediate",
+    "deploy:live": "cf deploy -m live --containers-rollout immediate --durable-objects-code-update-mode immediate",
+    "deploy:staging": "cf deploy -m staging",
+    "triggers:standby": "cf workers triggers deploy -m standby",
+    "triggers:live": "cf workers triggers deploy -m live",
+    "triggers:staging": "cf workers triggers deploy -m staging",
+    "triggers:staging-rehearsal": "cf workers triggers deploy -m staging-rehearsal"
   },
   "devDependencies": {
     "cf": "^1.1.0",
