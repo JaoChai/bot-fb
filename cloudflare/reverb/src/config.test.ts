@@ -1,3 +1,4 @@
+import type { WorkerConfig } from "cf/config";
 import { describe, expect, it } from "vitest";
 import configFn from "../cloudflare.config";
 
@@ -23,7 +24,7 @@ describe("cloudflare/reverb config", () => {
     "defaults to standby mode with exact 10 prod vars when mode=%s",
     (mode) => {
       const config = configFn({ mode, isPreview: false });
-      const { worker } = config;
+      const worker: WorkerConfig = config.worker;
       const textVars = extractTextVars(worker.env);
       const reverbExport = worker.exports?.ReverbContainer as {
         type: string;
@@ -99,7 +100,7 @@ describe("cloudflare/reverb config", () => {
 
   it("configures staging mode with exact staging container name and 8 vars", () => {
     const config = configFn({ mode: "staging", isPreview: false });
-    const { worker } = config;
+    const worker: WorkerConfig = config.worker;
     const textVars = extractTextVars(worker.env);
     const reverbExport = worker.exports?.ReverbContainer as {
       type: string;
