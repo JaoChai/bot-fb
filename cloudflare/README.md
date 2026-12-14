@@ -15,37 +15,31 @@
 
 ---
 
-## 1. Secrets และ vars ที่ต้องตั้ง (ค่าทั้งหมดผ่าน `wrangler secret put` เท่านั้น ห้ามใส่ในไฟล์)
+## 1. Secrets และ vars ที่ต้องตั้ง (ค่าลับผ่าน `cf workers secrets update` ทาง stdin เท่านั้น ห้ามใส่ในไฟล์)
 
 ### `bot-fb-backend` (และ `-staging`)
-```sh
-wrangler secret put APP_KEY                # base64:... เดิมจาก Railway
-wrangler secret put APP_URL                # https://cf-api.botjao.com (staging) / https://api.botjao.com (prod)
-wrangler secret put DB_URL                 # Neon: staging → branch cf-staging / prod → production
-wrangler secret put MHHA_ACC_DATABASE_URL  # ใส่เฉพาะ production (staging ไม่ใส่ ตาม design)
-wrangler secret put OPENROUTER_API_KEY
-wrangler secret put R2_ACCESS_KEY_ID
-wrangler secret put R2_SECRET_ACCESS_KEY
-wrangler secret put R2_BUCKET              # bot-fb-staging (staging) / bucket production
-wrangler secret put R2_ENDPOINT
-wrangler secret put REVERB_APP_ID
-wrangler secret put REVERB_APP_KEY
-wrangler secret put REVERB_APP_SECRET
-wrangler secret put FACEBOOK_APP_SECRET       # config/services.php (Graph API ของ Meta)
-wrangler secret put TELEGRAM_ALERT_WEBHOOK_SECRET  # config/services.php (webhook Telegram alert)
-```
+ส่งค่าผ่าน `stdin` แบบไม่มี `\r\n` ท้ายบรรทัด ด้วย `npx cf workers secrets update <NAME> --worker <worker> --type secret_text` (ห้ามส่งค่าลับผ่านอาร์กิวเมนต์ CLI):
+- `APP_KEY` (`base64:...` เดิมจาก Railway)
+- `APP_URL` (บน staging เก็บเป็น `secret_text`; บน production อยู่ใน `cloudflare.config.ts` แบบ `plain_text` ตาม mode)
+- `DB_URL` (Neon: staging → `cf-staging` / prod → `production` หรือ Oregon)
+- `MHHA_ACC_DATABASE_URL` (ใส่เฉพาะ production; staging ไม่ใส่ ตาม design)
+- `OPENROUTER_API_KEY`, `JINA_API_KEY` (prod), `SENTRY_LARAVEL_DSN` (prod)
+- `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `R2_ENDPOINT`, `R2_URL`
+- `REVERB_APP_ID`, `REVERB_APP_KEY`, `REVERB_APP_SECRET`
+- `FACEBOOK_APP_SECRET` (`config/services.php` Meta Graph API)
+- `TELEGRAM_ALERT_WEBHOOK_SECRET` (`config/services.php` Telegram alert webhook)
 
-### vars (ใช้ `wrangler.jsonc` `"vars"` หรือ env-specific) — ค่าที่ไม่ใช่ความลับ
+### vars (ประกาศใน `cloudflare.config.ts` แยกตาม mode) — ค่าที่ไม่ใช่ความลับ
 | var | staging | production (cutover) |
 |---|---|---|
 | `DB_CONNECTION` | `pgsql` (**บังคับ** — ค่าปริยายของ config คือ `sqlite` ถ้าไม่ตั้ง) | `pgsql` |
 | `BROADCAST_CONNECTION` | `reverb` (**บังคับ** — ค่าปริยายคือ `null` จึงไม่มี realtime) | `reverb` |
 | `QUEUE_CONNECTION` | `database` | `database` |
-| `CACHE_STORE` | `file` (**ประกาศใน `wrangler.jsonc` แล้ว** — ตัดรอบไป Neon ของ cache/rate-limit: container เดียว `max_instances: 1` ใช้ดิสก์ร่วมกันหมด (php-fpm + scheduler + queue workers) mutex ของ scheduler และควบคุม restart worker ยังล็อกที่ store `database` แยกต่างหากในโค้ดอยู่แล้ว ไม่ได้รับผล) | `file` (ค่าเดียวกัน) |
+| `CACHE_STORE` | `file` (**ประกาศใน `cloudflare.config.ts` แล้ว** — ตัดรอบไป Neon ของ cache/rate-limit: container เดียว `max_instances: 1` ใช้ดิสก์ร่วมกันหมด (php-fpm + scheduler + queue workers) mutex ของ scheduler และควบคุม restart worker ยังล็อกที่ store `database` แยกต่างหากในโค้ดอยู่แล้ว ไม่ได้รับผล) | `file` (ค่าเดียวกัน) |
 | `SESSION_DRIVER` | `cookie` (**ประกาศใน `wrangler.jsonc` แล้ว** — แอปเป็น API-only ใช้ Sanctum Bearer อยู่แล้ว ตัด query session ไป Neon ออก 100%) | `cookie` (ค่าเดียวกัน) |
-| `REGISTRATION_OPEN` | `false` (**ปิดถาวรใน `wrangler.jsonc` env.staging แล้ว ตั้งแต่รอบ 4 (2026-12-12) — ก่อนหน้านี้ไฟล์ยังเขียน `true` และ staging ถูกปิดชั่วคราวด้วย CLI `--var REGISTRATION_OPEN:false` ซึ่ง deploy ถัดไปจะอ่านค่าจากไฟล์กลับมา บัญชีทดสอบของ QA seed เข้าฐานตรงๆ แทน**) | `false` / ไม่ตั้ง (**ห้ามเปิด** — ปิดรับสมัครเป็นค่าเริ่มต้น) |
-| `DB_PERSISTENT` | `false` (ค่าเริ่มต้นใน `wrangler.jsonc` env.staging แล้ว — ทดลองรอบ 4 ใช้ connection PostgreSQL ซ้ำข้ามคำขอ HTTP (`PDO::ATTR_PERSISTENT`) โค้ดฉีดให้เฉพาะ HTTP/PHP-FPM CLI worker/scheduler ปิดเสมอ และ production vars / Railway **ห้ามใส่คีย์นี้** เวลาทดลอง DevOps ตั้ง `--var DB_PERSISTENT:true` แล้วต้องรีสตาร์ต container จนเห็น boot log `db_persistent=true`) | **ห้ามตั้ง** (คง connection ต่อคำขอตามเดิม) |
-| `FILESYSTEM_DISK` | `local` (**ชั่วคราว** — ไม่มีกุญแจ R2 ของ staging ตอนนี้ ตั้งใน `wrangler.jsonc` env.staging ไฟล์อยู่บนดิสก์ container และ**หายเมื่อ container รีสตาร์ต** ยอมรับได้เฉพาะ staging) | `r2` (**บังคับ** — boot guard ปฏิเสธค่าอื่นเมื่อ APP_ENV=production) |
+| `REGISTRATION_OPEN` | `false` (**ปิดถาวรใน `cloudflare.config.ts` โหมด staging แล้ว ตั้งแต่รอบ 4 (2026-12-12) — ก่อนหน้านี้ไฟล์ยังเขียน `true` และ staging ถูกปิดชั่วคราวด้วย CLI `--var REGISTRATION_OPEN:false` ซึ่ง deploy ถัดไปจะอ่านค่าจากไฟล์กลับมา บัญชีทดสอบของ QA seed เข้าฐานตรงๆ แทน**) | `false` / ไม่ตั้ง (**ห้ามเปิด** — ปิดรับสมัครเป็นค่าเริ่มต้น) |
+| `DB_PERSISTENT` | `false` (ค่าเริ่มต้นใน `cloudflare.config.ts` โหมด staging แล้ว — ทดลองรอบ 4 ใช้ connection PostgreSQL ซ้ำข้ามคำขอ HTTP (`PDO::ATTR_PERSISTENT`) โค้ดฉีดให้เฉพาะ HTTP/PHP-FPM CLI worker/scheduler ปิดเสมอ และ production vars / Railway **ห้ามใส่คีย์นี้** เวลาทดลอง DevOps ตั้ง `--var DB_PERSISTENT:true` แล้วต้องรีสตาร์ต container จนเห็น boot log `db_persistent=true`) | **ห้ามตั้ง** (คง connection ต่อคำขอตามเดิม) |
+| `FILESYSTEM_DISK` | `local` (**ชั่วคราว** — ไม่มีกุญแจ R2 ของ staging ตอนนี้ ตั้งใน `cloudflare.config.ts` โหมด staging ไฟล์อยู่บนดิสก์ container และ**หายเมื่อ container รีสตาร์ต** ยอมรับได้เฉพาะ staging) | `r2` (**บังคับ** — boot guard ปฏิเสธค่าอื่นเมื่อ APP_ENV=production) |
 | `CACHE_PREFIX` | `botfb_cf_staging_` | `botfb_cf_` (กันชน key กับ Railway ช่วง parallel) |
 | `APP_ENV` | `staging` | `production` |
 | `APP_DEBUG` | `true` | `false` |
@@ -59,7 +53,7 @@ wrangler secret put TELEGRAM_ALERT_WEBHOOK_SECRET  # config/services.php (webhoo
 | `ENABLE_QUEUE_WORKERS` | **`false` รอบแรก** (เปิดหลัง sanitize เสร็จ — ด้านล่าง) | `false` จนถึง Phase 5 cutover → `true` |
 | `RUN_MIGRATIONS_ON_BOOT` | `false` | `false` (migrate รันเองด้วย `wrangler` exec ตอน deploy schema) |
 
-**การ deploy ที่ตามมาด้วย vars ในไฟล์:** `CACHE_STORE` / `SESSION_DRIVER` / `REGISTRATION_OPEN` เป็นค่าฝั่ง Cloudflare เท่านั้น **ห้ามเอาไปแตะค่าเดียวกันบน Railway** (ระบบจริงใช้ Redis และคนละสถาปัตยกรรม) ทั้ง `wrangler.jsonc` ของ backend และ reverb ตั้ง `keep_vars: true` ไว้แล้ว เพื่อให้ deploy ไม่ลบ vars ที่ตั้งไว้บน dashboard (APP_ENV, DB_CONNECTION, BROADCAST_CONNECTION, REVERB_HOST ฯลฯ ซึ่งยังอยู่บน dashboard ไม่ได้อยู่ในไฟล์) — ถ้าวันหนึ่งจะย้ายทุก var เข้าไฟล์ให้ลบ keep_vars ทิ้งพร้อมกันทั้งสองตัว
+**การ deploy ด้วย `cloudflare.config.ts` (`cf 1.1.0`):** `cloudflare.config.ts` ไม่รองรับ `keep_vars` (`cf deploy` ส่ง `keepVars: false` เสมอ แต่คง `secret_text` ไว้ทั้งหมด) จึงประกาศ `plain_text` vars ทุกตัวไว้ใน `cloudflare.config.ts` ครบตาม mode แล้ว ส่วน `CACHE_STORE` / `SESSION_DRIVER` / `REGISTRATION_OPEN` เป็นค่าฝั่ง Cloudflare เท่านั้น **ห้ามเอาไปแตะค่าเดียวกันบน Railway** (ระบบจริงใช้ Redis และคนละสถาปัตยกรรม)
 
 **Staging รอบแรกต้องขึ้นด้วย `ENABLE_SCHEDULER=false` + `ENABLE_QUEUE_WORKERS=false`** จนกว่าจะล้างข้อมูล
 ตาม §3 เสร็จแล้ว จึงค่อยตั้ง `true` และ restart container ถ้า `DB_URL` ชี้ผิดไป production จะชนระบบจริงทันที
@@ -69,51 +63,58 @@ wrangler secret put TELEGRAM_ALERT_WEBHOOK_SECRET  # config/services.php (webhoo
 ส่วน `APP_ENV=production` ไม่ต้องมี sentinel ทำงานตาม flag เดิม **ห้ามสร้าง sentinel นี้บน production DB เด็ดขาด**
 
 ### `bot-fb-reverb` (และ `-staging`)
-```sh
-wrangler secret put APP_KEY
-wrangler secret put REVERB_APP_ID
-wrangler secret put REVERB_APP_KEY
-wrangler secret put REVERB_APP_SECRET
-```
+ส่งผ่าน `npx cf workers secrets update <NAME> --worker <worker> --type secret_text` (ทาง `stdin` ไม่มี `\r\n`):
+`APP_KEY`, `REVERB_APP_ID`, `REVERB_APP_KEY`, `REVERB_APP_SECRET`
 vars: `REVERB_HOST` (= โดเมนตัวเอง), `REVERB_ALLOWED_ORIGINS` (= โดเมน frontend, hostname ล้วน),
 `REVERB_SCALING_ENABLED=false` (**ปิด** — ไม่มี Redis บน Cloudflare กัน reverb พยายามต่อ Redis pub/sub),
 `CACHE_STORE=array` (**บังคับ B3** — container ของ reverb ไม่มีไฟล์ฐานข้อมูล ค่าปริยาย `database`
 ทำ Reverb crash ตอนบูต `Database file at path [.../database.sqlite] does not exist`; ใช้ cache ในหน่วยความจำ
-ได้เพราะ Worker นี้รัน container เดียว `max_instances: 1` — ประกาศไว้แล้วใน `wrangler.jsonc` ทั้ง production และ staging)
+ได้เพราะ Worker นี้รัน container เดียว `max_instances: 1` — ประกาศไว้แล้วใน `cloudflare.config.ts` ทั้ง production และ staging)
 หมายเหตุ `REVERB_SERVER`: ค่า default (`reverb`) ไม่ต้องตั้ง — ส่วน `REVERB_SERVER_HOST/PORT` ควบคุมพอร์ตภายใน container ซึ่ง Dockerfile จัดให้แล้ว
 
 ---
 
-## 2. คำสั่ง deploy
+## 2. คำสั่ง deploy และ Modes (`cf` CLI)
+
+ทุก Worker ใช้ `cloudflare.config.ts` สลับตั้งค่าตาม `-m <mode>` (หากไม่ระบุ mode จะเลือก `standby` แบบ fail-closed):
+
+| Worker | Modes ที่รองรับ | หน้าที่ |
+|---|---|---|
+| `cloudflare/backend` | `standby` *(default)*, `cutover-app`, `cutover-active`, `live`, `staging`, `staging-rehearsal` | `standby`: `pre-api`, worker OFF · `cutover-app`: URLs จริง, worker OFF · `cutover-active`: URLs จริง, worker ON · `live`: เพิ่ม `api.botjao.com` · `staging` / `staging-rehearsal` |
+| `cloudflare/frontend` | `standby` *(default)*, `live`, `staging` | `standby`: `pre-app` · `live`: เพิ่ม `www.botjao.com` · `staging`: `cf-app` |
+| `cloudflare/reverb` | `standby` *(default)*, `cutover`, `live`, `staging`, `staging-rehearsal` | `standby`: `pre-ws` · `cutover`: URLs จริง, คง `pre-ws` · `live`: เพิ่ม `ws.botjao.com` · `staging` / `staging-rehearsal` |
 
 ```sh
-# Backend — staging
+# Backend — staging / standby / cutover / triggers
 cd cloudflare/backend
-npm install
-npx wrangler deploy -e staging         # สร้าง image จาก repo root + push ขึ้น Cloudflare
-
-# Backend — production
-npx wrangler deploy
+npm ci
+npx cf deploy -m staging               # สร้าง image จาก repo root + push ขึ้น staging
+npx cf deploy -m standby               # deploy production แบบ fail-closed (default)
+npx cf workers triggers deploy -m live # ผูก custom domain api.botjao.com (S4)
 
 # Reverb
 cd ../reverb
-npm install
-npx wrangler deploy -e staging
-npx wrangler deploy
+npm ci
+npx cf deploy -m staging
+npx cf deploy -m cutover --containers-rollout immediate --durable-objects-code-update-mode immediate
+npx cf workers triggers deploy -m live # ผูก custom domain ws.botjao.com (S4)
 
-# Frontend (Task 3 — รวมใน branch นี้แล้ว)
+# Frontend (ต้อง build ../../frontend/dist และ npm run sync:headers ก่อน cf deploy)
 cd ../frontend
-npm install && npx wrangler deploy -e staging
+npm ci && npm run sync:headers
+npx cf deploy -m staging
+npx cf deploy -m standby
+npx cf workers triggers deploy -m live # ผูก custom domain www.botjao.com (S4)
 ```
 
-หมายเหตุ build: Dockerfile build จาก **root ของ repo** (`image_build_context: "../.."`) —
+หมายเหตุ build: Dockerfile build จาก **root ของ repo** (`buildContext: "../.."`) —
 `cloudflare/*/Dockerfile.dockerignore` กัน `.env` / `.git` / `frontend/` / `backend/vendor`
-หลุดเข้า image แล้ว ห้ามลบไฟล์นั้น
+หลุดเข้า image แล้ว ห้ามลบไฟล์นั้น และ `cloudflare/frontend/wrangler.config.ts` ระบุ `assetsDirectory: "../../frontend/dist"` สำหรับ Wrangler bundler ของ `cf`
 
 ### Rollout/restart หลังเปลี่ยน env หรือ secret
 เปลี่ยน env/secret แล้วต้องให้ container โหลดค่าใหม่ (supervisord + `config:cache`):
 ```sh
-npx wrangler deploy    # deploy ใหม่ = rollout ครั้งใหม่ (image เดิมถ้าไม่แก้ Dockerfile)
+npx cf deploy -m <mode> --containers-rollout immediate --durable-objects-code-update-mode immediate
 ```
 ยืนยันจาก log ว่าหลัง restart: scheduler/workers เข้าสถานะ RUNNING เฉพาะเมื่อ flag เป็น `true`
 
