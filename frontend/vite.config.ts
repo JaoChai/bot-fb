@@ -2,12 +2,50 @@ import path from "path"
 import tailwindcss from "@tailwindcss/vite"
 import react, { reactCompilerPreset } from "@vitejs/plugin-react"
 import babel from "@rolldown/plugin-babel"
-import { defineConfig } from "vite"
+import { defineConfig, type Plugin } from "vite"
+
+/**
+ * P2 (QA 2026-12-09): dns-prefetch/preconnect ใน index.html เขียนชี้ api.botjao.com
+ * ตายตัว ทำให้ build ของ staging (cf-app.botjao.com) เปิดการเชื่อมต่อล่วงหน้าไปยัง
+ * ระบบจริง จึงแทนค่า origin ของ backend ของ build นั้นตอน build แทน
+ * - ตัวแปร: VITE_API_URL ที่ build ตั้งอยู่แล้ว (แหล่งเดียวกับ import.meta.env ที่ app ใช้)
+ * - fallback: production เสมอ เพื่อให้ build ที่ไม่ได้ตั้งตัวแปร (CI, Railway ปัจจุบัน)
+ *   ได้ preconnect ไป api.botjao.com เหมือนเดิมทุกประการ
+ * - ไม่ใช้ syntax `%CONST%` ของ Vite ใน index.html เอง เพราะตัวแปรที่ไม่ได้ตั้ง
+ *   จะหลุด `%...%` ดิบลง HTML ปลั๊กอินนี้แทนค่าทุกครั้งจึงไม่มีทางหลุด
+ */
+export const DEFAULT_API_ORIGIN = "https://api.botjao.com"
+export const API_ORIGIN_MARKER = "%FRONTEND_API_ORIGIN%"
+
+export function resolveApiOrigin(env: Record<string, string | undefined>): string {
+  const apiUrl = env.VITE_API_URL?.trim()
+  if (!apiUrl) return DEFAULT_API_ORIGIN
+  try {
+    return new URL(apiUrl).origin
+  } catch {
+    return DEFAULT_API_ORIGIN
+  }
+}
+
+export function applyApiOrigin(html: string, origin: string): string {
+  return html.split(API_ORIGIN_MARKER).join(origin)
+}
+
+function apiOriginPlugin(origin: string): Plugin {
+  return {
+    name: "botjao:api-origin-for-index-html",
+    transformIndexHtml(html) {
+      return applyApiOrigin(html, origin)
+    },
+  }
+}
+
+const apiOrigin = resolveApiOrigin({ VITE_API_URL: process.env.VITE_API_URL })
 
 // https://vite.dev/config/
 export default defineConfig({
   // React Compiler via @rolldown/plugin-babel (plugin-react >= 6 no longer takes a `babel` option)
-  plugins: [tailwindcss(), react(), babel({ presets: [reactCompilerPreset()] })],
+  plugins: [apiOriginPlugin(apiOrigin), tailwindcss(), react(), babel({ presets: [reactCompilerPreset()] })],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

@@ -378,12 +378,13 @@ class ModelCapabilityService
         }
 
         try {
-            $response = Http::withHeaders([
-                'Authorization' => 'Bearer '.$this->credentials->key(),
+            $baseUrl = rtrim(config_string('services.openrouter.base_url', 'https://openrouter.ai/api/v1'), '/');
+
+            $response = Http::withHeaders(array_merge($this->credentials->authHeaders(), [
                 'HTTP-Referer' => config('app.url', 'https://botjao.com'),
-            ])
+            ]))
                 ->timeout(self::API_TIMEOUT)
-                ->get('https://openrouter.ai/api/v1/models');
+                ->get("{$baseUrl}/models");
 
             if (! $response->successful()) {
                 Log::warning('OpenRouter models API returned error', [

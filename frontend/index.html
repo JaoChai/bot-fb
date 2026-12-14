@@ -6,9 +6,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>BotJao - AI Chatbot Platform</title>
 
-    <!-- DNS Prefetch for API (production) -->
-    <link rel="dns-prefetch" href="https://api.botjao.com">
-    <link rel="preconnect" href="https://api.botjao.com" crossorigin>
+    <!-- DNS prefetch/preconnect for the backend of this build (origin resolved at build time from VITE_API_URL, fallback production — see vite.config.ts) -->
+    <link rel="dns-prefetch" href="%FRONTEND_API_ORIGIN%">
+    <link rel="preconnect" href="%FRONTEND_API_ORIGIN%" crossorigin>
 
     <!-- Fonts self-hosted via @fontsource (imported in src/main.tsx) -->
   </head>

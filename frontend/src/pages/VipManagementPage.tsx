@@ -19,7 +19,8 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { PageHeader } from '@/components/connections';
-import { Metric, BotPicker, EmptyState, ErrorState, Toolbar } from '@/components/common';
+import { Metric, BotPicker, EmptyState, ErrorState, Toolbar, BotAccessErrorPanel } from '@/components/common';
+import { getErrorMessage } from '@/lib/api';
 import type { Bot, VipCustomer } from '@/types/api';
 
 const PAGE_SIZE = 20;
@@ -115,6 +116,13 @@ export function VipManagementPage() {
 
   const botOptions = bots.map((b) => ({ id: b.id, name: b.name }));
 
+  // 403/404 on the bot load: another owner's bot or a deleted one — never
+  // render the VIP list or its actions (QA staging 2026-12).
+  const vipErrorStatus = (error as { status?: number } | null)?.status;
+  if (activeBotId && (vipErrorStatus === 403 || vipErrorStatus === 404)) {
+    return <BotAccessErrorPanel status={vipErrorStatus} />;
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -154,7 +162,7 @@ export function VipManagementPage() {
       {activeBotId && error && (
         <ErrorState
           title="เกิดข้อผิดพลาด"
-          description={String(error)}
+          description={getErrorMessage(error)}
         />
       )}
 

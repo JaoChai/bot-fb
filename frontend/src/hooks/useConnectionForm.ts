@@ -53,7 +53,7 @@ export function useConnectionForm() {
   const botIdNumber = botId ? parseInt(botId, 10) : null;
   const platformFromUrl = searchParams.get('platform') as ConnectionFormData['platform'] | null;
 
-  const { data: existingBot, isLoading: isLoadingBot } = useConnection(botIdNumber);
+  const { data: existingBot, isLoading: isLoadingBot, error: botError } = useConnection(botIdNumber);
 
   const [formData, setFormData] = useState<ConnectionFormData>({
     ...DEFAULT_FORM_DATA,
@@ -109,5 +109,6 @@ export function useConnectionForm() {
     isLoadingBot,
     isEditMode,
     botIdNumber,
+    botError,
   };
 }

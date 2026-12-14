@@ -27,6 +27,7 @@ use App\Services\SemanticCacheService;
 use App\Services\SemanticSearchService;
 use App\Services\StockInjectionService;
 use App\Services\StreamInitRetryPredisConnector;
+use App\Support\PostgresPersistentConnection;
 use App\Support\WorkerControlQueueManager;
 use Illuminate\Cache\Events\CacheFailedOver;
 use Illuminate\Cache\RateLimiting\Limit;
@@ -51,6 +52,26 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
+        // Round-4 experiment: reuse one PostgreSQL TCP+TLS connection across
+        // HTTP requests (PDO::ATTR_PERSISTENT), opt-in via DB_PERSISTENT=true.
+        // Fail-closed five-signal gate (round 4b, PM review): Cloudflare
+        // container (CLOUDFLARE_CONTAINER marker from src/index.ts) +
+        // APP_ENV=staging + real HTTP PHP-FPM (PHP_SAPI) + pgsql default
+        // connection + strict-boolean flag — ALL must hold at once. Any
+        // missing or wrong value (production/Railway even with the flag,
+        // Railway-like staging without the marker, local, CLI, non-FPM,
+        // non-pgsql, mistyped flag) disables BOTH the option and the
+        // terminating/shutdown cleanup hooks, which roll back a transaction
+        // a crashed request may have left on the reused connection so the
+        // next request never inherits it (25P02).
+        // config:cache-safe: the flag/env come from the (cached) config
+        // baked at container boot; the runtime-only signals (PHP_SAPI,
+        // getenv marker) are read live, so a CLI-time config:cache can
+        // never bake the wrong SAPI or marker into HTTP decisions.
+        if (PostgresPersistentConnection::configure($this->app->runningInConsole())) {
+            PostgresPersistentConnection::registerCleanupHooks($this->app);
+        }
+
         // Cache-layer failover visibility (2026-11-09 incident, spec item 5).
         // Wired through an `events` extension instead of boot(): package
         // providers (Telescope) read the DEFAULT cache store during their

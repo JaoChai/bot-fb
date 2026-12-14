@@ -76,6 +76,22 @@ class CheckRealtimeHealth extends Command
     {
         $connection = (string) config('queue.default');
 
+        try {
+            $database = ['ready' => (int) DB::table('jobs')
+                ->where('available_at', '<=', now()->timestamp)
+                ->count()];
+        } catch (\Throwable) {
+            $database = ['ready' => null];
+        }
+
+        // No-Redis baseline (Cloudflare): when the default connection IS the
+        // database queue, the four size() samples below would each repeat the
+        // same ready-count query. Skip them; `available_at <= now` already
+        // excludes delayed jobs and keeps sumBacklog() single-counting.
+        if ($connection === 'database') {
+            return ['database' => $database];
+        }
+
         $sizes = [];
         foreach (self::QUEUE_NAMES as $queue) {
             try {
@@ -83,14 +99,6 @@ class CheckRealtimeHealth extends Command
             } catch (\Throwable) {
                 $sizes[$queue] = null;
             }
-        }
-
-        try {
-            $database = ['ready' => (int) DB::table('jobs')
-                ->where('available_at', '<=', now()->timestamp)
-                ->count()];
-        } catch (\Throwable) {
-            $database = ['ready' => null];
         }
 
         return [

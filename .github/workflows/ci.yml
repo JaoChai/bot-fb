@@ -89,6 +89,39 @@ jobs:
           path: frontend/playwright-report
           retention-days: 7
 
+  cloudflare-workers:
+    name: Cloudflare Worker Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            cloudflare/backend/package-lock.json
+            cloudflare/reverb/package-lock.json
+            cloudflare/frontend/package-lock.json
+      - name: Test cloudflare/backend
+        working-directory: cloudflare/backend
+        run: npm ci && npm test
+      - name: Test cloudflare/reverb
+        working-directory: cloudflare/reverb
+        run: npm ci && npm test
+      - name: Test cloudflare/frontend
+        working-directory: cloudflare/frontend
+        run: npm ci && npm test
+
+  cloudflare-entrypoint:
+    name: Cloudflare Entrypoint Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run entrypoint.test.sh
+        run: bash cloudflare/backend/tests/entrypoint.test.sh
+
   post-deploy-smoke:
     name: Post-Deploy Smoke Test
     needs: [backend-tests, frontend-checks]

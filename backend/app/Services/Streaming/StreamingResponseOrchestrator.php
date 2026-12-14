@@ -40,7 +40,7 @@ class StreamingResponseOrchestrator
         private MultipleBubblesService $multipleBubbles,
         private OpenRouterCredentials $credentials,
     ) {
-        $this->openRouterBaseUrl = config('services.openrouter.base_url') ?? 'https://openrouter.ai/api/v1';
+        $this->openRouterBaseUrl = rtrim(config('services.openrouter.base_url') ?? 'https://openrouter.ai/api/v1', '/');
         $this->openRouterSiteUrl = config('services.openrouter.site_url') ?? config('app.url') ?? '';
         $this->openRouterSiteName = config('services.openrouter.site_name') ?? config('app.name') ?? '';
     }
@@ -401,6 +401,20 @@ class StreamingResponseOrchestrator
      *
      * @return string The full collected response content
      */
+    /**
+     * Headers for the Guzzle streaming request. authHeaders() rides in through the
+     * same seam as every other OpenRouter call, so X-Proxy-Secret is attached only
+     * when OPENROUTER_PROXY_SECRET is configured.
+     */
+    private function streamHeaders(): array
+    {
+        return array_merge($this->credentials->authHeaders(), [
+            'Content-Type' => 'application/json',
+            'HTTP-Referer' => $this->openRouterSiteUrl,
+            'X-Title' => $this->openRouterSiteName,
+        ]);
+    }
+
     private function streamFromOpenRouter(array $messages, string $model, ?float $temperature, ?int $maxTokens, array &$metrics, callable $onSseEvent): string
     {
         $client = new Client([
@@ -411,12 +425,7 @@ class StreamingResponseOrchestrator
         $baseUrl = $this->openRouterBaseUrl;
 
         $response = $client->post($baseUrl.'/chat/completions', [
-            'headers' => [
-                'Authorization' => 'Bearer '.$this->credentials->key(),
-                'Content-Type' => 'application/json',
-                'HTTP-Referer' => $this->openRouterSiteUrl,
-                'X-Title' => $this->openRouterSiteName,
-            ],
+            'headers' => $this->streamHeaders(),
             'json' => [
                 'model' => $model,
                 'messages' => $messages,
