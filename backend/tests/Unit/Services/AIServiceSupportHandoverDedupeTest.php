@@ -4,7 +4,9 @@ namespace Tests\Unit\Services;
 
 use App\Models\Bot;
 use App\Models\Conversation;
+use App\Models\CustomerProfile;
 use App\Models\Message;
+use App\Models\Order;
 use App\Models\User;
 use App\Services\AIService;
 use App\Services\RAGService;
@@ -325,7 +327,11 @@ class AIServiceSupportHandoverDedupeTest extends TestCase
             'support_router_model' => 'openai/gpt-6-luna-decisions',
             'support_handover_message' => self::HANDOVER_MESSAGE,
         ]);
-        $conversation = Conversation::factory()->create(['bot_id' => $bot->id]);
+        $conversation = Conversation::factory()->create([
+            'bot_id' => $bot->id,
+            'customer_profile_id' => CustomerProfile::factory()->create()->id,
+        ]);
+        Order::factory()->create(['customer_profile_id' => $conversation->customer_profile_id]);
 
         return [$bot, $conversation];
     }

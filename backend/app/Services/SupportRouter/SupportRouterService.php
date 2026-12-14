@@ -3,6 +3,7 @@
 namespace App\Services\SupportRouter;
 
 use App\Models\Bot;
+use App\Models\Order;
 use App\Services\OpenRouterCredentials;
 use App\Services\Payment\TelegramAlertBotService;
 use Illuminate\Http\Client\ConnectionException;
@@ -97,6 +98,18 @@ class SupportRouterService
         private readonly OpenRouterCredentials $credentials,
         private readonly LunaPayloadScrubber $scrubber,
     ) {}
+
+    /**
+     * GATE ก่อนซื้อ: support handover is for customers with at least one order.
+     * Pre-sale questions (even with "เคลม/ผูกบัตรแดง" wording) must be answered by
+     * the sales flow — checking this before the routing call also skips both
+     * Decisions API calls (cost + latency).
+     */
+    public function hasOrderForSupport(?int $customerProfileId): bool
+    {
+        return $customerProfileId !== null
+            && Order::where('customer_profile_id', $customerProfileId)->exists();
+    }
 
     /**
      * Headers for the Decisions pool. authHeaders() keeps the X-Proxy-Secret
