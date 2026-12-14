@@ -75,6 +75,7 @@ export default defineConfig(({ mode }) => {
   });
 
   return {
+    containers: [reverbContainer],
     worker: {
       name: workerName,
       compatibilityDate: "2026-12-09",

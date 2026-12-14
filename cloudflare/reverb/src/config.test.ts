@@ -43,6 +43,7 @@ describe("cloudflare/reverb config", () => {
 
       expect(reverbExport.type).toBe("durable-object");
       expect(reverbExport.storage).toBe("sqlite");
+      expect(config.containers).toEqual([reverbExport.container]);
       expect(reverbExport.container).toEqual({
         name: "bot-fb-reverb-reverbcontainer",
         image: { dockerfile: "./Dockerfile", buildContext: "../.." },
@@ -114,7 +115,8 @@ describe("cloudflare/reverb config", () => {
     expect(worker.observability).toEqual({ enabled: true });
     expect(worker.workersDev).toBe(true);
     expect(worker.previewUrls).toBe(true);
-    expect(reverbExport.container).toEqual({
+    expect(config.containers).toEqual([reverbExport.container]);
+      expect(reverbExport.container).toEqual({
       name: "bot-fb-reverb-staging-reverbcontainer-staging",
       image: { dockerfile: "./Dockerfile", buildContext: "../.." },
       instanceType: "lite",
