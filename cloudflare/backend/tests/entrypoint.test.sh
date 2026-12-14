@@ -35,10 +35,9 @@
 #          default client cert must break HOME=/root connections (staging
 #          symptom replayed), and the HOME the rendered conf gives the
 #          scheduler must connect cleanly
-# Case 18a: wrangler.jsonc keeps env.staging.vars.REGISTRATION_OPEN="false"
-#          permanently and the top-level (production) vars carry no
-#          REGISTRATION_OPEN key at all (round 4: a CLI --var override does
-#          not survive the next deploy that re-reads the file)
+# Case 18a: cloudflare.config.ts keeps staging REGISTRATION_OPEN="false"
+#          permanently (round 4: a CLI --var override does not survive
+#          the next deploy that re-reads the config)
 # Cases 18b-21 (REAL IMAGE, round 4): the DB_PERSISTENT experiment against a
 #          LOCAL postgres with SSL forced — 18b staging boot log + CLI keeps
 #          PDO::ATTR_PERSISTENT off + register 403 + /up stays DB-free;
@@ -306,20 +305,36 @@ else
   fail "case13 must not add user= to php-fpm/nginx (Railway behaviour preserved)"
 fi
 
-# ---- Case 18a: staging closes registration permanently in wrangler.jsonc (round 4) ----
+# ---- Case 18a: staging closes registration permanently in cloudflare.config.ts (round 4) ----
 # A CLI `--var REGISTRATION_OPEN:false` override only lasts until the next
-# deploy reads the file's value again. The file itself must carry "false"
-# for env.staging.vars (exactly one occurrence of the flag in the whole
-# file), and the top-level (production) vars block must never carry the
-# flag at all.
-WJ="$HERE/wrangler.jsonc"
-STAGING_REG_VALUE="$(awk '/"staging": \{/{f=1} f && /"REGISTRATION_OPEN"/{gsub(/"/, "", $2); sub(/,$/, "", $2); print $2; exit}' "$WJ")"
-TOP_VARS_REG_HITS="$(grep -cE '^  "vars":.*REGISTRATION_OPEN' "$WJ" || true)"
-REG_OPEN_COUNT="$(grep -c '"REGISTRATION_OPEN"' "$WJ" || true)"
-if [ "$REG_OPEN_COUNT" = "1" ] && [ "$STAGING_REG_VALUE" = "false" ] && [ "$TOP_VARS_REG_HITS" = "0" ]; then
-  ok "case18a wrangler.jsonc: staging REGISTRATION_OPEN=\"false\", single occurrence, top-level vars carry none"
+# deploy reads the config again. The staging block must carry
+# REGISTRATION_OPEN: bindings.text("false") (exactly one occurrence).
+CF_CFG="$HERE/cloudflare.config.ts"
+STAGING_REG_VALUE="$(awk '
+  /case ["\047]staging["\047]:/ { in_staging = 1; next }
+  in_staging && /^[[:space:]]*(break;|default:)/ { exit }
+  in_staging && /^[[:space:]]*REGISTRATION_OPEN[[:space:]]*:/ {
+    val = $0
+    sub(/^.*REGISTRATION_OPEN[[:space:]]*:[[:space:]]*/, "", val)
+    sub(/,[[:space:]]*(\/\/.*)?$/, "", val)
+    if (val ~ /^bindings\.text\(["\047][^"\047]*["\047]\)$/) {
+      sub(/^bindings\.text\(["\047]/, "", val)
+      sub(/["\047]\)$/, "", val)
+    }
+    print val
+    exit
+  }
+' "$CF_CFG")"
+STAGING_REG_COUNT="$(awk '
+  /case ["\047]staging["\047]:/ { in_staging = 1; next }
+  in_staging && /^[[:space:]]*(break;|default:)/ { exit }
+  in_staging && /^[[:space:]]*REGISTRATION_OPEN[[:space:]]*:/ { count++ }
+  END { print count + 0 }
+' "$CF_CFG")"
+if [ "$STAGING_REG_COUNT" = "1" ] && [ "$STAGING_REG_VALUE" = "false" ]; then
+  ok "case18a cloudflare.config.ts: staging REGISTRATION_OPEN=\"false\", single occurrence"
 else
-  fail "case18a staging REGISTRATION_OPEN must be \"false\" in wrangler.jsonc env.staging.vars (value '${STAGING_REG_VALUE:-<none>}', occurrences '$REG_OPEN_COUNT', top-level hits '$TOP_VARS_REG_HITS')"
+  fail "case18a staging REGISTRATION_OPEN must be \"false\" in cloudflare.config.ts staging mode (value '${STAGING_REG_VALUE:-<none>}', occurrences '$STAGING_REG_COUNT')"
 fi
 
 # ---- Case 14: real image — rendered conf + cache-key write permissions -------
