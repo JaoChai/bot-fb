@@ -5,6 +5,8 @@ namespace Tests\Unit\Jobs;
 use App\Jobs\ProcessAggregatedMessages;
 use App\Models\Bot;
 use App\Models\Conversation;
+use App\Models\CustomerProfile;
+use App\Models\Order;
 use App\Models\Message;
 use App\Models\MessageAggregationGroup;
 use App\Services\AIService;
@@ -59,9 +61,12 @@ class ProcessAggregatedMessagesSupportHandoverDedupeTest extends TestCase
             'support_router_model' => 'openai/gpt-6-luna-decisions',
             'support_handover_message' => 'กรุณาติดต่อทีมซัพพอร์ตที่ https://support.example.com/th ครับ',
         ]);
+        $customer = CustomerProfile::factory()->create();
+        Order::factory()->create(['customer_profile_id' => $customer->id]);
         $conversation = Conversation::factory()->line()->create([
             'bot_id' => $bot->id,
             'external_customer_id' => 'U_test',
+            'customer_profile_id' => $customer->id,
             'message_count' => 1,
             'unread_count' => 0,
             'is_handover' => false,
@@ -143,9 +148,12 @@ class ProcessAggregatedMessagesSupportHandoverDedupeTest extends TestCase
             'support_router_model' => 'openai/gpt-6-luna-decisions',
             'support_handover_message' => 'กรุณาติดต่อทีมซัพพอร์ตที่ https://support.example.com/th ครับ',
         ]);
+        $customer = CustomerProfile::factory()->create();
+        Order::factory()->create(['customer_profile_id' => $customer->id]);
         $conversation = Conversation::factory()->line()->create([
             'bot_id' => $bot->id,
             'external_customer_id' => 'U_test',
+            'customer_profile_id' => $customer->id,
             'message_count' => 1,
             'unread_count' => 0,
             'is_handover' => false,

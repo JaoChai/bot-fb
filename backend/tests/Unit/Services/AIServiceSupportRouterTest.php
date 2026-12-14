@@ -5,6 +5,8 @@ namespace Tests\Unit\Services;
 use App\Jobs\ExtractEntitiesJob;
 use App\Models\Bot;
 use App\Models\Conversation;
+use App\Models\CustomerProfile;
+use App\Models\Order;
 use App\Models\Message;
 use App\Models\User;
 use App\Services\AIService;
@@ -353,11 +355,18 @@ class AIServiceSupportRouterTest extends TestCase
         $this->assertSame(0.45, $botMessage->metadata['support_router']['kb_ctx_score']);
     }
 
-    private function makeBotWithConversation(array $botAttributes = []): array
+    private function makeBotWithConversation(array $botAttributes = [], bool $withOrder = true): array
     {
         $user = User::factory()->create();
         $bot = Bot::factory()->create(['user_id' => $user->id, 'context_window' => 10, ...$botAttributes]);
-        $conversation = Conversation::factory()->create(['bot_id' => $bot->id]);
+        $profile = CustomerProfile::factory()->create();
+        if ($withOrder) {
+            Order::factory()->create(['customer_profile_id' => $profile->id]);
+        }
+        $conversation = Conversation::factory()->create([
+            'bot_id' => $bot->id,
+            'customer_profile_id' => $profile->id,
+        ]);
 
         return [$bot, $conversation];
     }
@@ -467,5 +476,28 @@ class AIServiceSupportRouterTest extends TestCase
             'id' => 'gen-dec-123',
             'provider' => 'OpenAI',
         ];
+    }
+
+    #[Test]
+    public function test_on_mode_high_score_without_any_order_does_not_hand_over(): void
+    {
+        [$bot, $conversation] = $this->makeBotWithConversation([
+            'support_router_mode' => 'on',
+            'support_router_model' => 'openai/gpt-6-luna-decisions',
+            'support_handover_message' => 'กำลังต่อสายให้ทีมซัพพอร์ต กรุณารอสักครู่',
+        ], withOrder: false);
+        $this->seedHistory($conversation, 'ตอนนี้ผูกบัตรแล้วแดง ทางร้านเคลมไหมครับ');
+        $this->fakeDecision(0.9);
+
+        $this->mock(RAGService::class, function ($m) {
+            $m->shouldReceive('generateResponse')->once()->andReturn([
+                'content' => 'เรื่องนี้เป็นผลจากระบบของ Facebook ครับ หลังซื้อแจ้งทีมงานได้เลยครับ',
+            ]);
+        });
+
+        $result = app(AIService::class)->generateResponse($bot, 'ตอนนี้ผูกบัตรแล้วแดง ทางร้านเคลมไหมครับ', $conversation);
+
+        $this->assertNull($result['support_router'] ?? null);
+        $this->assertNotSame('กำลังต่อสายให้ทีมซัพพอร์ต กรุณารอสักครู่', $result['content']);
     }
 }

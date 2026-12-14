@@ -85,12 +85,14 @@ class AIService
         // post-sale/support message in "on" mode => reply support_handover_message +
         // Telegram alert, skip the chat model entirely. Shadow mode just records the
         // score in message metadata; off mode or any router failure = reply as today.
+        // GATE ก่อนซื้อ (seq 4580): support handover only for customers with at
+        // least one order — pre-sale questions are answered by the sales flow.
         $routerDecision = null;
-        if ($conversation !== null) {
+        if ($conversation !== null && $this->supportRouter->hasOrderForSupport($conversation->customer_profile_id)) {
             $routerDecision = ReplyPhaseTimingCollector::measure(
                 $timing,
                 'router_ms',
-                fn () => $this->supportRouter->decide($bot, $userMessage, $history, $conversation->customer_profile_id)
+                fn () => $this->supportRouter->decide($bot, $userMessage, $history)
             );
 
             if ($routerDecision !== null && $routerDecision['handover']) {

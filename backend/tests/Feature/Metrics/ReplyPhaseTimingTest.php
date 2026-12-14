@@ -5,6 +5,8 @@ namespace Tests\Feature\Metrics;
 use App\Jobs\ProcessAggregatedMessages;
 use App\Jobs\ProcessLINEWebhook;
 use App\Models\Bot;
+use App\Models\CustomerProfile;
+use App\Models\Order;
 use App\Models\BotSetting;
 use App\Models\Conversation;
 use App\Models\Message;
@@ -168,6 +170,15 @@ class ReplyPhaseTimingTest extends TestCase
     {
         $bot = $this->makeBot(28);
         $this->fakeHttp(genMs: 3000, model: 'test/primary-model', lineMs: 200);
+
+        // GATE ก่อนซื้อ (seq 4580): the support router only runs for customers
+        // with at least one order — pre-create the LINE profile + order so this
+        // timing row still records router_ms.
+        $profile = CustomerProfile::factory()->create([
+            'external_id' => 'U_user_28',
+            'channel_type' => 'line',
+        ]);
+        Order::factory()->create(['customer_profile_id' => $profile->id]);
 
         // 'สวัสดี' matches RAGIntentDetector's SIMPLE_MESSAGE_PATTERN → intent
         // decision call is skipped, so the only OpenRouter call is the primary.
