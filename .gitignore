@@ -57,7 +57,7 @@ coverage/
 # Superpowers brainstorm session files (visual companion mockups)
 .superpowers/
 
-# Private security audits — contains specific file:line vulnerabilities,
+# Private security audits â€” contains specific file:line vulnerabilities,
 # CVE references, and untested code locations. Public repo = attack roadmap.
 # Generic audit notes (e.g., sentry-alerts.md) without specific findings ARE OK.
 docs/superpowers/audits/*-master-audit.md
@@ -68,3 +68,6 @@ docs/superpowers/audits/private/
 !/CLAUDE.md
 !/.claude/CLAUDE.md
 .claude/scheduled_tasks.lock
+
+# Cloudflare CLI build output & local state
+.cloudflare/
