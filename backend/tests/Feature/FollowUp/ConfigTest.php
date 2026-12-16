@@ -123,6 +123,7 @@ class ConfigTest extends TestCase
         $this->assertNull($read(['CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL' => 'https://u:p@admin.example.com']), 'userinfo is not an origin: null');
         $this->assertSame('https://admin.example.com', $read(['CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL' => 'https://admin.example.com/']), 'a lone trailing slash is accepted and stored without it');
     }
+
     #[Test]
     public function test_decisions_model_defaults_to_luna_and_reads_env_override(): void
     {
@@ -145,5 +146,4 @@ class ConfigTest extends TestCase
     {
         $this->assertSame('https://openrouter.ai/api/v1/decisions', config('services.openrouter.decisions_url'));
     }
-
 }
