@@ -630,7 +630,7 @@ class SupportRouterServiceTest extends TestCase
             ['score', 'buying_score', 'buying_blocked', 'handover', 'mode', 'model', 'latency_ms', 'cost', 'resolved_model'],
             array_keys($decision),
         );
-        $this->assertNull($decision['resolved_model']);
+        $this->assertSame('openai/gpt-6-luna-decisions-20261006', $decision['resolved_model']);
     }
 
     #[Test]
@@ -828,7 +828,6 @@ class SupportRouterServiceTest extends TestCase
         $this->assertNull($decision);
     }
 
-
     private function makeBot(array $attributes = []): Bot
     {
         $user = User::factory()->create();
@@ -900,11 +899,11 @@ class SupportRouterServiceTest extends TestCase
      * $latestTimeout: throw a ConnectionException on the latest-only call.
      */
     private function fakeTwoKb(
-        float|null $support = 0.9,
-        float|null $buying = 0.1,
-        float|null $kbCtx = 0.45,
-        float|null $kb = 0.75,
-        string|null $resolvedModel = 'google/gemini-decision-2-20261215',
+        ?float $support = 0.9,
+        ?float $buying = 0.1,
+        ?float $kbCtx = 0.45,
+        ?float $kb = 0.75,
+        ?string $resolvedModel = 'google/gemini-decision-2-20261215',
         bool $latestTimeout = false,
     ): void {
         Http::fake([
@@ -932,6 +931,11 @@ class SupportRouterServiceTest extends TestCase
                     }
 
                     return Http::response($payload);
+                }
+
+                if ($buying === null) {
+                    // whole call failed: buying AND its kb answer are lost together
+                    return Http::response(['error' => ['message' => 'latest boom']], 500);
                 }
 
                 $answers = ['buying' => ['noul' => $buying]];
@@ -964,8 +968,6 @@ class SupportRouterServiceTest extends TestCase
             },
         ]);
     }
-
-
 
     private function kbPayload(float $noul): array
     {

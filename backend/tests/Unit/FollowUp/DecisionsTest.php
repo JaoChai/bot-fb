@@ -299,7 +299,7 @@ class DecisionsTest extends TestCase
                 ],
                 'status' => 200,
                 'connectionError' => false,
-                'expected' => ['group' => 'G2', 'confidence' => 0.87, 'declined' => 0.12, 'cost' => 0.001, 'usage' => ['input_tokens' => 123, 'output_tokens' => 45, 'cost' => 0.001]],
+                'expected' => ['group' => 'G2', 'confidence' => 0.87, 'declined' => 0.12, 'cost' => 0.001, 'resolved_model' => null, 'usage' => ['input_tokens' => 123, 'output_tokens' => 45, 'cost' => 0.001, 'resolved_model' => null]],
             ],
             'int_scores_accepted' => [
                 'body' => [
@@ -311,7 +311,7 @@ class DecisionsTest extends TestCase
                 ],
                 'status' => 200,
                 'connectionError' => false,
-                'expected' => ['group' => 'G3', 'confidence' => 1.0, 'declined' => 0.0, 'cost' => null, 'usage' => ['input_tokens' => 1, 'output_tokens' => 1, 'cost' => null]],
+                'expected' => ['group' => 'G3', 'confidence' => 1.0, 'declined' => 0.0, 'cost' => null, 'resolved_model' => null, 'usage' => ['input_tokens' => 1, 'output_tokens' => 1, 'cost' => null, 'resolved_model' => null]],
             ],
             'status_500' => ['body' => ['error' => 'boom'], 'status' => 500, 'connectionError' => false, 'expected' => null],
             'status_401' => ['body' => ['error' => 'unauthorized'], 'status' => 401, 'connectionError' => false, 'expected' => null],
@@ -654,7 +654,6 @@ class DecisionsTest extends TestCase
         $this->assertTrue($result['error']);
     }
 
-
     #[Test]
     public function test_sort_returns_resolved_model_from_response(): void
     {
@@ -714,5 +713,4 @@ class DecisionsTest extends TestCase
 
         Http::assertSent(fn (Request $request) => $request->data()['model'] === 'openai/gpt-6-luna-decisions');
     }
-
 }

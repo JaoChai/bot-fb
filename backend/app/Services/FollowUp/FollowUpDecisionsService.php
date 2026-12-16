@@ -2,6 +2,7 @@
 
 namespace App\Services\FollowUp;
 
+use App\Services\ModelCapabilityService;
 use App\Services\OpenRouterCredentials;
 use App\Support\FollowUpRedactor;
 use Illuminate\Http\Client\ConnectionException;
@@ -67,7 +68,7 @@ class FollowUpDecisionsService
         }
 
         $response = $this->post('sort', $redactedContext, [
-            'model' => config('customer_follow_up.decisions_model'),
+            'model' => $this->decisionsModel(),
             'state' => [
                 'shop' => FollowUpPrompts::shopSentence($redactedContext),
                 'known_facts' => [
@@ -116,6 +117,7 @@ class FollowUpDecisionsService
             'latency_ms' => $latencyMs,
             'cost' => $usage['cost'],
             'usage' => $usage,
+            'resolved_model' => $usage['resolved_model'],
         ];
     }
 
@@ -137,7 +139,7 @@ class FollowUpDecisionsService
         }
 
         $response = $this->post('check', $redactedContext, [
-            'model' => config('customer_follow_up.decisions_model'),
+            'model' => $this->decisionsModel(),
             'state' => [
                 'shop' => FollowUpPrompts::shopSentence($redactedContext),
                 'conversation' => array_values($redactedContext),
@@ -210,6 +212,7 @@ class FollowUpDecisionsService
             'latency_ms' => $latencyMs,
             'cost' => $usage['cost'],
             'usage' => $usage,
+            'resolved_model' => $usage['resolved_model'],
         ];
     }
 
@@ -283,19 +286,36 @@ class FollowUpDecisionsService
     /**
      * อ่าน usage จาก body — นับ token เป็น int (0 เมื่อขาด/ไม่ใช่เลข), cost ?float
      *
-     * @return array{input_tokens: int, output_tokens: int, cost: ?float}
+     * @return array{input_tokens: int, output_tokens: int, cost: ?float, resolved_model: ?string}
      */
     private function usageFrom(mixed $data): array
     {
         $usage = is_array($data) ? ($data['usage'] ?? []) : [];
         $tokens = fn (mixed $value): int => is_int($value) ? $value : (is_float($value) ? (int) $value : 0);
         $cost = is_array($usage) ? ($usage['cost'] ?? null) : null;
+        $model = is_array($data) ? ($data['model'] ?? null) : null;
 
         return [
             'input_tokens' => $tokens(is_array($usage) ? ($usage['input_tokens'] ?? null) : null),
             'output_tokens' => $tokens(is_array($usage) ? ($usage['output_tokens'] ?? null) : null),
             'cost' => is_int($cost) || is_float($cost) ? (float) $cost : null,
+            'resolved_model' => is_string($model) && $model !== '' ? $model : null,
         ];
+    }
+
+    /**
+     * โมเดลตัดสินที่ใช้จริง (RF7): env/config ที่ว่างหรือไม่ใช่ decisions model
+     * ต้องถอยไปใช้ Luna — ไม่เช่นนั้น deploy พลาดครั้งเดียวกระทบทั้ง pipeline
+     */
+    private function decisionsModel(): string
+    {
+        $model = (string) config('customer_follow_up.decisions_model', 'openai/gpt-6-luna-decisions');
+
+        if ($model === '' || ! app(ModelCapabilityService::class)->isDecisionsModel($model, configOnly: true)) {
+            return 'openai/gpt-6-luna-decisions';
+        }
+
+        return $model;
     }
 
     /** ผลลัพธ์ error ของ check() — ไม่มีวันเป็น all-clear */
@@ -309,7 +329,7 @@ class FollowUpDecisionsService
             'error' => true,
             'latency_ms' => $latencyMs,
             'cost' => null,
-            'usage' => ['input_tokens' => 0, 'output_tokens' => 0, 'cost' => null],
+            'usage' => ['input_tokens' => 0, 'output_tokens' => 0, 'cost' => null, 'resolved_model' => null],
         ];
     }
 

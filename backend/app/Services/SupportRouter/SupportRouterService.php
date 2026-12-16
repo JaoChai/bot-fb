@@ -173,17 +173,14 @@ class SupportRouterService
 
         try {
             $responses = Http::pool(function (Pool $pool) use ($headers, $historyForLuna, $kbShadow, $latestForLuna, $model, $timeout, $url) {
-                $requests = [
-                    'support' => $pool->as('support')->timeout($timeout)->withHeaders($headers)->post($url, $this->supportBody($model, $latestForLuna, $historyForLuna)),
-                    'buying' => $pool->as('buying')->timeout($timeout)->withHeaders($headers)->post($url, $this->buyingBody($model, $latestForLuna)),
+                // Exactly TWO requests, every time: the kb (LK2) questions ride
+                // inside the same calls so the shared state is sent once per call.
+                return [
+                    // Call A (context): support + kb(ctx variant)
+                    'support' => $pool->as('support')->timeout($timeout)->withHeaders($headers)->post($url, $this->supportBody($model, $latestForLuna, $historyForLuna, $kbShadow)),
+                    // Call B (latest-only): buying + kb(latest variant)
+                    'buying' => $pool->as('buying')->timeout($timeout)->withHeaders($headers)->post($url, $this->buyingBody($model, $latestForLuna, $kbShadow)),
                 ];
-
-                if ($kbShadow) {
-                    $requests['kb'] = $pool->as('kb')->timeout($timeout)->withHeaders($headers)->post($url, $this->kbBody($model, $latestForLuna));
-                    $requests['kb_ctx'] = $pool->as('kb_ctx')->timeout($timeout)->withHeaders($headers)->post($url, $this->kbCtxBody($model, $latestForLuna, $historyForLuna));
-                }
-
-                return $requests;
             });
         } catch (ConnectionException $e) {
             Log::warning('Support router: Decisions API timed out', [
@@ -228,14 +225,17 @@ class SupportRouterService
             'model' => $model,
             'latency_ms' => (int) round((microtime(true) - $startedAt) * 1000),
             'cost' => $this->costOf($responses['support'] ?? null) + $this->costOf($responses['buying'] ?? null),
+            // The "model" field echoed by the Decisions response (null when absent).
+            'resolved_model' => $this->resolvedModel($responses['support'] ?? null, $responses['buying'] ?? null),
         ];
 
         if ($kbShadow) {
             // LK2 shadow: recorded only — nothing branches on these values, a kb
-            // failure lands here as a null score and changes no key above.
-            $decision['kb_score'] = $this->kbScore($responses['kb'] ?? null, 'kb', $bot->id);
-            $decision['kb_ctx_score'] = $this->kbScore($responses['kb_ctx'] ?? null, 'kb_ctx', $bot->id);
-            $decision['cost'] += $this->costOf($responses['kb'] ?? null) + $this->costOf($responses['kb_ctx'] ?? null);
+            // answer that is missing/failed lands here as a null score and changes
+            // no key above. The ctx answer rides inside call A, the latest-only
+            // answer inside call B.
+            $decision['kb_score'] = $this->kbScore($responses['buying'] ?? null, 'kb', $bot->id);
+            $decision['kb_ctx_score'] = $this->kbScore($responses['support'] ?? null, 'kb_ctx', $bot->id);
         }
 
         if ($handover) {
@@ -253,8 +253,25 @@ class SupportRouterService
      * @param  array<int, array{sender: string, content: string}>  $history  already scrubbed
      * @return array<string, mixed>
      */
-    private function supportBody(string $model, string $latestMessage, array $history): array
+    private function supportBody(string $model, string $latestMessage, array $history, bool $kbShadow): array
     {
+        $questions = [
+            'support' => [
+                'type' => 'noul',
+                'instructions' => self::QUESTION,
+                'criteria' => ['true' => 'Yes', 'false' => 'No'],
+            ],
+        ];
+
+        if ($kbShadow) {
+            // ctx variant: the kb question is asked WITH recent_conversation
+            $questions['kb'] = [
+                'type' => 'noul',
+                'instructions' => self::KB_QUESTION,
+                'criteria' => ['true' => 'Yes', 'false' => 'No'],
+            ];
+        }
+
         return [
             'model' => $model,
             'state' => [
@@ -262,13 +279,7 @@ class SupportRouterService
                 'recent_conversation' => $this->recentConversation($history, $latestMessage),
                 'latest_customer_message' => $latestMessage,
             ],
-            'questions' => [
-                'support' => [
-                    'type' => 'noul',
-                    'instructions' => self::QUESTION,
-                    'criteria' => ['true' => 'Yes', 'false' => 'No'],
-                ],
-            ],
+            'questions' => $questions,
         ];
     }
 
@@ -278,74 +289,32 @@ class SupportRouterService
      *
      * @return array<string, mixed>
      */
-    private function buyingBody(string $model, string $latestMessage): array
+    private function buyingBody(string $model, string $latestMessage, bool $kbShadow): array
     {
-        return [
-            'model' => $model,
-            'state' => [
-                'shop' => self::SHOP_LINE,
-                'latest_customer_message' => $latestMessage,
-            ],
-            'questions' => [
-                'buying' => [
-                    'type' => 'noul',
-                    'instructions' => self::BUYING,
-                    'criteria' => ['true' => 'Yes', 'false' => 'No'],
-                ],
+        $questions = [
+            'buying' => [
+                'type' => 'noul',
+                'instructions' => self::BUYING,
+                'criteria' => ['true' => 'Yes', 'false' => 'No'],
             ],
         ];
-    }
 
-    /**
-     * KB shadow request, "kb" variant — ONLY the latest customer message, no
-     * recent_conversation (the shape the Lead measured on 2026-11-12). Same
-     * question name as the ctx variant; the answer is read from answers.kb.noul.
-     *
-     * @return array<string, mixed>
-     */
-    private function kbBody(string $model, string $latestMessage): array
-    {
+        if ($kbShadow) {
+            // latest variant: the kb question is asked WITHOUT recent_conversation
+            $questions['kb'] = [
+                'type' => 'noul',
+                'instructions' => self::KB_QUESTION,
+                'criteria' => ['true' => 'Yes', 'false' => 'No'],
+            ];
+        }
+
         return [
             'model' => $model,
             'state' => [
                 'shop' => self::SHOP_LINE,
                 'latest_customer_message' => $latestMessage,
             ],
-            'questions' => [
-                'kb' => [
-                    'type' => 'noul',
-                    'instructions' => self::KB_QUESTION,
-                    'criteria' => ['true' => 'Yes', 'false' => 'No'],
-                ],
-            ],
-        ];
-    }
-
-    /**
-     * KB shadow request, "kb_ctx" variant — same question name, the state adds
-     * the recent conversation exactly as recentConversation() builds it for the
-     * support call (last 6 messages, 300 chars each). State keys in this order:
-     * shop, latest_customer_message, recent_conversation.
-     *
-     * @param  array<int, array{sender: string, content: string}>  $history
-     * @return array<string, mixed>
-     */
-    private function kbCtxBody(string $model, string $latestMessage, array $history): array
-    {
-        return [
-            'model' => $model,
-            'state' => [
-                'shop' => self::SHOP_LINE,
-                'latest_customer_message' => $latestMessage,
-                'recent_conversation' => $this->recentConversation($history, $latestMessage),
-            ],
-            'questions' => [
-                'kb' => [
-                    'type' => 'noul',
-                    'instructions' => self::KB_QUESTION,
-                    'criteria' => ['true' => 'Yes', 'false' => 'No'],
-                ],
-            ],
+            'questions' => $questions,
         ];
     }
 
@@ -480,6 +449,25 @@ class SupportRouterService
         }
 
         return (float) ($response->json('usage.cost') ?? 0.0);
+    }
+
+    /**
+     * The "model" field from the Decisions response — call A first, call B as
+     * fallback. Null when neither response carries it (never blocks a decision).
+     */
+    private function resolvedModel(mixed $primary, mixed $fallback): ?string
+    {
+        foreach ([$primary, $fallback] as $response) {
+            if ($response instanceof Response && ! $response->failed()) {
+                $model = $response->json('model');
+
+                if (is_string($model) && $model !== '') {
+                    return $model;
+                }
+            }
+        }
+
+        return null;
     }
 
     /**

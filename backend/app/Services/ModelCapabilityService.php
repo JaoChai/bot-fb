@@ -33,15 +33,20 @@ class ModelCapabilityService
      * no free-text generation). Resolution priority: capabilities catalog/API,
      * then a pattern fallback for slugs unknown to both.
      */
-    public function isDecisionsModel(?string $modelId): bool
+    public function isDecisionsModel(?string $modelId, bool $configOnly = false): bool
     {
         if ($modelId === null || $modelId === '') {
             return false;
         }
 
-        $capabilities = $this->getCapabilities($modelId);
+        // $configOnly resolves from the config catalog + pattern fallback WITHOUT
+        // touching the OpenRouter API — used on hot paths that must not make
+        // discovery calls or log capability-guessing warnings.
+        $capabilities = $configOnly
+            ? $this->getFromConfig($modelId)
+            : $this->getCapabilities($modelId);
 
-        if (array_key_exists('is_decisions_model', $capabilities)) {
+        if ($capabilities !== null && array_key_exists('is_decisions_model', $capabilities)) {
             return (bool) $capabilities['is_decisions_model'];
         }
 

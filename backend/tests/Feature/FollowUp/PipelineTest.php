@@ -138,9 +138,9 @@ class PipelineTest extends TestCase
         $this->assertEqualsWithDelta(0.0006, (float) $row->model_cost, 0.0000001);
         $this->assertSame(
             [
-                'sort' => ['input_tokens' => 100, 'output_tokens' => 20, 'cost' => 0.0001],
+                'sort' => ['input_tokens' => 100, 'output_tokens' => 20, 'cost' => 0.0001, 'resolved_model' => null],
                 'draft' => ['input_tokens' => 50, 'output_tokens' => 12, 'cost' => 0.0002],
-                'check' => ['input_tokens' => 30, 'output_tokens' => 8, 'cost' => 0.0003],
+                'check' => ['input_tokens' => 30, 'output_tokens' => 8, 'cost' => 0.0003, 'resolved_model' => null],
             ],
             json_decode((string) $row->usage_totals, true)
         );
@@ -792,6 +792,7 @@ class PipelineTest extends TestCase
         $usage = json_decode((string) $row->usage_totals, true);
         $this->assertSame('google/gemini-decision-2-20261215', $usage['sort']['resolved_model'] ?? null);
     }
+
     #[Test]
     public function test_sort_failure_after_draft_failure_keeps_earlier_cost_and_usage(): void
     {
@@ -810,7 +811,7 @@ class PipelineTest extends TestCase
         $this->assertSame('draft_failed', $row->reason_code);
         $this->assertEqualsWithDelta(0.0001, (float) $row->model_cost, 0.0000001);
         $this->assertSame(
-            ['sort' => ['input_tokens' => 100, 'output_tokens' => 20, 'cost' => 0.0001]],
+            ['sort' => ['input_tokens' => 100, 'output_tokens' => 20, 'cost' => 0.0001, 'resolved_model' => null]],
             json_decode((string) $row->usage_totals, true)
         );
 
@@ -824,7 +825,7 @@ class PipelineTest extends TestCase
         $this->assertSame(2, $row->attempt_count);
         $this->assertEqualsWithDelta(0.0001, (float) $row->model_cost, 0.0000001);
         $this->assertSame(
-            ['sort' => ['input_tokens' => 100, 'output_tokens' => 20, 'cost' => 0.0001]],
+            ['sort' => ['input_tokens' => 100, 'output_tokens' => 20, 'cost' => 0.0001, 'resolved_model' => null]],
             json_decode((string) $row->usage_totals, true)
         );
     }
@@ -1116,9 +1117,9 @@ class PipelineTest extends TestCase
         $this->assertNull($row->model_cost);
         $this->assertSame(
             [
-                'sort' => ['input_tokens' => 11, 'output_tokens' => 3],
+                'sort' => ['input_tokens' => 11, 'output_tokens' => 3, 'resolved_model' => null],
                 'draft' => ['input_tokens' => 50, 'output_tokens' => 12],
-                'check' => ['input_tokens' => 7, 'output_tokens' => 2],
+                'check' => ['input_tokens' => 7, 'output_tokens' => 2, 'resolved_model' => null],
             ],
             json_decode((string) $row->usage_totals, true)
         );

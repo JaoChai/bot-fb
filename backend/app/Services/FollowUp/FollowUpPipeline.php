@@ -532,6 +532,11 @@ class FollowUpPipeline
             if (isset($usage['cost']) && is_numeric($usage['cost'])) {
                 $entry['cost'] = (float) $usage['cost'];
             }
+            // Decisions steps (sort/check) carry the resolved_model echoed by the
+            // API (Gemini phase 1) — pass it through verbatim, null when absent.
+            if (array_key_exists('resolved_model', $usage)) {
+                $entry['resolved_model'] = $usage['resolved_model'];
+            }
             $totals[$step] = $entry;
         }
 
