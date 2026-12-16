@@ -129,14 +129,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Wait for Railway deployment
-        run: sleep 180
-      - name: Check Backend Health
+      - name: Check Backend Health (Cloudflare)
         run: |
-          STATUS=$(curl -s -o /dev/null -w "%{http_code}" https://api.botjao.com/up)
-          echo "Backend: $STATUS"
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" https://api.botjao.com/api/health)
+          echo "Backend /api/health: $STATUS"
           [ "$STATUS" = "200" ] || exit 1
-      - name: Check Frontend Health
+      - name: Check Realtime & Queue Health
+        run: |
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" https://api.botjao.com/api/health/realtime)
+          echo "Backend /api/health/realtime: $STATUS"
+          [ "$STATUS" = "200" ] || exit 1
+      - name: Check Frontend Health (Cloudflare)
         run: |
           STATUS=$(curl -s -o /dev/null -w "%{http_code}" https://www.botjao.com/health)
           echo "Frontend: $STATUS"
