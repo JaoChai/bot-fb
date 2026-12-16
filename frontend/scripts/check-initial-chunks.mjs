@@ -1,8 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
 
-const dist = new URL('../dist/', import.meta.url).pathname
+// fileURLToPath (not .pathname) — .pathname returns "/D:/..." on Windows,
+// which fs.open mangles into "D:\\D:\\..." (ENOENT).
+const dist = fileURLToPath(new URL('../dist/', import.meta.url))
 const html = readFileSync(join(dist, 'index.html'), 'utf8')
 const initial = [...html.matchAll(/assets\/[^"]+\.js/g)].map((m) => m[0])
 let gz = 0

@@ -1,5 +1,9 @@
 import { Route } from 'lucide-react';
-import { useDecisionsModels, FALLBACK_DECISIONS_MODEL } from '@/hooks/useDecisionsModels';
+import {
+  useDecisionsModels,
+  FALLBACK_DECISIONS_MODEL,
+  FALLBACK_DECISIONS_MODELS,
+} from '@/hooks/useDecisionsModels';
 import type { ConnectionFormData } from '@/hooks/useConnectionForm';
 import { Panel } from '@/components/common';
 import {
@@ -27,14 +31,12 @@ const MODE_OPTIONS: { value: ConnectionFormData['support_router_mode']; label: s
 ];
 
 export function SupportRouterSection({ formData, handleChange }: SupportRouterSectionProps) {
-  const { data: decisionsModels, isError } = useDecisionsModels();
+  const { data: decisionsModels } = useDecisionsModels();
 
-  // Hardcoded fallback keeps Luna Decisions selectable when the API is down
-  // or returns no decisions models.
+  // The hook returns the built-in list when the API is down or returns no
+  // decisions models; this guard covers the loading state as well.
   const models =
-    isError || !decisionsModels || decisionsModels.length === 0
-      ? [FALLBACK_DECISIONS_MODEL]
-      : decisionsModels;
+    decisionsModels && decisionsModels.length > 0 ? decisionsModels : FALLBACK_DECISIONS_MODELS;
   const selectedModel = formData.support_router_model || FALLBACK_DECISIONS_MODEL.model_id;
   const selectedModelData =
     models.find((model) => model.model_id === selectedModel) ?? FALLBACK_DECISIONS_MODEL;
