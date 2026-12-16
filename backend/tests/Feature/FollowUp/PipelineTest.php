@@ -778,6 +778,21 @@ class PipelineTest extends TestCase
     }
 
     #[Test]
+    public function test_sort_usage_persists_resolved_model_from_response(): void
+    {
+        $bot = $this->seedBot();
+        $room = $this->makeRoom($bot, 'UCSF');
+        $logId = $this->makeLog($room);
+
+        $this->fakeDecisions(sortResponseExtra: ['model' => 'google/gemini-decision-2-20261215']);
+        $this->fakeWriter();
+        $this->runPrepare($logId);
+
+        $row = $this->logRow($logId);
+        $usage = json_decode((string) $row->usage_totals, true);
+        $this->assertSame('google/gemini-decision-2-20261215', $usage['sort']['resolved_model'] ?? null);
+    }
+    #[Test]
     public function test_sort_failure_after_draft_failure_keeps_earlier_cost_and_usage(): void
     {
         // model_cost สะสมทุกเส้นทาง; usage_totals คงของรอบล่าสุดที่มีขั้นรายงาน —
@@ -1741,6 +1756,7 @@ class PipelineTest extends TestCase
         ?array $check = null,
         int $sortStatus = 200,
         int $checkStatus = 200,
+        ?array $sortResponseExtra = null,
         ?array $sortUsage = null,
         ?array $checkUsage = null,
         ?\Closure $onSort = null,
@@ -1755,7 +1771,7 @@ class PipelineTest extends TestCase
         $this->fakeGeneration++;
         $generation = $this->fakeGeneration;
 
-        Http::fake(function (Request $request) use ($sortAnswer, $checkAnswer, $sortStatus, $checkStatus, $sortUsage, $checkUsage, $onSort, $generation): mixed {
+        Http::fake(function (Request $request) use ($sortAnswer, $checkAnswer, $sortStatus, $checkStatus, $sortUsage, $checkUsage, $onSort, $generation, $sortResponseExtra): mixed {
             if ($generation !== $this->fakeGeneration) {
                 return null; // stub รุ่นเก่า — ให้ stub รุ่นล่าสุดตอบ
             }
@@ -1770,7 +1786,7 @@ class PipelineTest extends TestCase
                 }
 
                 return $sortStatus === 200
-                    ? Http::response(['answers' => $sortAnswer, 'usage' => $sortUsage])
+                    ? Http::response(array_merge(['answers' => $sortAnswer, 'usage' => $sortUsage], $sortResponseExtra ?? []))
                     : Http::response([], $sortStatus);
             }
 

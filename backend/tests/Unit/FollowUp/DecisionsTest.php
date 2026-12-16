@@ -653,4 +653,66 @@ class DecisionsTest extends TestCase
         $this->assertIsArray($result);
         $this->assertTrue($result['error']);
     }
+
+
+    #[Test]
+    public function test_sort_returns_resolved_model_from_response(): void
+    {
+        $body = array_merge($this->validSortBody(), ['model' => 'google/gemini-decision-2-20261215']);
+        Http::fake([$this->url => Http::response($body, 200)]);
+        $service = app(FollowUpDecisionsService::class);
+
+        $result = $service->sort($this->context, true, false);
+
+        $this->assertNotNull($result);
+        $this->assertSame('google/gemini-decision-2-20261215', $result['resolved_model']);
+    }
+
+    #[Test]
+    public function test_sort_resolved_model_is_null_without_model_field(): void
+    {
+        Http::fake([$this->url => Http::response($this->validSortBody(), 200)]);
+        $service = app(FollowUpDecisionsService::class);
+
+        $result = $service->sort($this->context, true, false);
+
+        $this->assertNotNull($result);
+        $this->assertNull($result['resolved_model']);
+    }
+
+    #[Test]
+    public function test_check_returns_resolved_model_from_response(): void
+    {
+        $questions = FollowUpPrompts::checkQuestions();
+        $answers = [];
+        foreach (array_keys($questions) as $key) {
+            $answers[$key] = ['noul' => 0.1];
+        }
+
+        $body = array_merge([
+            'answers' => $answers,
+            'usage' => ['input_tokens' => 60, 'output_tokens' => 10, 'cost' => 0.0005],
+        ], ['model' => 'google/gemini-decision-2-20261215']);
+        Http::fake([$this->url => Http::response($body, 200)]);
+        $service = app(FollowUpDecisionsService::class);
+
+        $result = $service->check($this->context, 'G2', 'ร่างข้อความตามลูกค้า');
+
+        $this->assertFalse($result['error']);
+        $this->assertSame('google/gemini-decision-2-20261215', $result['resolved_model']);
+    }
+
+    #[Test]
+    public function test_non_decisions_model_config_falls_back_to_luna(): void
+    {
+        // RF7: env/config ที่ไม่ใช่ decisions model ต้องถอยกลับไปใช้ Luna แบบปลอดภัย
+        config(['customer_follow_up.decisions_model' => 'openai/gpt-4o-mini']);
+        Http::fake([$this->url => Http::response($this->validSortBody(), 200)]);
+        $service = app(FollowUpDecisionsService::class);
+
+        $service->sort($this->context, true, false);
+
+        Http::assertSent(fn (Request $request) => $request->data()['model'] === 'openai/gpt-6-luna-decisions');
+    }
+
 }

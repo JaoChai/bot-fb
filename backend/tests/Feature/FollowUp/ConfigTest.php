@@ -22,6 +22,7 @@ class ConfigTest extends TestCase
         'CUSTOMER_FOLLOW_UP_LINE_RESERVE',
         'CUSTOMER_FOLLOW_UP_AUTOMATIC_BOT_IDS',
         'CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL',
+        'CUSTOMER_FOLLOW_UP_DECISIONS_MODEL',
     ];
 
     /**
@@ -122,4 +123,27 @@ class ConfigTest extends TestCase
         $this->assertNull($read(['CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL' => 'https://u:p@admin.example.com']), 'userinfo is not an origin: null');
         $this->assertSame('https://admin.example.com', $read(['CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL' => 'https://admin.example.com/']), 'a lone trailing slash is accepted and stored without it');
     }
+    #[Test]
+    public function test_decisions_model_defaults_to_luna_and_reads_env_override(): void
+    {
+        $config = $this->loadConfig();
+        $this->assertSame('openai/gpt-6-luna-decisions', $config['decisions_model']);
+
+        $config = $this->loadConfig(['CUSTOMER_FOLLOW_UP_DECISIONS_MODEL' => 'google/gemini-decision-2']);
+        $this->assertSame('google/gemini-decision-2', $config['decisions_model']);
+    }
+
+    #[Test]
+    public function test_config_keeps_exactly_nineteen_keys(): void
+    {
+        $config = $this->loadConfig();
+        $this->assertCount(19, array_keys($config));
+    }
+
+    #[Test]
+    public function test_services_decisions_url_defaults_to_v1(): void
+    {
+        $this->assertSame('https://openrouter.ai/api/v1/decisions', config('services.openrouter.decisions_url'));
+    }
+
 }

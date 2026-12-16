@@ -468,4 +468,25 @@ class AIServiceSupportRouterTest extends TestCase
             'provider' => 'OpenAI',
         ];
     }
+
+
+    #[Test]
+    public function test_support_router_metadata_records_resolved_model(): void
+    {
+        [$bot, $conversation] = $this->makeBotWithConversation([
+            'support_router_mode' => 'on',
+            'support_router_model' => 'google/gemini-decision-2',
+            'support_handover_message' => 'กำลังต่อสายให้ทีมซัพพอร์ต กรุณารอสักครู่',
+        ]);
+        $userMessage = $this->seedHistory($conversation, 'บัญชีโดนแบนครับ');
+        $this->fakeDecision(0.9);
+
+        $botMessage = app(AIService::class)->generateAndSaveResponse($bot, $conversation, $userMessage);
+
+        $this->assertSame(
+            'openai/gpt-6-luna-decisions-20261006',
+            $botMessage->metadata['support_router']['resolved_model'],
+        );
+    }
+
 }
