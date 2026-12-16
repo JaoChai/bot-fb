@@ -112,6 +112,55 @@ class BotSupportRouterSettingsApiTest extends TestCase
         $response->assertStatus(422)->assertJsonValidationErrors(['support_handover_message']);
     }
 
+    public function test_support_router_accepts_gemini_decision_2_and_latest_alias(): void
+    {
+        $user = User::factory()->owner()->create();
+        $bot = Bot::factory()->create(['user_id' => $user->id]);
+
+        foreach (['google/gemini-decision-2', '~google/gemini-decision-latest'] as $model) {
+            $response = $this->actingAs($user)->putJson("/api/bots/{$bot->id}", [
+                'support_router_mode' => 'shadow',
+                'support_router_model' => $model,
+            ]);
+
+            $response->assertOk()->assertJsonPath('data.bot.support_router_model', $model);
+            $this->assertSame($model, $bot->fresh()->support_router_model);
+        }
+    }
+
+    public function test_support_router_rejects_chat_alias_model(): void
+    {
+        $user = User::factory()->owner()->create();
+        $bot = Bot::factory()->create(['user_id' => $user->id]);
+
+        $response = $this->actingAs($user)->putJson("/api/bots/{$bot->id}", [
+            'support_router_mode' => 'shadow',
+            'support_router_model' => '~openai/gpt-luna-latest',
+        ]);
+
+        $response->assertStatus(422)->assertJsonValidationErrors(['support_router_model']);
+        $this->assertNull($bot->fresh()->support_router_model);
+    }
+
+    public function test_models_endpoint_type_decisions_returns_only_decisions_models(): void
+    {
+        config(['services.openrouter.api_key' => 'test-key']);
+        Http::fake(['openrouter.ai/api/v1/models*' => Http::response(['data' => []])]);
+
+        $user = User::factory()->owner()->create();
+
+        $response = $this->actingAs($user)->getJson('/api/models?type=decisions');
+
+        $response->assertOk();
+
+        $ids = collect($response->json('data'))->pluck('model_id')->sort()->values()->all();
+        $this->assertSame([
+            'google/gemini-decision-2',
+            'openai/gpt-6-luna-decisions',
+            '~google/gemini-decision-latest',
+        ], $ids);
+    }
+
     public function test_models_endpoint_lists_decisions_model(): void
     {
         config(['services.openrouter.api_key' => 'test-key']);
