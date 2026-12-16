@@ -36,6 +36,7 @@ export default defineConfig(({ mode }) => {
         CORS_ALLOWED_ORIGINS: bindings.text(
           useLiveUrls ? "https://www.botjao.com" : "https://pre-app.botjao.com",
         ),
+        CUSTOMER_FOLLOW_UP_DECISIONS_MODEL: bindings.text("google/gemini-decision-2"),
         DB_CONNECTION: bindings.text("pgsql"),
         DB_EMULATE_PREPARES: bindings.text("true"),
         DB_PERSISTENT: bindings.text("false"),
