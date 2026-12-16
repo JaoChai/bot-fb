@@ -27,6 +27,36 @@ const LUNA_MODEL: AvailableModel = {
   source: 'config',
 };
 
+const GEMINI_MODEL: AvailableModel = {
+  model_id: 'google/gemini-decision-2',
+  name: 'Gemini Decision 2',
+  provider: 'google',
+  description: 'Decisions API only: returns probabilities for classification/routing.',
+  supports_vision: true,
+  supports_reasoning: false,
+  is_decisions_model: true,
+  context_length: 262144,
+  max_output_tokens: 0,
+  pricing_prompt: 0.1,
+  pricing_completion: 0,
+  source: 'config',
+};
+
+const GEMINI_LATEST_MODEL: AvailableModel = {
+  model_id: '~google/gemini-decision-latest',
+  name: 'Gemini Decision (latest)',
+  provider: 'google',
+  description: 'Alias that always points at the newest Gemini Decision model.',
+  supports_vision: true,
+  supports_reasoning: false,
+  is_decisions_model: true,
+  context_length: 262144,
+  max_output_tokens: 0,
+  pricing_prompt: 0.1,
+  pricing_completion: 0,
+  source: 'config',
+};
+
 function makeFormData(overrides: Partial<ConnectionFormData> = {}): ConnectionFormData {
   return {
     enabled: true,
@@ -118,11 +148,13 @@ describe('SupportRouterSection', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('lists the decisions model from the API and shows its price hint', async () => {
+  it('lists the decisions models from GET /models?type=decisions and shows the price hint', async () => {
     server.use(
       http.get(`${API_URL}/models`, ({ request }) => {
-        expect(new URL(request.url).searchParams.get('search')).toBe('decisions');
-        return HttpResponse.json({ data: [LUNA_MODEL] });
+        expect(new URL(request.url).searchParams.get('type')).toBe('decisions');
+        return HttpResponse.json({
+          data: [LUNA_MODEL, GEMINI_MODEL, GEMINI_LATEST_MODEL],
+        });
       })
     );
 
@@ -140,9 +172,47 @@ describe('SupportRouterSection', () => {
     expect(
       await screen.findByRole('option', { name: /GPT-6 Luna Decisions/ })
     ).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Gemini Decision 2/ })).toBeInTheDocument();
+    expect(
+      screen.getByRole('option', { name: /Gemini Decision \(latest\)/ })
+    ).toBeInTheDocument();
   });
 
-  it('falls back to the built-in Luna Decisions option when the API request fails', async () => {
+  it('can select the pinned Gemini Decision model and its alias from the API list', async () => {
+    server.use(
+      http.get(`${API_URL}/models`, () =>
+        HttpResponse.json({
+          data: [LUNA_MODEL, GEMINI_MODEL, GEMINI_LATEST_MODEL],
+        })
+      )
+    );
+
+    const { handleChange } = renderSection({
+      formData: makeFormData({
+        support_router_mode: 'shadow',
+        support_router_model: 'openai/gpt-6-luna-decisions',
+      }),
+    });
+    await screen.findByLabelText('โมเดล Decisions');
+
+    await openSelect('โมเดล Decisions');
+    await userEvent.click(await screen.findByRole('option', { name: /Gemini Decision 2/ }));
+    expect(handleChange).toHaveBeenCalledWith(
+      'support_router_model',
+      'google/gemini-decision-2'
+    );
+
+    await openSelect('โมเดล Decisions');
+    await userEvent.click(
+      await screen.findByRole('option', { name: /Gemini Decision \(latest\)/ })
+    );
+    expect(handleChange).toHaveBeenLastCalledWith(
+      'support_router_model',
+      '~google/gemini-decision-latest'
+    );
+  });
+
+  it('falls back to the built-in decisions list (Luna + Gemini) when the API request fails', async () => {
     server.use(http.get(`${API_URL}/models`, () => HttpResponse.json({}, { status: 500 })));
 
     renderSection({ formData: makeFormData({ support_router_mode: 'shadow' }) });
@@ -154,6 +224,10 @@ describe('SupportRouterSection', () => {
 
     expect(
       await screen.findByRole('option', { name: /GPT-6 Luna Decisions/ })
+    ).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Gemini Decision 2/ })).toBeInTheDocument();
+    expect(
+      screen.getByRole('option', { name: /Gemini Decision \(latest\)/ })
     ).toBeInTheDocument();
   });
 
