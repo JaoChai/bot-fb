@@ -12,8 +12,9 @@ class ModelController extends Controller
     public function index(Request $request, ModelCapabilityService $capabilityService): JsonResponse
     {
         $search = $request->query('search');
+        $type = $request->query('type');
 
-        $models = $capabilityService->getAvailableModels($search);
+        $models = $capabilityService->getAvailableModels($search, $type);
 
         return response()->json([
             'data' => $models,

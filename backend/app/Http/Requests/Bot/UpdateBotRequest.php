@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests\Bot;
 
+use App\Rules\DecisionsModelRule;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
@@ -25,15 +26,15 @@ class UpdateBotRequest extends FormRequest
             'default_flow_id' => ['nullable', 'exists:flows,id'],
 
             // Multi-model LLM configuration (API key now in User Settings)
-            'primary_chat_model' => ['nullable', 'string', 'max:100', 'not_regex:/-decisions$/'],
-            'fallback_chat_model' => ['nullable', 'string', 'max:100', 'not_regex:/-decisions$/'],
-            'utility_model' => ['nullable', 'string', 'max:100', 'not_regex:/-decisions$/'],
+            'primary_chat_model' => ['nullable', 'string', 'max:100', new DecisionsModelRule(false)],
+            'fallback_chat_model' => ['nullable', 'string', 'max:100', new DecisionsModelRule(false)],
+            'utility_model' => ['nullable', 'string', 'max:100', new DecisionsModelRule(false)],
             'reasoning_effort' => ['nullable', 'in:low,medium,high'],
 
             // Support Router (Luna Decisions)
             'support_router_mode' => ['sometimes', 'in:off,shadow,on'],
             'support_router_model' => [
-                'nullable', 'string', 'max:100', 'regex:/-decisions$/',
+                'nullable', 'string', 'max:100', new DecisionsModelRule(true),
                 'required_if:support_router_mode,shadow,on',
             ],
             'support_handover_message' => [
@@ -63,9 +64,6 @@ class UpdateBotRequest extends FormRequest
     public function messages(): array
     {
         return [
-            'primary_chat_model.not_regex' => 'โมเดลประเภท Decisions ใช้ตอบแชทไม่ได้ ใช้ได้เฉพาะช่องคัดแยกส่ง Support',
-            'fallback_chat_model.not_regex' => 'โมเดลประเภท Decisions ใช้ตอบแชทไม่ได้ ใช้ได้เฉพาะช่องคัดแยกส่ง Support',
-            'utility_model.not_regex' => 'โมเดลประเภท Decisions ใช้ตอบแชทไม่ได้ ใช้ได้เฉพาะช่องคัดแยกส่ง Support',
             'support_router_model.regex' => 'ช่องนี้ต้องเป็นโมเดลประเภท Decisions (ชื่อลงท้าย -decisions)',
         ];
     }
