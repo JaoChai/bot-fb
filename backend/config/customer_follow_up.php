@@ -75,7 +75,7 @@ return [
     | โมเดล Luna ฝั่งตัดสิน (sort/check) และ endpoint ของ Decisions API
     | — ใช้ URL เดิมที่ services.openrouter.decisions_url ตั้งไว้ ไม่เพิ่ม env ใหม่
     */
-    'decisions_model' => 'openai/gpt-6-luna-decisions',
+    'decisions_model' => env('CUSTOMER_FOLLOW_UP_DECISIONS_MODEL', 'openai/gpt-6-luna-decisions'),
     'decisions_url' => $services['openrouter']['decisions_url'] ?? null,
 
     /*

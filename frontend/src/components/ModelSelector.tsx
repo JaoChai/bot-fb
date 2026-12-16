@@ -1,5 +1,6 @@
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { isDecisionsModelId } from '@/lib/decisionsModel';
 
 interface ModelSelectorProps {
   label: string;
@@ -8,13 +9,14 @@ interface ModelSelectorProps {
   placeholder?: string;
 }
 
-// Backend (Update/StoreBotRequest) rejects any -decisions model in the chat
-// model fields with 422 — warn inline before it ever reaches the server.
+// Backend (Update/StoreBotRequest) rejects Decisions models — Luna
+// ("-decisions" suffix) and the Gemini Decision family — in the chat model
+// fields with 422 — warn inline before it ever reaches the server.
 const DECISIONS_MODEL_WARNING =
   'โมเดล Decisions ใช้ตอบแชทไม่ได้ — ใส่ได้เฉพาะช่องคัดแยกส่ง Support';
 
 function ModelSelector({ label, value, onChange, placeholder }: ModelSelectorProps) {
-  const isDecisionsModel = value.endsWith('-decisions');
+  const isDecisionsModel = isDecisionsModelId(value);
   return (
     <div className="space-y-2">
       <Label className="text-sm text-muted-foreground">{label}</Label>

@@ -446,6 +446,112 @@ class ModelCapabilityServiceTest extends TestCase
         $this->assertTrue(Cache::has($cacheKey));
     }
 
+    // -------------------------------------------------------------------------
+    // Decisions Model Tests (Gemini Decision phase 1)
+    // -------------------------------------------------------------------------
+
+    public function test_is_decisions_model_true_for_catalog_decisions_models(): void
+    {
+        config(['services.openrouter.api_key' => null]);
+
+        $this->assertTrue($this->service->isDecisionsModel('google/gemini-decision-2'));
+        $this->assertTrue($this->service->isDecisionsModel('~google/gemini-decision-latest'));
+        $this->assertTrue($this->service->isDecisionsModel('openai/gpt-6-luna-decisions'));
+    }
+
+    public function test_is_decisions_model_false_for_chat_models_and_null(): void
+    {
+        config(['services.openrouter.api_key' => null]);
+
+        $this->assertFalse($this->service->isDecisionsModel('~openai/gpt-luna-latest'));
+        $this->assertFalse($this->service->isDecisionsModel('~deepseek/deepseek-flash-latest'));
+        $this->assertFalse($this->service->isDecisionsModel('openai/gpt-4o-mini'));
+        $this->assertFalse($this->service->isDecisionsModel(null));
+        $this->assertFalse($this->service->isDecisionsModel(''));
+    }
+
+    public function test_is_decisions_model_regex_fallback_for_unknown_gemini_decision_slug(): void
+    {
+        config(['services.openrouter.api_key' => null]);
+
+        // Unknown to both the API list and the config catalog: pattern fallback decides.
+        $this->assertTrue($this->service->isDecisionsModel('vendor/gemini-decision-9'));
+        $this->assertTrue($this->service->isDecisionsModel('openai/gpt-7-luna-decisions'));
+        $this->assertFalse($this->service->isDecisionsModel('unknown/text-only-model'));
+    }
+
+    public function test_fetch_all_models_marks_decisions_from_modalities_query(): void
+    {
+        config(['services.openrouter.api_key' => 'test-key']);
+
+        Http::fake([
+            'openrouter.ai/api/v1/models?output_modalities=decisions' => Http::response([
+                'data' => [[
+                    'id' => 'google/gemini-decision-2-only',
+                    'name' => 'Gemini Decision 2 Only',
+                    'context_length' => 262144,
+                    'architecture' => ['output_modalities' => ['decisions'], 'modality' => 'text->text'],
+                    'pricing' => ['prompt' => '0.0000001', 'completion' => '0'],
+                ]],
+            ]),
+            'openrouter.ai/api/v1/models*' => Http::response([
+                'data' => [[
+                    'id' => 'openai/gpt-4o-mini',
+                    'name' => 'GPT-4o Mini',
+                    'context_length' => 128000,
+                    'architecture' => ['output_modalities' => ['text'], 'modality' => 'text->text'],
+                    'pricing' => ['prompt' => '0.00000015', 'completion' => '0.0000006'],
+                ]],
+            ]),
+        ]);
+
+        $models = $this->service->getAvailableModels();
+
+        $byId = collect($models)->keyBy('model_id');
+        $this->assertTrue($byId->has('openai/gpt-4o-mini'));
+        $this->assertTrue($byId->has('google/gemini-decision-2-only'));
+        $this->assertFalse($byId['openai/gpt-4o-mini']['is_decisions_model']);
+        $this->assertTrue($byId['google/gemini-decision-2-only']['is_decisions_model']);
+    }
+
+    public function test_decisions_query_failure_still_returns_config_decisions_models(): void
+    {
+        config(['services.openrouter.api_key' => 'test-key']);
+
+        // Main list succeeds but the decisions query fails: config catalog must still answer.
+        Http::fake([
+            'openrouter.ai/api/v1/models?output_modalities=decisions' => Http::response(['error' => 'boom'], 500),
+            'openrouter.ai/api/v1/models*' => Http::response(['data' => []]),
+        ]);
+
+        $decisions = $this->service->getAvailableModels(null, 'decisions');
+
+        $ids = collect($decisions)->pluck('model_id')->sort()->values()->all();
+        $this->assertSame([
+            'google/gemini-decision-2',
+            'openai/gpt-6-luna-decisions',
+            '~google/gemini-decision-latest',
+        ], $ids);
+    }
+
+    public function test_get_available_models_type_decisions_filters(): void
+    {
+        config(['services.openrouter.api_key' => null]);
+
+        $decisions = $this->service->getAvailableModels(null, 'decisions');
+
+        $ids = collect($decisions)->pluck('model_id')->sort()->values()->all();
+        $this->assertSame([
+            'google/gemini-decision-2',
+            'openai/gpt-6-luna-decisions',
+            '~google/gemini-decision-latest',
+        ], $ids);
+
+        $all = $this->service->getAvailableModels();
+        $allIds = collect($all)->pluck('model_id');
+        $this->assertTrue($allIds->contains('openai/gpt-4o-mini'));
+    }
+
     protected function tearDown(): void
     {
         try {

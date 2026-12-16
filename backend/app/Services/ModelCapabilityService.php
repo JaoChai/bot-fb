@@ -29,6 +29,33 @@ class ModelCapabilityService
     }
 
     /**
+     * Check if a model belongs to the Decisions family (classification/routing,
+     * no free-text generation). Resolution priority: capabilities catalog/API,
+     * then a pattern fallback for slugs unknown to both.
+     */
+    public function isDecisionsModel(?string $modelId, bool $configOnly = false): bool
+    {
+        if ($modelId === null || $modelId === '') {
+            return false;
+        }
+
+        // $configOnly resolves from the config catalog + pattern fallback WITHOUT
+        // touching the OpenRouter API — used on hot paths that must not make
+        // discovery calls or log capability-guessing warnings.
+        $capabilities = $configOnly
+            ? $this->getFromConfig($modelId)
+            : $this->getCapabilities($modelId);
+
+        if ($capabilities !== null && array_key_exists('is_decisions_model', $capabilities)) {
+            return (bool) $capabilities['is_decisions_model'];
+        }
+
+        // Fallback pattern for models unknown to both the API list and the config
+        // catalog (e.g. vendor/gemini-decision-9, openai/gpt-7-luna-decisions).
+        return (bool) preg_match('/(?:-decisions$|(?:^|\\/)gemini-decision(?:-|$))/i', $modelId);
+    }
+
+    /**
      * Check if a model supports vision/image input.
      */
     public function supportsVision(string $modelId): bool
@@ -157,7 +184,7 @@ class ModelCapabilityService
      * @param  string|null  $search  Filter by name, provider, or model ID
      * @return array<int, array>
      */
-    public function getAvailableModels(?string $search = null): array
+    public function getAvailableModels(?string $search = null, ?string $type = null): array
     {
         $allModels = [];
 
@@ -174,6 +201,13 @@ class ModelCapabilityService
             if (! isset($allModels[$modelId])) {
                 $allModels[$modelId] = $this->getFromConfig($modelId);
             }
+        }
+
+        // Type filter: "decisions" keeps only decisions-family models
+        if ($type === 'decisions') {
+            $allModels = array_filter($allModels, function ($model) {
+                return ($model['is_decisions_model'] ?? false) === true;
+            });
         }
 
         // Apply search filter
@@ -402,6 +436,18 @@ class ModelCapabilityService
                 $models[$parsed['model_id']] = $parsed;
             }
 
+            // Decisions family: the main /models page misses some decisions-only
+            // models, so merge the dedicated filtered query (non-throwing — a
+            // decisions-query failure falls back to the config catalog).
+            $decisionsModels = $this->doFetchDecisionsModels();
+            foreach ($decisionsModels as $id => $parsed) {
+                if (isset($models[$id])) {
+                    $models[$id]['is_decisions_model'] = true;
+                } else {
+                    $models[$id] = $parsed;
+                }
+            }
+
             Log::info('Fetched models from OpenRouter API', ['count' => count($models)]);
 
             return $models;
@@ -410,6 +456,50 @@ class ModelCapabilityService
                 'error' => $e->getMessage(),
             ]);
             throw $e; // Let circuit breaker handle it
+        }
+    }
+
+    /**
+     * Fetch the decisions-only model list from OpenRouter (cached with the main
+     * list). Never throws: on failure it returns [] and the config catalog
+     * (config/llm-models.php) still answers with is_decisions_model flags.
+     *
+     * @return array<string, array> Keyed by model_id
+     */
+    protected function doFetchDecisionsModels(): array
+    {
+        try {
+            $baseUrl = rtrim(config_string('services.openrouter.base_url', 'https://openrouter.ai/api/v1'), '/');
+
+            $response = Http::withHeaders(array_merge($this->credentials->authHeaders(), [
+                'HTTP-Referer' => config('app.url', 'https://botjao.com'),
+            ]))
+                ->timeout(self::API_TIMEOUT)
+                ->get("{$baseUrl}/models", ['output_modalities' => 'decisions']);
+
+            if (! $response->successful()) {
+                Log::warning('OpenRouter decisions models API returned error', [
+                    'status' => $response->status(),
+                ]);
+
+                return [];
+            }
+
+            $models = [];
+
+            foreach ($response->json()['data'] ?? [] as $model) {
+                $parsed = $this->parseOpenRouterModel($model);
+                $parsed['is_decisions_model'] = true;
+                $models[$parsed['model_id']] = $parsed;
+            }
+
+            return $models;
+        } catch (\Throwable $e) {
+            Log::warning('Failed to fetch decisions models from OpenRouter API', [
+                'error' => $e->getMessage(),
+            ]);
+
+            return [];
         }
     }
 
@@ -452,6 +542,7 @@ class ModelCapabilityService
             'max_output_tokens' => (int) ($architecture['max_output_tokens'] ?? $model['top_provider']['max_completion_tokens'] ?? 4096),
             'pricing_prompt' => (float) (($pricing['prompt'] ?? 0) * 1000000), // Convert to per 1M tokens
             'pricing_completion' => (float) (($pricing['completion'] ?? 0) * 1000000),
+            'is_decisions_model' => in_array('decisions', $architecture['output_modalities'] ?? [], true),
             'source' => 'api',
         ];
     }

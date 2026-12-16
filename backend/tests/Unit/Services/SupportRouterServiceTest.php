@@ -606,7 +606,9 @@ class SupportRouterServiceTest extends TestCase
     }
 
     // ------------------------------------------------------------------
-    // LK2: KB shadow measurement (config services.openrouter.support_router_kb_shadow)
+    // LK2: KB shadow measurement (config services.openrouter.support_router_kb_shadow).
+    // The KB questions ride inside the same two batched calls: the context call
+    // answers support + kb (ctx variant), the latest-only call answers buying + kb.
     // ------------------------------------------------------------------
 
     #[Test]
@@ -625,9 +627,10 @@ class SupportRouterServiceTest extends TestCase
         $this->assertNotNull($decision);
         $this->assertCount(2, Http::recorded());
         $this->assertSame(
-            ['score', 'buying_score', 'buying_blocked', 'handover', 'mode', 'model', 'latency_ms', 'cost'],
+            ['score', 'buying_score', 'buying_blocked', 'handover', 'mode', 'model', 'latency_ms', 'cost', 'resolved_model'],
             array_keys($decision),
         );
+        $this->assertSame('openai/gpt-6-luna-decisions-20261006', $decision['resolved_model']);
     }
 
     #[Test]
@@ -644,85 +647,68 @@ class SupportRouterServiceTest extends TestCase
     }
 
     #[Test]
-    public function test_kb_shadow_flag_on_sends_four_requests_and_kb_bodies_match_measured_shape(): void
+    public function test_kb_shadow_flag_on_sends_exactly_two_requests_with_merged_kb_questions(): void
     {
         $bot = $this->makeBot([
             'support_router_mode' => 'on',
-            'support_router_model' => 'openai/gpt-6-luna-decisions',
+            'support_router_model' => 'google/gemini-decision-2',
         ]);
         config(['services.openrouter.support_router_kb_shadow' => true]);
         $latest = 'BM มีสินค้าไหมครับ';
-        $this->fakeFour(0.9, 0.1, 0.75, 0.45);
+        $this->fakeTwoKb(0.9, 0.1, 0.45, 0.75);
 
         app(SupportRouterService::class)->decide($bot, $latest, $this->history());
 
         $requests = Http::recorded();
-        $this->assertCount(4, $requests);
+        $this->assertCount(2, $requests);
 
-        // --- kb variant: ONLY the latest message, no recent_conversation ---
-        $kbRequest = $requests->first(fn ($pair) => isset($pair[0]->data()['questions']['kb'])
-            && ! isset($pair[0]->data()['state']['recent_conversation']))[0];
-        $this->assertSame(self::DECISIONS_URL, $kbRequest->url());
-        $this->assertSame('Bearer test-key', $kbRequest->header('Authorization')[0]);
-        $kb = $kbRequest->data();
-        $this->assertSame('openai/gpt-6-luna-decisions', $kb['model']);
-        $this->assertSame(['shop', 'latest_customer_message'], array_keys($kb['state']));
-        $this->assertSame($this->serviceConstant('SHOP_LINE'), $kb['state']['shop']);
-        $this->assertSame($latest, $kb['state']['latest_customer_message']);
-        $this->assertSame(['kb'], array_keys($kb['questions']));
-        $this->assertSame('noul', $kb['questions']['kb']['type']);
-        $this->assertSame($this->serviceConstant('KB_QUESTION'), $kb['questions']['kb']['instructions']);
-        $this->assertSame(['true' => 'Yes', 'false' => 'No'], $kb['questions']['kb']['criteria']);
-
-        // --- kb_ctx variant: same question name, state carries recent_conversation ---
-        $kbCtxRequest = $requests->first(fn ($pair) => isset($pair[0]->data()['questions']['kb'])
-            && isset($pair[0]->data()['state']['recent_conversation']))[0];
-        $this->assertSame(self::DECISIONS_URL, $kbCtxRequest->url());
-        $kbCtx = $kbCtxRequest->data();
-        $this->assertSame('openai/gpt-6-luna-decisions', $kbCtx['model']);
-        $this->assertSame(['shop', 'latest_customer_message', 'recent_conversation'], array_keys($kbCtx['state']));
-        $this->assertSame($this->serviceConstant('SHOP_LINE'), $kbCtx['state']['shop']);
-        $this->assertSame($latest, $kbCtx['state']['latest_customer_message']);
-        $recent = $kbCtx['state']['recent_conversation'];
+        // --- context call: support + kb (ctx variant), state carries recent_conversation ---
+        $ctxRequest = $requests->first(fn ($pair) => isset($pair[0]->data()['state']['recent_conversation']))[0];
+        $this->assertSame(self::DECISIONS_URL, $ctxRequest->url());
+        $this->assertSame('Bearer test-key', $ctxRequest->header('Authorization')[0]);
+        $ctx = $ctxRequest->data();
+        $this->assertSame('google/gemini-decision-2', $ctx['model']);
+        $this->assertSame(['shop', 'recent_conversation', 'latest_customer_message'], array_keys($ctx['state']));
+        $recent = $ctx['state']['recent_conversation'];
         $this->assertCount(6, $recent);
         $this->assertSame(['from' => 'user', 'text' => 'สนใจ BM ครับ'], $recent[0]);
         $this->assertSame(['from' => 'bot', 'text' => 'ขอบคุณครับ'], $recent[5]);
-        $this->assertSame(['kb'], array_keys($kbCtx['questions']));
-        $this->assertSame('noul', $kbCtx['questions']['kb']['type']);
-        $this->assertSame($this->serviceConstant('KB_QUESTION'), $kbCtx['questions']['kb']['instructions']);
-        $this->assertSame(['true' => 'Yes', 'false' => 'No'], $kbCtx['questions']['kb']['criteria']);
+        $this->assertSame(['support', 'kb'], array_keys($ctx['questions']));
+        $this->assertSame('noul', $ctx['questions']['kb']['type']);
+        $this->assertSame($this->serviceConstant('KB_QUESTION'), $ctx['questions']['kb']['instructions']);
+        $this->assertSame(['true' => 'Yes', 'false' => 'No'], $ctx['questions']['kb']['criteria']);
+        $this->assertSame($this->serviceConstant('QUESTION'), $ctx['questions']['support']['instructions']);
 
-        // --- support and buying: still exactly one of each, same bodies as today ---
-        $supportRequests = $requests->filter(fn ($pair) => isset($pair[0]->data()['questions']['support']));
-        $buyingRequests = $requests->filter(fn ($pair) => isset($pair[0]->data()['questions']['buying']));
-        $this->assertCount(1, $supportRequests);
-        $this->assertCount(1, $buyingRequests);
-        // filter() preserves the recorded() keys, so take the first matched pair
-        $supportData = $supportRequests->first()[0]->data();
-        $this->assertSame(['shop', 'recent_conversation', 'latest_customer_message'], array_keys($supportData['state']));
-        $this->assertSame($this->serviceConstant('QUESTION'), $supportData['questions']['support']['instructions']);
-        $buyingData = $buyingRequests->first()[0]->data();
-        $this->assertSame(['shop', 'latest_customer_message'], array_keys($buyingData['state']));
-        $this->assertSame($this->serviceConstant('BUYING'), $buyingData['questions']['buying']['instructions']);
+        // --- latest-only call: buying + kb (latest variant), NO recent_conversation ---
+        $latestRequest = $requests->first(fn ($pair) => ! isset($pair[0]->data()['state']['recent_conversation']))[0];
+        $this->assertSame(self::DECISIONS_URL, $latestRequest->url());
+        $latestData = $latestRequest->data();
+        $this->assertSame(['shop', 'latest_customer_message'], array_keys($latestData['state']));
+        $this->assertSame($latest, $latestData['state']['latest_customer_message']);
+        $this->assertSame(['buying', 'kb'], array_keys($latestData['questions']));
+        $this->assertSame($this->serviceConstant('BUYING'), $latestData['questions']['buying']['instructions']);
+        $this->assertSame($this->serviceConstant('KB_QUESTION'), $latestData['questions']['kb']['instructions']);
     }
 
     #[Test]
-    public function test_kb_shadow_flag_on_returns_kb_scores_clamped_and_cost_includes_kb_calls(): void
+    public function test_kb_shadow_flag_on_returns_kb_scores_clamped_resolved_model_and_two_call_cost(): void
     {
         $bot = $this->makeBot([
             'support_router_mode' => 'shadow',
-            'support_router_model' => 'openai/gpt-6-luna-decisions',
+            'support_router_model' => 'google/gemini-decision-2',
         ]);
         config(['services.openrouter.support_router_kb_shadow' => true]);
-        $this->fakeFour(0.5, 0.2, 0.75, 1.7);
+        $this->fakeTwoKb(0.5, 0.2, 0.75, 1.7);
 
         $decision = app(SupportRouterService::class)->decide($bot, 'ราคาเท่าไหร่ครับ', $this->history());
 
         $this->assertNotNull($decision);
-        $this->assertSame(0.75, $decision['kb_score']);
-        $this->assertSame(1.0, $decision['kb_ctx_score']); // 1.7 clamped to 1.0
-        // cost = support + buying + kb + kb_ctx (0.0000639 + 0.0000021 + 0.0000031 + 0.0000041)
-        $this->assertEqualsWithDelta(0.0000639 + 0.0000021 + 0.0000031 + 0.0000041, $decision['cost'], 1e-12);
+        // kb_ctx answer travels inside call A, the kb answer inside call B
+        $this->assertSame(0.75, $decision['kb_ctx_score']);
+        $this->assertSame(1.0, $decision['kb_score']); // 1.7 clamped to 1.0
+        $this->assertSame('google/gemini-decision-2-20261215', $decision['resolved_model']);
+        // cost counts the TWO calls only (ctx 0.0000639 + latest 0.0000021)
+        $this->assertEqualsWithDelta(0.0000639 + 0.0000021, $decision['cost'], 1e-12);
         // the reply decision itself is untouched
         $this->assertSame(0.5, $decision['score']);
         $this->assertSame(0.2, $decision['buying_score']);
@@ -734,94 +720,96 @@ class SupportRouterServiceTest extends TestCase
     {
         $bot = $this->makeBot([
             'support_router_mode' => 'shadow',
-            'support_router_model' => 'openai/gpt-6-luna-decisions',
+            'support_router_model' => 'google/gemini-decision-2',
         ]);
         config(['services.openrouter.support_router_kb_shadow' => true]);
-        $this->fakeFour(0.5, 0.2, -0.5, 0.45);
+        $this->fakeTwoKb(0.5, 0.2, 0.45, -0.5);
 
         $decision = app(SupportRouterService::class)->decide($bot, 'ราคาเท่าไหร่ครับ', $this->history());
 
         $this->assertNotNull($decision);
+        $this->assertSame(0.45, $decision['kb_ctx_score']);
         $this->assertSame(0.0, $decision['kb_score']);
+    }
+
+    #[Test]
+    public function test_kb_shadow_missing_ctx_kb_answer_nulls_score_with_exactly_one_warning(): void
+    {
+        $bot = $this->makeBot([
+            'support_router_mode' => 'shadow',
+            'support_router_model' => 'google/gemini-decision-2',
+        ]);
+        config(['services.openrouter.support_router_kb_shadow' => true]);
+        Log::spy();
+        // kb_ctx === null: the context response carries ONLY answers.support
+        $this->fakeTwoKb(0.99, 0.10, null, 0.75);
+
+        $decision = app(SupportRouterService::class)->decide($bot, 'บัญชีโดนแบนครับ', $this->history());
+
+        $this->assertNotNull($decision);
+        $this->assertNull($decision['kb_ctx_score']);
+        $this->assertSame(0.75, $decision['kb_score']);
+        Log::assertSent(fn ($message, $level) => str_contains($message, 'kb_ctx') && $level === 'warning');
+        Log::assertNotSent(fn ($message, $level) => str_contains($message, '(kb)') && $level === 'warning');
+    }
+
+    #[Test]
+    public function test_latest_call_failure_nulls_buying_and_kb_handover_stays_false_resolved_from_ctx_call(): void
+    {
+        $bot = $this->makeBot([
+            'support_router_mode' => 'on',
+            'support_router_model' => 'google/gemini-decision-2',
+        ]);
+        config(['services.openrouter.support_router_kb_shadow' => true]);
+        // buying === null: the latest-only call fails with HTTP 500 (kb answer is lost with it)
+        $this->fakeTwoKb(0.99, null, 0.45, 0.75);
+
+        $decision = app(SupportRouterService::class)->decide($bot, 'บัญชีโดนแบนครับ', $this->history());
+
+        $this->assertNotNull($decision);
+        $this->assertSame(0.99, $decision['score']);
+        $this->assertNull($decision['buying_score']);
+        $this->assertNull($decision['kb_score']);
+        $this->assertFalse($decision['handover']);
+        $this->assertSame('google/gemini-decision-2-20261215', $decision['resolved_model']);
+    }
+
+    #[Test]
+    public function test_resolved_model_is_null_when_responses_have_no_model_field(): void
+    {
+        $bot = $this->makeBot([
+            'support_router_mode' => 'shadow',
+            'support_router_model' => 'google/gemini-decision-2',
+        ]);
+        config(['services.openrouter.support_router_kb_shadow' => true]);
+        $this->fakeTwoKb(0.9, 0.1, 0.45, 0.75, resolvedModel: null);
+
+        $decision = app(SupportRouterService::class)->decide($bot, 'ราคาเท่าไหร่ครับ', $this->history());
+
+        $this->assertNotNull($decision);
+        $this->assertNull($decision['resolved_model']);
+        $this->assertSame(0.9, $decision['score']);
         $this->assertSame(0.45, $decision['kb_ctx_score']);
     }
 
     #[Test]
-    public function test_kb_shadow_flag_on_kb_calls_500_both_scores_null_one_warning_each_and_decision_unchanged(): void
+    public function test_latest_call_timeout_keeps_support_decision_with_null_buying_and_kb(): void
     {
         $bot = $this->makeBot([
             'support_router_mode' => 'on',
-            'support_router_model' => 'openai/gpt-6-luna-decisions',
+            'support_router_model' => 'google/gemini-decision-2',
         ]);
-        Log::spy();
-        // ONE fake for both runs: flag-off exercises only support/buying, flag-on
-        // additionally gets HTTP 500 from both kb calls — same support/buying responses.
-        $this->fakeFour(0.99, 0.10, null, null);
-
-        $off = app(SupportRouterService::class)->decide($bot, 'บัญชีโดนแบนครับ', $this->history());
-        $this->assertSame(2, Http::recorded()->count());
-
         config(['services.openrouter.support_router_kb_shadow' => true]);
-        $on = app(SupportRouterService::class)->decide($bot, 'บัญชีโดนแบนครับ', $this->history());
-        $this->assertSame(6, Http::recorded()->count());
+        $this->fakeTwoKb(0.99, 0.10, 0.45, 0.75, latestTimeout: true);
 
-        $this->assertNotNull($off);
-        $this->assertNotNull($on);
-        $this->assertNull($on['kb_score']);
-        $this->assertNull($on['kb_ctx_score']);
-        // kb failures change nothing about the reply decision
-        $this->assertSame($off['score'], $on['score']);
-        $this->assertSame($off['buying_score'], $on['buying_score']);
-        $this->assertSame($off['handover'], $on['handover']);
-        $this->assertTrue($on['handover']); // baseline genuinely exercises the handover path
+        $decision = app(SupportRouterService::class)->decide($bot, 'บัญชีโดนแบนครับ', $this->history());
 
-        Log::shouldHaveReceived('warning')->twice()->withArgs(function (string $message, array $context) use ($bot) {
-            return in_array($message, [
-                'Support router: KB shadow check failed (kb)',
-                'Support router: KB shadow check failed (kb_ctx)',
-            ], true)
-                && $context['bot_id'] === $bot->id
-                && $context['status'] === 500;
-        });
-    }
-
-    #[Test]
-    public function test_kb_shadow_flag_on_kb_calls_timeout_both_scores_null_one_warning_each_and_decision_unchanged(): void
-    {
-        $bot = $this->makeBot([
-            'support_router_mode' => 'on',
-            'support_router_model' => 'openai/gpt-6-luna-decisions',
-        ]);
-        Log::spy();
-        $this->fakeFour(0.99, 0.10, 'timeout', 'timeout');
-
-        $off = app(SupportRouterService::class)->decide($bot, 'บัญชีโดนแบนครับ', $this->history());
-        $this->assertSame(2, Http::recorded()->count());
-
-        config(['services.openrouter.support_router_kb_shadow' => true]);
-        $on = app(SupportRouterService::class)->decide($bot, 'บัญชีโดนแบนครับ', $this->history());
-        // no request-count assertion here: with a throwing stub in the pool,
-        // Http::recorded() undercounts (infra quirk, probed) — the null scores,
-        // the two warnings and the unchanged decision are the functional proof;
-        // "flag on sends four requests" is covered by the body-shape test.
-
-        $this->assertNotNull($off);
-        $this->assertNotNull($on);
-        $this->assertNull($on['kb_score']);
-        $this->assertNull($on['kb_ctx_score']);
-        $this->assertSame($off['score'], $on['score']);
-        $this->assertSame($off['buying_score'], $on['buying_score']);
-        $this->assertSame($off['handover'], $on['handover']);
-
-        Log::shouldHaveReceived('warning')->twice()->withArgs(function (string $message, array $context) use ($bot) {
-            return in_array($message, [
-                'Support router: KB shadow check failed (kb)',
-                'Support router: KB shadow check failed (kb_ctx)',
-            ], true)
-                && $context['bot_id'] === $bot->id
-                && $context['status'] === null
-                && str_contains($context['error'], 'timed out');
-        });
+        $this->assertNotNull($decision);
+        $this->assertSame(0.99, $decision['score']);
+        $this->assertNull($decision['buying_score']);
+        $this->assertNull($decision['kb_score']);
+        $this->assertFalse($decision['handover']);
+        $this->assertSame('google/gemini-decision-2-20261215', $decision['resolved_model']);
     }
 
     #[Test]
@@ -829,10 +817,11 @@ class SupportRouterServiceTest extends TestCase
     {
         $bot = $this->makeBot([
             'support_router_mode' => 'on',
-            'support_router_model' => 'openai/gpt-6-luna-decisions',
+            'support_router_model' => 'google/gemini-decision-2',
         ]);
         config(['services.openrouter.support_router_kb_shadow' => true]);
-        $this->fakeSupportFailure(500, 0.10);
+        // support === null: the context call fails with HTTP 500 (kb_ctx answer is lost with it)
+        $this->fakeTwoKb(null, 0.10, 0.45, 0.75);
 
         $decision = app(SupportRouterService::class)->decide($bot, 'บัญชีโดนแบนครับ', $this->history());
 
@@ -902,6 +891,69 @@ class SupportRouterServiceTest extends TestCase
     }
 
     /**
+     * Fake the TWO batched Decisions calls, routed by the presence of
+     * state.recent_conversation (context call) vs the latest-only call.
+     * $support/$buying: float score, null = HTTP 500 on that call.
+     * $kbCtx/$kb: float answer for the merged kb question, null = answer key absent.
+     * $resolvedModel: the "model" field echoed back (null = field absent).
+     * $latestTimeout: throw a ConnectionException on the latest-only call.
+     */
+    private function fakeTwoKb(
+        ?float $support = 0.9,
+        ?float $buying = 0.1,
+        ?float $kbCtx = 0.45,
+        ?float $kb = 0.75,
+        ?string $resolvedModel = 'google/gemini-decision-2-20261215',
+        bool $latestTimeout = false,
+    ): void {
+        Http::fake([
+            self::DECISIONS_URL => function ($request) use ($buying, $kb, $kbCtx, $latestTimeout, $resolvedModel, $support) {
+                $data = $request->data();
+                $isContext = isset($data['state']['recent_conversation']);
+
+                if (! $isContext && $latestTimeout) {
+                    return fn () => throw new ConnectionException('cURL error 28: Operation timed out');
+                }
+
+                if ($isContext) {
+                    if ($support === null) {
+                        return Http::response(['error' => ['message' => 'ctx boom']], 500);
+                    }
+
+                    $answers = ['support' => ['noul' => $support]];
+                    if ($kbCtx !== null) {
+                        $answers['kb'] = ['noul' => $kbCtx];
+                    }
+
+                    $payload = ['answers' => $answers, 'usage' => ['cost' => 0.0000639]];
+                    if ($resolvedModel !== null) {
+                        $payload['model'] = $resolvedModel;
+                    }
+
+                    return Http::response($payload);
+                }
+
+                if ($buying === null) {
+                    // whole call failed: buying AND its kb answer are lost together
+                    return Http::response(['error' => ['message' => 'latest boom']], 500);
+                }
+
+                $answers = ['buying' => ['noul' => $buying]];
+                if ($kb !== null) {
+                    $answers['kb'] = ['noul' => $kb];
+                }
+
+                $payload = ['answers' => $answers, 'usage' => ['cost' => 0.0000021]];
+                if ($resolvedModel !== null) {
+                    $payload['model'] = $resolvedModel;
+                }
+
+                return Http::response($payload);
+            },
+        ]);
+    }
+
+    /**
      * Fake a failing support call (HTTP $supportStatus) with a succeeding buying call.
      */
     private function fakeSupportFailure(int $supportStatus, float $buying): void
@@ -915,47 +967,6 @@ class SupportRouterServiceTest extends TestCase
                 return Http::response(['error' => ['message' => 'boom']], $supportStatus);
             },
         ]);
-    }
-
-    /**
-     * Fake all four Decisions calls, routed by the question name in the request
-     * body (both kb variants share the question name "kb"; they differ only in
-     * state, so the ctx variant is told apart by state.recent_conversation).
-     * $kb / $kbCtx spec: float score, null = HTTP 500, 'timeout' = ConnectionException.
-     */
-    private function fakeFour(float $support, float $buying, float|null|string $kb, float|null|string $kbCtx): void
-    {
-        Http::fake([
-            self::DECISIONS_URL => function ($request) use ($support, $buying, $kb, $kbCtx) {
-                $data = $request->data();
-                $questions = $data['questions'] ?? [];
-
-                if (isset($questions['kb'])) {
-                    return isset($data['state']['recent_conversation'])
-                        ? $this->kbShadowResponse($kbCtx, true)
-                        : $this->kbShadowResponse($kb, false);
-                }
-
-                if (isset($questions['buying'])) {
-                    return Http::response($this->buyingPayload($buying));
-                }
-
-                return Http::response($this->decisionPayload($support));
-            },
-        ]);
-    }
-
-    private function kbShadowResponse(float|null|string $spec, bool $ctx)
-    {
-        if ($spec === 'timeout') {
-            return fn () => throw new ConnectionException('cURL error 28: Operation timed out');
-        }
-
-        if ($spec === null) {
-            return Http::response(['error' => ['message' => 'kb shadow boom']], 500);
-        }
-
-        return Http::response($ctx ? $this->kbCtxPayload($spec) : $this->kbPayload($spec));
     }
 
     private function kbPayload(float $noul): array

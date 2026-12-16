@@ -36,9 +36,9 @@ class SupportRouterScrubbingTest extends TestCase
 
     private const FIXTURE_BUYING_BODY_JSON = '{"model":"openai\\/gpt-6-luna-decisions","state":{"shop":"Online shop chat. The bot sells; human Technical Support handles anything about products already bought.","latest_customer_message":"\\u0e0b\\u0e37\\u0e49\\u0e2d\\u0e40\\u0e1f\\u0e2a\\u0e44\\u0e01\\u0e48 40 \\u0e2d\\u0e31\\u0e19\\u0e04\\u0e23\\u0e31\\u0e1a"},"questions":{"buying":{"type":"noul","instructions":"Judging ONLY the LATEST customer message: is the customer placing or continuing a NEW purchase right now? True for: naming a product or quantity to buy (\'buy 40\', \'I want 2 sets\', \'take that one\'), confirming an order (\'confirm\'), choosing a product option before paying, asking price\\/stock in order to buy now. False when the latest message reports a problem, asks for a claim\\/replacement, asks how to use something already bought, or chases support, even if the customer bought earlier.","criteria":{"true":"Yes","false":"No"}}}}';
 
-    private const FIXTURE_KB_BODY_JSON = '{"model":"openai\\/gpt-6-luna-decisions","state":{"shop":"Online shop chat. The bot sells; human Technical Support handles anything about products already bought.","latest_customer_message":"\\u0e0b\\u0e37\\u0e49\\u0e2d\\u0e40\\u0e1f\\u0e2a\\u0e44\\u0e01\\u0e48 40 \\u0e2d\\u0e31\\u0e19\\u0e04\\u0e23\\u0e31\\u0e1a"},"questions":{"kb":{"type":"noul","instructions":"Is the latest customer message a question that needs factual shop information to answer (products, prices, stock, how to use or set up, policies, warranty, documentation)? Answer No for greetings, casual talk, opinions, thanks, acknowledgements, confirmations, order placement, payment notices and short follow-ups.","criteria":{"true":"Yes","false":"No"}}}}';
+    private const FIXTURE_CTX_MERGED_BODY_JSON = '{"model":"openai\/gpt-6-luna-decisions","state":{"shop":"Online shop chat. The bot sells; human Technical Support handles anything about products already bought.","recent_conversation":[{"from":"user","text":"\u0e2a\u0e19\u0e43\u0e08 BM \u0e04\u0e23\u0e31\u0e1a"},{"from":"bot","text":"BM \u0e23\u0e32\u0e04\u0e32 1,100 \u0e04\u0e23\u0e31\u0e1a"},{"from":"user","text":"\u0e42\u0e2d\u0e19\u0e41\u0e25\u0e49\u0e27\u0e19\u0e30\u0e04\u0e23\u0e31\u0e1a"},{"from":"bot","text":"\u0e44\u0e14\u0e49\u0e23\u0e31\u0e1a\u0e41\u0e25\u0e49\u0e27\u0e04\u0e23\u0e31\u0e1a"},{"from":"user","text":"\u0e02\u0e2d\u0e1a\u0e04\u0e38\u0e13\u0e04\u0e23\u0e31\u0e1a"},{"from":"bot","text":"\u0e02\u0e2d\u0e1a\u0e04\u0e38\u0e13\u0e04\u0e23\u0e31\u0e1a"}],"latest_customer_message":"\u0e0b\u0e37\u0e49\u0e2d\u0e40\u0e1f\u0e2a\u0e44\u0e01\u0e48 40 \u0e2d\u0e31\u0e19\u0e04\u0e23\u0e31\u0e1a"},"questions":{"support":{"type":"noul","instructions":"Judging the LATEST customer message in context of the recent conversation: is this topic present? Post-sale issue that the shop\'s human Technical Support must handle: a problem with an account or product already bought (banned, locked, checkpoint, error, login fails, wrong password, limit not rising, card binding fails), technical how-to after purchase (setup, ads manager, pixel, campaigns), account credential checks, replacement\/claim, or \'support hasn\'t replied\'. Also true when the latest message continues an ongoing post-sale issue from the recent conversation (follow-up answers, pasted account credentials\/IDs\/card numbers, \'check this\').","criteria":{"true":"Yes","false":"No"}},"kb":{"type":"noul","instructions":"Is the latest customer message a question that needs factual shop information to answer (products, prices, stock, how to use or set up, policies, warranty, documentation)? Answer No for greetings, casual talk, opinions, thanks, acknowledgements, confirmations, order placement, payment notices and short follow-ups.","criteria":{"true":"Yes","false":"No"}}}}';
 
-    private const FIXTURE_KB_CTX_BODY_JSON = '{"model":"openai\\/gpt-6-luna-decisions","state":{"shop":"Online shop chat. The bot sells; human Technical Support handles anything about products already bought.","latest_customer_message":"\\u0e0b\\u0e37\\u0e49\\u0e2d\\u0e40\\u0e1f\\u0e2a\\u0e44\\u0e01\\u0e48 40 \\u0e2d\\u0e31\\u0e19\\u0e04\\u0e23\\u0e31\\u0e1a","recent_conversation":[{"from":"user","text":"\\u0e2a\\u0e19\\u0e43\\u0e08 BM \\u0e04\\u0e23\\u0e31\\u0e1a"},{"from":"bot","text":"BM \\u0e23\\u0e32\\u0e04\\u0e32 1,100 \\u0e04\\u0e23\\u0e31\\u0e1a"},{"from":"user","text":"\\u0e42\\u0e2d\\u0e19\\u0e41\\u0e25\\u0e49\\u0e27\\u0e19\\u0e30\\u0e04\\u0e23\\u0e31\\u0e1a"},{"from":"bot","text":"\\u0e44\\u0e14\\u0e49\\u0e23\\u0e31\\u0e1a\\u0e41\\u0e25\\u0e49\\u0e27\\u0e04\\u0e23\\u0e31\\u0e1a"},{"from":"user","text":"\\u0e02\\u0e2d\\u0e1a\\u0e04\\u0e38\\u0e13\\u0e04\\u0e23\\u0e31\\u0e1a"},{"from":"bot","text":"\\u0e02\\u0e2d\\u0e1a\\u0e04\\u0e38\\u0e13\\u0e04\\u0e23\\u0e31\\u0e1a"}]},"questions":{"kb":{"type":"noul","instructions":"Is the latest customer message a question that needs factual shop information to answer (products, prices, stock, how to use or set up, policies, warranty, documentation)? Answer No for greetings, casual talk, opinions, thanks, acknowledgements, confirmations, order placement, payment notices and short follow-ups.","criteria":{"true":"Yes","false":"No"}}}}';
+    private const FIXTURE_LATEST_MERGED_BODY_JSON = '{"model":"openai\/gpt-6-luna-decisions","state":{"shop":"Online shop chat. The bot sells; human Technical Support handles anything about products already bought.","latest_customer_message":"\u0e0b\u0e37\u0e49\u0e2d\u0e40\u0e1f\u0e2a\u0e44\u0e01\u0e48 40 \u0e2d\u0e31\u0e19\u0e04\u0e23\u0e31\u0e1a"},"questions":{"buying":{"type":"noul","instructions":"Judging ONLY the LATEST customer message: is the customer placing or continuing a NEW purchase right now? True for: naming a product or quantity to buy (\'buy 40\', \'I want 2 sets\', \'take that one\'), confirming an order (\'confirm\'), choosing a product option before paying, asking price\/stock in order to buy now. False when the latest message reports a problem, asks for a claim\/replacement, asks how to use something already bought, or chases support, even if the customer bought earlier.","criteria":{"true":"Yes","false":"No"}},"kb":{"type":"noul","instructions":"Is the latest customer message a question that needs factual shop information to answer (products, prices, stock, how to use or set up, policies, warranty, documentation)? Answer No for greetings, casual talk, opinions, thanks, acknowledgements, confirmations, order placement, payment notices and short follow-ups.","criteria":{"true":"Yes","false":"No"}}}}';
 
     protected function setUp(): void
     {
@@ -85,24 +85,22 @@ class SupportRouterScrubbingTest extends TestCase
         ]);
         config(['services.openrouter.support_router_kb_shadow' => true]);
 
-        $this->fakeFour(0.9, 0.1, 0.75, 0.45);
+        $this->fakeTwoKbStyle(0.9, 0.1, 0.75, 0.45);
 
         app(SupportRouterService::class)->decide($bot, $this->cleanLatest(), $this->history());
 
         $requests = Http::recorded();
-        $this->assertCount(4, $requests);
+        $this->assertCount(2, $requests);
 
-        $kb = $requests->first(fn ($pair) => isset($pair[0]->data()['questions']['kb'])
-            && ! isset($pair[0]->data()['state']['recent_conversation']))[0];
-        $kbCtx = $requests->first(fn ($pair) => isset($pair[0]->data()['questions']['kb'])
-            && isset($pair[0]->data()['state']['recent_conversation']))[0];
+        $ctx = $requests->first(fn ($pair) => isset($pair[0]->data()['state']['recent_conversation']))[0];
+        $latest = $requests->first(fn ($pair) => ! isset($pair[0]->data()['state']['recent_conversation']))[0];
 
-        $this->assertSame(self::FIXTURE_KB_BODY_JSON, json_encode($kb->data()));
-        $this->assertSame(self::FIXTURE_KB_CTX_BODY_JSON, json_encode($kbCtx->data()));
+        $this->assertSame(self::FIXTURE_CTX_MERGED_BODY_JSON, json_encode($ctx->data()));
+        $this->assertSame(self::FIXTURE_LATEST_MERGED_BODY_JSON, json_encode($latest->data()));
     }
 
     #[Test]
-    public function test_all_four_bodies_carry_placeholders_and_never_the_raw_secret(): void
+    public function test_both_merged_bodies_carry_placeholders_and_never_the_raw_secret(): void
     {
         $bot = $this->makeBot([
             'support_router_mode' => 'on',
@@ -112,7 +110,7 @@ class SupportRouterScrubbingTest extends TestCase
         $latest = 'รหัสผ่าน: FAKE-PASS-123 ครับ บัญชีผมมีปัญหา';
         $history = $this->historyWithCredentials();
 
-        $this->fakeFour(0.9, 0.1, 0.75, 0.45);
+        $this->fakeTwoKbStyle(0.9, 0.1, 0.75, 0.45);
 
         $decision = app(SupportRouterService::class)->decide($bot, $latest, $history);
 
@@ -143,7 +141,7 @@ class SupportRouterScrubbingTest extends TestCase
             }
         }
 
-        $this->assertSame(2, $latestSeen); // support + kb_ctx carry the history
+        $this->assertSame(1, $latestSeen); // only the context call carries the history
     }
 
     #[Test]
@@ -392,5 +390,35 @@ class SupportRouterScrubbingTest extends TestCase
             'id' => 'gen-dec-buy',
             'provider' => 'OpenAI',
         ];
+    }
+
+    /**
+     * Same routing as SupportRouterServiceTest::fakeTwoKb but echoes the
+     * production-shaped payloads (luna model, usage) for byte-exact fixtures.
+     */
+    private function fakeTwoKbStyle(float $support, float $buying, float $kbCtx, float $kb): void
+    {
+        Http::fake([
+            self::DECISIONS_URL => function ($request) use ($support, $buying, $kbCtx, $kb) {
+                $data = $request->data();
+                $isContext = isset($data['state']['recent_conversation']);
+
+                if ($isContext) {
+                    $answers = ['support' => ['noul' => $support], 'kb' => ['noul' => $kbCtx]];
+                    $usage = ['input_tokens' => 639, 'output_tokens' => 0, 'cost' => 0.0000639];
+                } else {
+                    $answers = ['buying' => ['noul' => $buying], 'kb' => ['noul' => $kb]];
+                    $usage = ['input_tokens' => 31, 'output_tokens' => 0, 'cost' => 0.0000021];
+                }
+
+                return Http::response([
+                    'model' => 'openai/gpt-6-luna-decisions',
+                    'answers' => $answers,
+                    'usage' => $usage,
+                    'id' => $isContext ? 'gen-dec-ctx' : 'gen-dec-latest',
+                    'provider' => 'OpenAI',
+                ]);
+            },
+        ]);
     }
 }
