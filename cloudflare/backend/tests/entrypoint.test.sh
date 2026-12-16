@@ -641,11 +641,25 @@ PHP
       fail "case18b staging container (persistent=on) did not come up in time"
     fi
 
-    # 18b-1: entrypoint boot log proves the forwarded env reached the container
-    if docker logs "$APP18B_CID" 2>&1 | grep -q 'boot: app_env=staging registration_open=false db_persistent=true'; then
+    # 18b-1: entrypoint boot log proves the forwarded env reached the container.
+    # Capture docker logs first (piping directly to `grep -q` under
+    # `set -o pipefail` can fail with SIGPIPE=141 when grep exits early) and
+    # poll briefly in case the container log driver flushes behind /up.
+    LOGS18B=""
+    boot18b_ok=0
+    for i in $(seq 1 5); do
+      LOGS18B="$(docker logs "$APP18B_CID" 2>&1 || true)"
+      if grep -qF 'boot: app_env=staging registration_open=false db_persistent=true' <<<"$LOGS18B"; then
+        boot18b_ok=1
+        break
+      fi
+      sleep 1
+    done
+    if [ "$boot18b_ok" = "1" ]; then
       ok "case18b boot log: app_env=staging registration_open=false db_persistent=true"
     else
-      fail "case18b boot log must report app_env=staging registration_open=false db_persistent=true"
+      BOOT18B_LINE="$(grep -m1 '^boot:' <<<"$LOGS18B" || true)"
+      fail "case18b boot log must report app_env=staging registration_open=false db_persistent=true (got: '${BOOT18B_LINE:-<none>}')"
     fi
 
     # 18b-2: CLI process keeps ATTR_PERSISTENT off (config:cache ran in CLI;
