@@ -1,11 +1,11 @@
 # Cloudflare Containers image for the bot-fb backend (api.botjao.com).
 # The build context is the REPOSITORY ROOT — see Dockerfile.dockerignore:
 #   docker build -f cloudflare/backend/Dockerfile -t bot-fb-backend .
-# Pinned to the PHP security release (CVE-2026-109618/109619), same as Railway.
+# Pinned to the PHP security release (CVE-2026-129289, PHP 8.4.28).
 # Diffs from backend/Dockerfile (Railway): port 8080 (the Worker forwards
 # there), tunned php-fpm/opcache for 1 GiB RAM, and an entrypoint whose
 # safety flags are fail-closed (no scheduler/workers/migrations by default).
-FROM php:8.4.27-fpm-alpine AS base
+FROM php:8.4.28-fpm-alpine AS base
 
 # Install system dependencies
 RUN apk add --no-cache \
