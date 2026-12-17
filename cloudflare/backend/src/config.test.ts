@@ -40,6 +40,7 @@ const EXPECTED_PROD_PLAIN_TEXT_KEYS = [
   "CACHE_STORE",
   "CLOUDFLARE_CONTAINER",
   "CORS_ALLOWED_ORIGINS",
+  "CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL",
   "CUSTOMER_FOLLOW_UP_DECISIONS_MODEL",
   "DB_CONNECTION",
   "DB_EMULATE_PREPARES",
@@ -191,7 +192,7 @@ describe("cloudflare/backend config", () => {
   });
 
   it.each([undefined, "standby"] as const)(
-    "defaults to fail-closed standby mode with 53 exact prod vars when mode=%s",
+    "defaults to fail-closed standby mode with 54 exact prod vars when mode=%s",
     (mode) => {
       const config = configFn({ mode, isPreview: false });
       const worker: WorkerConfig = config.worker;
@@ -210,13 +211,14 @@ describe("cloudflare/backend config", () => {
       expect(textVars.APP_DEBUG).toBe("false");
       expect(textVars.APP_URL).toBe("https://pre-api.botjao.com");
       expect(textVars.CORS_ALLOWED_ORIGINS).toBe("https://pre-app.botjao.com");
+      expect(textVars.CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL).toBe("https://pre-app.botjao.com");
       expect(textVars.SANCTUM_STATEFUL_DOMAINS).toBe("pre-app.botjao.com");
       expect(textVars.REVERB_HOST).toBe("pre-ws.botjao.com");
       expect(textVars.REVERB_ALLOWED_ORIGINS).toBe("pre-app.botjao.com");
       expect(textVars.CUSTOMER_FOLLOW_UP_DECISIONS_MODEL).toBe("google/gemini-decision-2");
 
       expect(Object.keys(textVars).sort()).toEqual([...EXPECTED_PROD_PLAIN_TEXT_KEYS].sort());
-      expect(Object.keys(textVars)).toHaveLength(53);
+      expect(Object.keys(textVars)).toHaveLength(54);
     },
   );
 
@@ -230,11 +232,12 @@ describe("cloudflare/backend config", () => {
     expect(textVars.ENABLE_QUEUE_WORKERS).toBe("false");
     expect(textVars.APP_URL).toBe("https://api.botjao.com");
     expect(textVars.CORS_ALLOWED_ORIGINS).toBe("https://www.botjao.com");
+    expect(textVars.CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL).toBe("https://www.botjao.com");
     expect(textVars.SANCTUM_STATEFUL_DOMAINS).toBe("www.botjao.com");
     expect(textVars.REVERB_HOST).toBe("ws.botjao.com");
     expect(textVars.REVERB_ALLOWED_ORIGINS).toBe("www.botjao.com");
     expect(textVars.CUSTOMER_FOLLOW_UP_DECISIONS_MODEL).toBe("google/gemini-decision-2");
-    expect(Object.keys(textVars)).toHaveLength(53);
+    expect(Object.keys(textVars)).toHaveLength(54);
   });
 
   it("configures cutover-active mode (S3b) with worker ON and pre-api domain only", () => {
@@ -247,11 +250,12 @@ describe("cloudflare/backend config", () => {
     expect(textVars.ENABLE_QUEUE_WORKERS).toBe("true");
     expect(textVars.APP_URL).toBe("https://api.botjao.com");
     expect(textVars.CORS_ALLOWED_ORIGINS).toBe("https://www.botjao.com");
+    expect(textVars.CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL).toBe("https://www.botjao.com");
     expect(textVars.SANCTUM_STATEFUL_DOMAINS).toBe("www.botjao.com");
     expect(textVars.REVERB_HOST).toBe("ws.botjao.com");
     expect(textVars.REVERB_ALLOWED_ORIGINS).toBe("www.botjao.com");
     expect(textVars.CUSTOMER_FOLLOW_UP_DECISIONS_MODEL).toBe("google/gemini-decision-2");
-    expect(Object.keys(textVars)).toHaveLength(53);
+    expect(Object.keys(textVars)).toHaveLength(54);
   });
 
   it("configures live mode (S4) with pre-api + api.botjao.com and worker ON", () => {
@@ -264,11 +268,12 @@ describe("cloudflare/backend config", () => {
     expect(textVars.ENABLE_QUEUE_WORKERS).toBe("true");
     expect(textVars.APP_URL).toBe("https://api.botjao.com");
     expect(textVars.CORS_ALLOWED_ORIGINS).toBe("https://www.botjao.com");
+    expect(textVars.CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL).toBe("https://www.botjao.com");
     expect(textVars.SANCTUM_STATEFUL_DOMAINS).toBe("www.botjao.com");
     expect(textVars.REVERB_HOST).toBe("ws.botjao.com");
     expect(textVars.REVERB_ALLOWED_ORIGINS).toBe("www.botjao.com");
     expect(textVars.CUSTOMER_FOLLOW_UP_DECISIONS_MODEL).toBe("google/gemini-decision-2");
-    expect(Object.keys(textVars)).toHaveLength(53);
+    expect(Object.keys(textVars)).toHaveLength(54);
   });
 
   it("configures staging mode with exact staging container name and 23 vars (no APP_URL)", () => {

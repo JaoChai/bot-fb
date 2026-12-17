@@ -45,6 +45,7 @@
 | `APP_DEBUG` | `true` | `false` |
 | `CLOUDFLARE_CONTAINER` | `true` | `true` |
 | `CORS_ALLOWED_ORIGINS` | `https://cf-app.botjao.com` | `https://www.botjao.com` |
+| `CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL` | ไม่ตั้ง | `https://www.botjao.com` (ใน `standby` ใช้ `https://pre-app.botjao.com` — ต้องเป็น https origin ไม่งั้น `FollowUpCapabilities` ติด `admin_url_missing` และ `customer-follow-up-scan` หยุดเงียบ) |
 | `SANCTUM_STATEFUL_DOMAINS` | `cf-app.botjao.com` | `www.botjao.com` |
 | `REVERB_HOST` | `cf-ws.botjao.com` | `ws.botjao.com` |
 | `REVERB_ALLOWED_ORIGINS` | `cf-app.botjao.com` | `www.botjao.com` |
