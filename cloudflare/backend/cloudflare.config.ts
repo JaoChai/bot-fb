@@ -19,7 +19,7 @@ export default defineConfig(({ mode }) => {
       containerName = "bot-fb-backend-backendcontainer";
       domains =
         resolvedMode === "live"
-          ? ["pre-api.botjao.com", "api.botjao.com"]
+          ? ["pre-api.botjao.com", "api.botjao.com", "ws.botjao.com"]
           : ["pre-api.botjao.com"];
       envVars = {
         APP_DEBUG: bindings.text("false"),
@@ -72,10 +72,11 @@ export default defineConfig(({ mode }) => {
         REVERB_ALLOWED_ORIGINS: bindings.text(
           useLiveUrls ? "www.botjao.com" : "pre-app.botjao.com",
         ),
-        REVERB_HOST: bindings.text(useLiveUrls ? "ws.botjao.com" : "pre-ws.botjao.com"),
-        REVERB_PORT: bindings.text("443"),
+        REVERB_HOST: bindings.text("127.0.0.1"),
+        REVERB_PORT: bindings.text("8081"),
         REVERB_SCALING_ENABLED: bindings.text("false"),
-        REVERB_SCHEME: bindings.text("https"),
+        REVERB_SCHEME: bindings.text("http"),
+        REVERB_WS_HOSTS: bindings.text(useLiveUrls ? "ws.botjao.com" : "pre-ws.botjao.com"),
         RUN_MIGRATIONS_ON_BOOT: bindings.text("false"),
         SANCTUM_STATEFUL_DOMAINS: bindings.text(
           useLiveUrls ? "www.botjao.com" : "pre-app.botjao.com",
