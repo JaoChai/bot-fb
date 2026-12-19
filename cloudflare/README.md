@@ -232,16 +232,16 @@ cd backend && ./vendor/bin/phpunit && ./vendor/bin/pint --test
 
 ---
 
-## 6. รวม Reverb เข้า `bot-fb-backend` (Staging, Cutover PR ในอนาคต และ Rollback คู่)
+## 6. รวม Reverb เข้า `bot-fb-backend` (Production Cutover และ Rollback คู่)
 
-### สถาปัตยกรรมปัจจุบัน (หลัง PR #373 — แยกการพลิกโหมด production ออกแล้ว)
+### สถาปัตยกรรมและสถานะโหมด (หลัง PR cutover นี้ merge)
 - `supervisord` ใน container `bot-fb-backend` รัน `php artisan reverb:start --host=0.0.0.0 --port=8081 --no-interaction` (`user=www-data`, `HOME="/tmp"`, `stopwaitsecs=15`)
-- **โหมด production (`standby`, `cutover-app`, `cutover-active`, `live`):** คงค่า `domains`, `REVERB_HOST`, `REVERB_PORT="443"`, `REVERB_SCHEME="https"` เหมือน `ccc01664` ทุกค่า และ **ไม่ตั้ง `REVERB_WS_HOSTS`**
-  - จึง merge PR #373 หรือ deploy backend เพื่อเรื่องอื่นได้โดย **ไม่ย้าย `ws.botjao.com` และไม่เปลี่ยนปลายทาง broadcast** (Reverb บน `:8081` รันว่างไว้เฉย ๆ และ route WS ยังไม่ทำงาน)
-- **โหมด `staging` / `staging-rehearsal`:** ใช้ loopback `http://127.0.0.1:8081` (`REVERB_HOST=127.0.0.1`, `REVERB_PORT=8081`, `REVERB_SCHEME=http`), ตั้ง `REVERB_WS_HOSTS="cf-ws.botjao.com"`, และผูกโดเมน `cf-ws.botjao.com`
+- **ทุกโหมด production (`standby`, `cutover-app`, `cutover-active`, `live`)** ตั้ง `REVERB_HOST="127.0.0.1"`, `REVERB_PORT="8081"`, `REVERB_SCHEME="http"` และตั้ง `REVERB_WS_HOSTS` แล้ว (`pre-ws.botjao.com` ใน `standby`, `ws.botjao.com` ใน `cutover-app`/`cutover-active`/`live`); โหมด `live` ผูก `ws.botjao.com` เข้า `bot-fb-backend`
+  - **⚠️ คำเตือนสำคัญ:** หลัง PR นี้ merge แล้ว **ห้ามรัน `npm run deploy` (`cf deploy -m standby`) หรือ deploy `bot-fb-backend` โหมดใดนอกลำดับ cutover** เพราะจะสลับ backend ไปยิง loopback (`127.0.0.1:8081`) ขณะที่เบราว์เซอร์ยังเชื่อมต่อ `bot-fb-reverb` ทำให้ realtime เงียบทันที และ **หลัง cutover เสร็จแล้วให้ deploy backend ได้เฉพาะ `-m live` เท่านั้น**
+- **โหมด `staging` / `staging-rehearsal`:** ใช้ loopback `http://127.0.0.1:8081` (`REVERB_WS_HOSTS="cf-ws.botjao.com"`, โดเมน `cf-ws.botjao.com`)
   - โดเมน WS: อนุญาตเฉพาะ `GET /app/<key>` + `Upgrade: websocket` → `getTcpPort(8081)` (ห้าม `%`, `.`, `..`, nested slash)
   - `/apps/*` และ path อื่นบนโดเมน WS → `404`, `GET /app/<key>` ไม่มี `Upgrade: websocket` → `426` (ปฏิเสธที่ Worker edge ก่อนปลุก DO และเช็กซ้ำใน DO)
-  - โดเมน API → พอร์ต `8080` เท่านั้น
+  - โดเมน API → พอร์ต `8080` เท่านั้น (ต้องไม่หลุด `/app/<key>`)
 - โหมด `staging` **ไม่มี cron trigger** (`triggers === undefined`) และต้องลบทรัพยากร staging (`bot-fb-backend-staging`, `bot-fb-frontend-staging`, `cf-api`/`cf-ws`/`cf-app`) หลัง QA PASS
 
 ### ค่าโหมด Production (PR cutover แบบ draft — ห้าม merge/deploy จนกว่าเจ้านายอนุมัติแยก)
@@ -254,28 +254,69 @@ cd backend && ./vendor/bin/phpunit && ./vendor/bin/pint --test
 | `cutover-active` | `["pre-api.botjao.com"]` | `"127.0.0.1"` | `"8081"` | `"http"` | `"ws.botjao.com"` |
 | `live` | `["pre-api.botjao.com", "api.botjao.com", "ws.botjao.com"]` | `"127.0.0.1"` | `"8081"` | `"http"` | `"ws.botjao.com"` |
 
+### ผลซ้อมย้ายโดเมนข้าม Worker (S1 Rehearsal, `2026-12-19`)
+ซ้อมจริงบน Worker ทดสอบ 2 ตัว (`cf-domain-rehearsal-a` / `-b`) และโดเมนทิ้ง `cf-domain-rehearsal.botjao.com` (ยิง HTTP ตรวจทุก 1 วินาที แล้วลบทุกอย่างทิ้ง):
+- **`cf workers triggers deploy -m standby` (`domains: []`) ไม่ได้ปลด custom domain ออกทันที** — Worker เดิมยังตอบ `200` ตลอดช่วง `6.9s` (ขาไป) และ `3.8s` (ขากลับ)
+- **`cf deploy -m live` / `cf workers triggers deploy -m live` ย้าย custom domain ข้าม Worker แบบ atomic ด้วยช่องว่าง HTTP = `0` วินาที** (ไม่มี request ล้มที่ความละเอียด 1 วินาที: ขาไป `A→B` สลับ `09:33:22.968Z A|200 → 09:33:24.065Z B|200`, ขากลับ `B→A` สลับ `09:33:42.164Z B|200 → 09:33:43.231Z A|200`)
+- *หมายเหตุ:* ตอน cutover จริง active WebSocket บน `bot-fb-reverb` จะถูกตัดตอน edge ย้ายแล้ว `pusher-js` ต้อง reconnect เอง รวมถึงอาจมีเวลารอ container rollout หาก image เปลี่ยน จึงยังต้องจับเวลา WS ล่มจริงตอนสลับ
+
 ### ลำดับ Cutover (ต้องได้รับอนุมัติเจ้านายแยก และแนะนำช่วงทราฟฟิกต่ำ)
-1. บันทึกเป้าย้อนกลับของ `bot-fb-backend` และ `bot-fb-reverb` (Worker version + container version)
-2. Merge PR config cutover ข้างต้นและรอ CI `main` เขียว *(ห้าม deploy ล่วงหน้าก่อนอนุมัติ cutover)*
-3. **ปลด `ws.botjao.com` จาก `bot-fb-reverb` ก่อน:** `cd cloudflare/reverb && npx cf workers triggers deploy -m standby` *(คง `pre-ws.botjao.com` และ secret เดิมไว้เป็นเป้าย้อนกลับ)* — **เริ่มจับเวลา WS ล่ม (R4)**
-4. **Deploy `bot-fb-backend` โหมด `live` ครั้งเดียวเท่านั้น (O3):** `cd cloudflare/backend && npx cf deploy -m live --containers-rollout immediate --durable-objects-code-update-mode immediate`
+1. บันทึกเป้าย้อนกลับปัจจุบันไว้ในเอกสารภายใน (Worker version ID + container app ID/version/image digest ของ `bot-fb-backend` และ `bot-fb-reverb`) — ห้ามลงค่านี้ใน repo สาธารณะ
+2. Merge PR config cutover นี้และรอ CI `main` เขียว *(ห้าม deploy backend โหมดใดก่อนอนุมัติ cutover)*
+3. **เตรียม `bot-fb-reverb` เป็น `standby`:** `cd cloudflare/reverb && npx cf workers triggers deploy -m standby` *(คง `pre-ws.botjao.com` และ secret เดิมไว้เป็นเป้าย้อนกลับ; ขั้นนี้กันโดเมนหลุดกลับหากมีการ redeploy reverb ภายหลัง แต่โดเมนจริงยังไม่ย้ายจนขั้นที่ 4)* — **เริ่มจับเวลา WS ล่ม (R4)**
+4. **Deploy `bot-fb-backend` โหมด `live` ครั้งเดียวเท่านั้น (O3):** `cd cloudflare/backend && npx cf deploy -m live --containers-rollout immediate --durable-objects-code-update-mode immediate` *(ย้าย `ws.botjao.com` มา `bot-fb-backend` แบบ atomic)*
 5. **ตรวจหลังสลับ (ห้ามดูแค่ `/api/health/realtime` เพราะ probe วิ่ง loopback มองไม่เห็นกรณีโดเมนชี้ผิดที่):**
-   - **ขั้นแรกหลัง cutover (R4):** smoke ด้วยเบราว์เซอร์จริงของเจ้านาย 1 บัญชี (ยืนยัน `wss://ws.botjao.com/app/<key>` = `101`, ข้อความสดเข้าหน้าแอดมิน, และ `pusher-js` ต่อใหม่เองโดยไม่ต้องรีเฟรช)
+   - **ขั้นแรกหลัง cutover (R4):** smoke ด้วยเบราว์เซอร์จริงของเจ้านาย 1 บัญชี — ยืนยัน `wss://ws.botjao.com/app/<key>` = `101`, `pusher-js` ต่อใหม่เองโดยไม่ต้องรีเฟรช, และกระตุ้นข้อความสด (เช่น สลับปุ่ม handover เปิด/ปิด ในบทสนทนาทดสอบเพื่อยิง `ConversationUpdated` หรือส่งข้อความในแชททดสอบเพื่อยิง `MessageSent`) แล้วดูอัปเดตสดบนหน้าแอดมิน **(S4)**
    - `GET https://api.botjao.com/api/health` = `200`, รอ `60–90` วินาทีหลัง deploy ก่อนตัดสิน `GET https://api.botjao.com/api/health/realtime` = `200` (`broadcasting.live: true`, `checked_at` ขยับ 2 รอบนาที) **(R1, R3)**
    - **เช็ก WebSocket จากภายนอก:** `wss://ws.botjao.com/app/<key>` = **`101 Switching Protocols`** + `pusher:connection_established` **(R3)**
-   - `GET https://ws.botjao.com/apps/1/channels` = `404`, `POST https://ws.botjao.com/apps/1/events` = `404`, `GET https://ws.botjao.com/app/<key>` (ไม่มี `Upgrade: websocket`) = `426`
-   - Cloudflare container metrics: RAM peak `< 85%` (870 MiB) ของ 1 GiB และ `bot-fb-reverb` มี `0` request
+   - **เช็กการบล็อก path ทั้ง 2 โดเมน:**
+     - `GET https://ws.botjao.com/apps/1/channels` = `404`
+     - `POST https://ws.botjao.com/apps/1/events` = `404`
+     - `GET https://ws.botjao.com/app/<key>` (ไม่มี `Upgrade: websocket`) = `426`
+     - `GET https://api.botjao.com/app/<key>` = **`404`** *(ยืนยันโดเมน API ไม่หลุด route ไปพอร์ต 8081)* **(S4)**
+   - Cloudflare container metrics: RAM peak `< 85%` (`870 MiB`) ของ 1 GiB และ `bot-fb-reverb` มี `0` request
 6. Soak 24–48 ชม. ก่อนขอลบ `bot-fb-reverb` แยก
 
 ### ข้อกำกับจาก QA (R1–R6)
 - **R1 (เวลาตัดสิน realtime):** หลัง deploy/restart ต้องรอ `60–90` วินาทีให้ scheduler tick แรก (`health:check-realtime`) ทำงานก่อนตัดสินผล `/api/health/realtime` (ก่อน tick แรก API จะคืน `degraded` / `live: null` ตามปกติ)
-- **R2 (ตั้งค่าก่อนผูกโดเมน + ยืนยัน container ใหม่):** ตั้ง secrets/vars ให้ครบก่อนผูกโดเมนใหม่เสมอ (พบจริงบน staging ว่า scanner ภายนอกยิงเข้าโดเมนใหม่ภายใน ~1 วินาทีหลังสร้างและปลุก container ก่อนใส่ secret) ใช้ `--containers-rollout immediate` และยืนยันจาก `instances-v2` / boot log ว่า container รุ่นใหม่บูตจริง (หาก image digest เดิม `cf deploy` อาจขึ้น `no changes` ต้องสั่ง rolling rollout ผ่าน API/ตรวจ `started_at`)
+- **R2 (ตั้งค่าก่อนผูกโดเมน + ยืนยัน container ใหม่):** ตั้ง secrets/vars ให้ครบก่อนผูกโดเมนใหม่เสมอ (พบจริงบน staging ว่า scanner ภายนอกยิงเข้าโดเมนใหม่ภายใน ~1 วินาทีหลังสร้างและปลุก container ก่อนใส่ secret) ใช้ `--containers-rollout immediate` แล้วตรวจด้วยคำสั่งจริง **(S3)**:
+  - `npx cf containers applications get <BACKEND_APP_ID>` → ต้องเห็น `version` เพิ่มขึ้น
+  - `npx cf containers applications instances list --application-id <BACKEND_APP_ID>` → ต้องเห็น `started_at` **ใหม่กว่าเวลาที่สั่ง deploy** และ `status.state` = `"running"` (พร้อม boot log `boot: app_env=production ...`)
+  - หาก image digest เดิมแล้ว `cf deploy` ขึ้น `no changes` ให้บังคับ rollout ด้วย:
+    `npx cf containers applications rollouts create <BACKEND_APP_ID> --description "restart for env" --strategy rolling --kind full_auto --step-percentage 100 --target-configuration-image "<IMAGE_DIGEST>" --target-configuration-instance-type basic`
 - **R3 (พิสูจน์ env + WS ภายนอก):** ต้องเห็น `broadcasting.live: true` หลัง tick แรก (`checked_at` ขยับ 2 รอบนาที) ควบคู่กับ `wss://ws.botjao.com/app/<key>` ได้ `101 Switching Protocols` จากภายนอก
-- **R4 (เกณฑ์ rollback ทันที + วัด downtime):** rollback คู่ทันทีหาก (1) `wss=101` ล้มซ้ำ (2) `live: false` เกิน 2 นาทีหลัง tick แรก (3) RAM peak ≥ `85%` (`870 MiB`) หรือ (4) ข้อความสดไม่ถึงเบราว์เซอร์; ระหว่างสลับให้จับเวลาช่วง WS ล่ม (ตั้งแต่ปลด `ws.botjao.com` ถึง `deploy -m live` พร้อม) และยืนยัน `pusher-js` reconnect เองไม่ต้องรีเฟรช ขั้นแรกหลัง cutover คือ smoke ด้วยเบราว์เซอร์จริงของเจ้านาย 1 บัญชี
+- **R4 (เกณฑ์ rollback ทันที + ผู้ตัดสิน + วัด downtime):** **ผู้ตัดสิน = Dev - DevOps สั่ง rollback คู่ทันทีโดยไม่ต้องรอถาม แล้วแจ้ง PM - Dev** เมื่อเข้าเกณฑ์ใดเกณฑ์หนึ่ง **(S2)**:
+  1. `wss://ws.botjao.com/app/<key>` (`101`) ล้ม **≥ 3 ครั้งติดภายใน 2 นาที**
+  2. WS ดับสะสมเกิน **30 วินาที** *(จากผลซ้อม S1 ช่องว่าง HTTP edge = 0s; ตั้งเพดาน 30s รองรับ reconnect/container rollout)*
+  3. `broadcasting.live: false` เกิน **2 นาที** หลัง tick แรกของ scheduler (R1)
+  4. RAM peak **≥ 85% (`870 MiB`)** ของ 1 GiB
+  5. ข้อความสดไม่ถึงเบราว์เซอร์ภายใน **1 นาที** หลังกระตุ้น event ทดสอบ
+  - ระหว่างสลับให้จับเวลาช่วง WS ล่มและยืนยัน `pusher-js` reconnect เองไม่ต้องรีเฟรช ขั้นแรกหลัง cutover คือ smoke ด้วยเบราว์เซอร์จริงของเจ้านาย 1 บัญชี
 - **R5 (Teardown checklist หลังทดสอบ staging/rehearsal):** ลบเฉพาะทรัพยากรที่งานนั้นสร้าง — (1) custom domains (`cf-api`/`cf-ws`/`cf-app`) และตรวจ DNS ไม่มี `cf-*` ค้าง (2) Workers (`bot-fb-backend-staging`, `bot-fb-frontend-staging`) พร้อม secrets ของ staging (3) container app staging (4) ตรวจทั้ง 3 โดเมนไม่ route แล้ว (5) ตรวจ production 3 ตัว (`bot-fb-backend`, `bot-fb-frontend`, `bot-fb-reverb`) วันแก้ไขและ deployment ไม่เปลี่ยน (6) ให้ Backend คืนค่า/ล้าง DB staging แยก
 - **R6 (รูปแบบ `REVERB_APP_KEY`):** ค่า `REVERB_APP_KEY` ต้องมีเฉพาะตัวอักษร `[A-Za-z0-9._-]` (แนะนำสุ่ม `[A-Za-z0-9]` ล้วน) ห้ามใช้ base64 ที่มี `+` หรือ `/` เพราะ regex ตรวจ path `/app/<key>` จะปฏิเสธเป็น `404`
 
-### Rollback คู่ (< 3 นาที — ต้องทำครบทั้ง 2 ข้อคู่กัน)
-1. ถอย `bot-fb-backend` กลับรุ่นก่อนหน้า (ซึ่งชี้ `REVERB_HOST=ws.botjao.com:443/https` และไม่ถือโดเมน `ws.botjao.com`)
-2. คืน `ws.botjao.com` ให้ `bot-fb-reverb`: `cd cloudflare/reverb && npx cf workers triggers deploy -m live`
-3. ตรวจ `GET /api/health/realtime` (`live: true`), **เช็กจากภายนอก `wss://ws.botjao.com/app/<key>` = `101`**, และข้อความสดในหน้าแอดมิน
+### Rollback คู่ (< 3 นาที — ต้องทำครบทั้ง 3 ขั้นคู่กัน)
+ดูค่า `<PREV_BACKEND_WORKER_VERSION_ID>`, `<BACKEND_APP_ID>`, `<PREV_BACKEND_IMAGE_DIGEST>` จากบันทึกเป้าย้อนกลับภายในก่อน cutover:
+1. **ถอย Worker `bot-fb-backend` กลับรุ่นก่อน** (ซึ่งชี้ `REVERB_HOST=ws.botjao.com:443/https` และไม่ถือโดเมน `ws.botjao.com`):
+   ```sh
+   cd cloudflare/backend
+   npx cf workers deployments create \
+     --worker bot-fb-backend \
+     --strategy percentage \
+     --versions '[{"version_id":"<PREV_BACKEND_WORKER_VERSION_ID>","percentage":100}]' \
+     --durable-objects-code-update-mode immediate
+   ```
+2. **ถอย Container `bot-fb-backend` กลับ image รุ่นก่อน** (ดึง digest จาก `npx cf containers applications versions list --application-id <BACKEND_APP_ID>`):
+   ```sh
+   npx cf containers applications rollouts create <BACKEND_APP_ID> \
+     --description "rollback backend container" \
+     --strategy rolling --kind full_auto --step-percentage 100 \
+     --target-configuration-image "<PREV_BACKEND_IMAGE_DIGEST>" \
+     --target-configuration-instance-type basic
+   ```
+3. **คืน `ws.botjao.com` ให้ `bot-fb-reverb` (ย้าย custom domain ข้าม Worker กลับแบบ atomic):**
+   ```sh
+   cd ../reverb
+   npx cf workers triggers deploy -m live
+   ```
+4. **ตรวจหลัง rollback:** `GET https://api.botjao.com/api/health/realtime` (`live: true`), `wss://ws.botjao.com/app/<key>` = `101`, `GET https://api.botjao.com/app/<key>` = `404`, และข้อความสดในหน้าแอดมิน (ยืนยัน `started_at` ของ container กลับเป็นรุ่นเดิม)
