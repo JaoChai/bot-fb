@@ -6,8 +6,8 @@
 | Worker | โดเมน | หน้าที่ | Container |
 |---|---|---|---|
 | `bot-fb-frontend` | `www.botjao.com` | Static Assets + SPA fallback + `/health` (Task 3, รวม branch มาแล้ว) | ไม่มี |
-| `bot-fb-backend` | `api.botjao.com` | HTTP router ทุก path → container:8080 + Cron `* * * * *` keep-warm | `basic` (1 GiB RAM) |
-| `bot-fb-reverb` | `ws.botjao.com` | WebSocket upgrade + REST probe → container:8080 | `lite` (256 MiB RAM) |
+| `bot-fb-backend` | `api.botjao.com`, `ws.botjao.com` *(mode `live`)* | HTTP API → container:8080 + WebSocket `GET /app/<key>` → container:8081 (merged Reverb) + Cron `* * * * *` keep-warm *(ยกเว้น `staging` ไม่มี cron)* | `basic` (1 GiB RAM) |
+| `bot-fb-reverb` | *(คงไว้เป็นเป้าย้อนกลับหลังสลับ)* | แยกเดิม — ปลด `ws.botjao.com` เมื่อสลับมา `bot-fb-backend` และลบหลัง soak 24–48 ชม. ตามอนุมัติเจ้านาย | `lite` (256 MiB RAM) |
 
 - ทุก env (secrets/vars) ที่ Worker เห็น จะถูกส่งต่อเป็น process env ของ container
   (`src/index.ts` forward ทุกค่าที่เป็น string) — แก้ env แล้วต้อง **restart container** (ด้านล่าง)
@@ -229,3 +229,27 @@ docker run --rm --entrypoint sh bot-fb-cf-reverb:test -c 'test ! -f /var/www/htm
 # Backend (Railway-compatible) ทั้งชุด
 cd backend && ./vendor/bin/phpunit && ./vendor/bin/pint --test
 ```
+
+---
+
+## 6. รวม Reverb เข้า `bot-fb-backend` (Staging, Cutover และ Rollback คู่)
+
+### สถาปัตยกรรมหลังรวม
+- `supervisord` ใน container `bot-fb-backend` รัน `php artisan reverb:start --host=0.0.0.0 --port=8081` (`user=www-data`, `HOME="/tmp"`, `stopwaitsecs=15`)
+- Laravel (`broadcaster` และ `RealtimeHealthProbe`) ติดต่อ Reverb ผ่าน loopback `http://127.0.0.1:8081` (`REVERB_HOST=127.0.0.1`, `REVERB_PORT=8081`, `REVERB_SCHEME=http`)
+- Worker `bot-fb-backend` ใช้ `REVERB_WS_HOSTS` แยกโดเมน WebSocket:
+  - โดเมน WS: อนุญาตเฉพาะ `GET /app/<key>` + `Upgrade: websocket` → `getTcpPort(8081)` (ห้าม `%`, `.`, `..`, nested slash)
+  - `/apps/*` และ path อื่นบนโดเมน WS → `404`, `GET /app/<key>` ไม่มี `Upgrade: websocket` → `426` (ปฏิเสธที่ Worker edge ก่อนปลุก DO และเช็กซ้ำใน DO)
+  - โดเมน API → พอร์ต `8080` เท่านั้น
+- โหมด `staging` **ไม่มี cron trigger** (`triggers === undefined`) และต้องลบทรัพยากร staging (`bot-fb-backend-staging`, `bot-fb-frontend-staging`, `cf-api`/`cf-ws`/`cf-app`) หลัง QA PASS
+
+### ลำดับ Cutover (ต้องได้รับอนุมัติเจ้านายแยก)
+1. บันทึกเป้าย้อนกลับของ `bot-fb-backend` และ `bot-fb-reverb` (Worker version + container version)
+2. หลัง merge และ CI `main` เขียว: ปลด `ws.botjao.com` จาก `bot-fb-reverb` ก่อน (`cd cloudflare/reverb && npx cf workers triggers deploy -m standby`) แล้วจึง `cd cloudflare/backend && npx cf deploy -m live`
+3. ตรวจ `/api/health`, `/api/health/realtime` (`live: true`), `wss://ws.botjao.com/app/<key>` (`101`), `https://ws.botjao.com/apps/1/channels` (`404`), RAM peak `< 85%`, และ `bot-fb-reverb` มี `0` request
+4. Soak 24–48 ชม. ก่อนขอลบ `bot-fb-reverb` แยก
+
+### Rollback คู่ (< 3 นาที)
+1. ถอย `bot-fb-backend` กลับรุ่นก่อนหน้า
+2. คืน `ws.botjao.com` ให้ `bot-fb-reverb`: `cd cloudflare/reverb && npx cf workers triggers deploy -m live`
+3. ตรวจ `/api/health/realtime`, `wss://ws.botjao.com/app/<key>` (`101`), และข้อความสดในหน้าแอดมิน

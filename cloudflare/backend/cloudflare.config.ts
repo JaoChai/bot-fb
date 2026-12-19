@@ -19,7 +19,7 @@ export default defineConfig(({ mode }) => {
       containerName = "bot-fb-backend-backendcontainer";
       domains =
         resolvedMode === "live"
-          ? ["pre-api.botjao.com", "api.botjao.com"]
+          ? ["pre-api.botjao.com", "api.botjao.com", "ws.botjao.com"]
           : ["pre-api.botjao.com"];
       envVars = {
         APP_DEBUG: bindings.text("false"),
@@ -72,10 +72,11 @@ export default defineConfig(({ mode }) => {
         REVERB_ALLOWED_ORIGINS: bindings.text(
           useLiveUrls ? "www.botjao.com" : "pre-app.botjao.com",
         ),
-        REVERB_HOST: bindings.text(useLiveUrls ? "ws.botjao.com" : "pre-ws.botjao.com"),
-        REVERB_PORT: bindings.text("443"),
+        REVERB_HOST: bindings.text("127.0.0.1"),
+        REVERB_PORT: bindings.text("8081"),
         REVERB_SCALING_ENABLED: bindings.text("false"),
-        REVERB_SCHEME: bindings.text("https"),
+        REVERB_SCHEME: bindings.text("http"),
+        REVERB_WS_HOSTS: bindings.text(useLiveUrls ? "ws.botjao.com" : "pre-ws.botjao.com"),
         RUN_MIGRATIONS_ON_BOOT: bindings.text("false"),
         SANCTUM_STATEFUL_DOMAINS: bindings.text(
           useLiveUrls ? "www.botjao.com" : "pre-app.botjao.com",
@@ -95,8 +96,8 @@ export default defineConfig(({ mode }) => {
       containerName = "bot-fb-backend-staging-backendcontainer-staging";
       domains =
         resolvedMode === "staging-rehearsal"
-          ? ["cf-api.botjao.com", "rehearsal-cutover.botjao.com"]
-          : ["cf-api.botjao.com"];
+          ? ["cf-api.botjao.com", "cf-ws.botjao.com", "rehearsal-cutover.botjao.com"]
+          : ["cf-api.botjao.com", "cf-ws.botjao.com"];
       envVars = {
         APP_DEBUG: bindings.text("true"),
         APP_ENV: bindings.text("staging"),
@@ -113,10 +114,11 @@ export default defineConfig(({ mode }) => {
         QUEUE_CONNECTION: bindings.text("database"),
         REGISTRATION_OPEN: bindings.text("false"),
         REVERB_ALLOWED_ORIGINS: bindings.text("cf-app.botjao.com"),
-        REVERB_HOST: bindings.text("cf-ws.botjao.com"),
-        REVERB_PORT: bindings.text("443"),
+        REVERB_HOST: bindings.text("127.0.0.1"),
+        REVERB_PORT: bindings.text("8081"),
         REVERB_SCALING_ENABLED: bindings.text("false"),
-        REVERB_SCHEME: bindings.text("https"),
+        REVERB_SCHEME: bindings.text("http"),
+        REVERB_WS_HOSTS: bindings.text("cf-ws.botjao.com"),
         RUN_MIGRATIONS_ON_BOOT: bindings.text("false"),
         SANCTUM_STATEFUL_DOMAINS: bindings.text("cf-app.botjao.com"),
         SESSION_DRIVER: bindings.text("cookie"),
@@ -153,7 +155,9 @@ export default defineConfig(({ mode }) => {
       workersDev: true,
       previewUrls: true,
       domains,
-      triggers: [triggers.scheduled({ schedule: "* * * * *" })],
+      ...(resolvedMode === "staging"
+        ? {}
+        : { triggers: [triggers.scheduled({ schedule: "* * * * *" })] }),
       exports: {
         BackendContainer: exports.durableObject({
           storage: "sqlite",
