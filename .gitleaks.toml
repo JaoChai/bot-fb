@@ -103,5 +103,5 @@ paths = ['''^DEPLOYMENT_CHECKLIST\.md$''']
 [[allowlists]]
 description = "RFC 6455 sample Sec-WebSocket-Key test fixture in index.test.ts (1 finding)"
 condition = "AND"
-commits = ['''101c11067c21c0f7bbe45887134f8b2155024db8''']
 paths = ['''^cloudflare/backend/src/index\.test\.ts$''']
+regexes = ['''dGhlIHNhbXBsZSBub25jZQ==''']
