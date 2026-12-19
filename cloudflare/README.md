@@ -6,8 +6,8 @@
 | Worker | โดเมน | หน้าที่ | Container |
 |---|---|---|---|
 | `bot-fb-frontend` | `www.botjao.com` | Static Assets + SPA fallback + `/health` (Task 3, รวม branch มาแล้ว) | ไม่มี |
-| `bot-fb-backend` | `api.botjao.com` *(โหมด `live` ยังไม่ย้าย `ws.botjao.com` ใน PR #373; staging เพิ่ม `cf-ws.botjao.com`)* | HTTP API → container:8080 + Reverb บน container:8081 *(prod ยังไม่ route จนกว่า PR cutover จะตั้ง `REVERB_WS_HOSTS`)* + Cron `* * * * *` keep-warm *(ยกเว้น `staging` ไม่มี cron)* | `basic` (1 GiB RAM) |
-| `bot-fb-reverb` | *(คงไว้เป็นเป้าย้อนกลับหลังสลับ)* | แยกเดิม — ปลด `ws.botjao.com` เมื่อสลับมา `bot-fb-backend` และลบหลัง soak 24–48 ชม. ตามอนุมัติเจ้านาย | `lite` (256 MiB RAM) |
+| `bot-fb-backend` | `api.botjao.com`, `ws.botjao.com` *(โหมด `live` — ดู §6; `staging` ใช้ `cf-api`, `cf-ws.botjao.com`)* | HTTP API → container:8080 + Reverb บน container:8081 (WS `GET /app/<key>` ผ่าน `REVERB_WS_HOSTS`) + Cron `* * * * *` keep-warm *(ยกเว้น `staging` ไม่มี cron)* | `basic` (1 GiB RAM) |
+| `bot-fb-reverb` | *(เป้าย้อนกลับหลังสลับ — ถือ `ws.botjao.com` จนกว่าจะ cutover)* | แยกเดิม — สลับไป `standby` เมื่อ cutover มา `bot-fb-backend` และลบหลัง soak 24–48 ชม. ตามอนุมัติเจ้านาย | `lite` (256 MiB RAM) |
 
 - ทุก env (secrets/vars) ที่ Worker เห็น จะถูกส่งต่อเป็น process env ของ container
   (`src/index.ts` forward ทุกค่าที่เป็น string) — แก้ env แล้วต้อง **restart container** (ด้านล่าง)
@@ -47,7 +47,10 @@
 | `CORS_ALLOWED_ORIGINS` | `https://cf-app.botjao.com` | `https://www.botjao.com` |
 | `CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL` | ไม่ตั้ง | `https://www.botjao.com` (ใน `standby` ใช้ `https://pre-app.botjao.com` — ต้องเป็น https origin ไม่งั้น `FollowUpCapabilities` ติด `admin_url_missing` และ `customer-follow-up-scan` หยุดเงียบ) |
 | `SANCTUM_STATEFUL_DOMAINS` | `cf-app.botjao.com` | `www.botjao.com` |
-| `REVERB_HOST` | `cf-ws.botjao.com` | `ws.botjao.com` |
+| `REVERB_HOST` | `127.0.0.1` *(ทุกโหมด — loopback ภายใน container)* | `127.0.0.1` *(ทุกโหมด — loopback ภายใน container)* |
+| `REVERB_PORT` | `8081` | `8081` |
+| `REVERB_SCHEME` | `http` | `http` |
+| `REVERB_WS_HOSTS` | `cf-ws.botjao.com` | `ws.botjao.com` *(โหมด `standby`: `pre-ws.botjao.com`)* |
 | `REVERB_ALLOWED_ORIGINS` | `cf-app.botjao.com` | `www.botjao.com` |
 | `REVERB_SCALING_ENABLED` | `false` (**ปิด** — ไม่มี Redis บน Cloudflare กัน reverb พยายามต่อ Redis pub/sub) | `false` |
 | `ENABLE_SCHEDULER` | **`false` รอบแรก** (เปิดหลัง sanitize เสร็จ — ด้านล่าง) | `false` จนถึง Phase 5 cutover → `true` |
@@ -81,7 +84,7 @@ vars: `REVERB_HOST` (= โดเมนตัวเอง), `REVERB_ALLOWED_ORIGI
 
 | Worker | Modes ที่รองรับ | หน้าที่ |
 |---|---|---|
-| `cloudflare/backend` | `standby` *(default)*, `cutover-app`, `cutover-active`, `live`, `staging`, `staging-rehearsal` | `standby`: `pre-api`, worker OFF · `cutover-app`: URLs จริง, worker OFF · `cutover-active`: URLs จริง, worker ON · `live`: เพิ่ม `api.botjao.com` · `staging` / `staging-rehearsal` |
+| `cloudflare/backend` | `standby` *(default)*, `cutover-app`, `cutover-active`, `live`, `staging`, `staging-rehearsal` | `standby`: `pre-api`, worker OFF · `cutover-app`: URLs จริง, worker OFF · `cutover-active`: URLs จริง, worker ON · `live`: เพิ่ม `api.botjao.com` + `ws.botjao.com` · `staging` / `staging-rehearsal` *(ทุกโหมด production ใช้ Reverb loopback — ดู §6)* |
 | `cloudflare/frontend` | `standby` *(default)*, `live`, `staging` | `standby`: `pre-app` · `live`: เพิ่ม `www.botjao.com` · `staging`: `cf-app` |
 | `cloudflare/reverb` | `standby` *(default)*, `cutover`, `live`, `staging`, `staging-rehearsal` | `standby`: `pre-ws` · `cutover`: URLs จริง, คง `pre-ws` · `live`: เพิ่ม `ws.botjao.com` · `staging` / `staging-rehearsal` |
 
@@ -90,8 +93,9 @@ vars: `REVERB_HOST` (= โดเมนตัวเอง), `REVERB_ALLOWED_ORIGI
 cd cloudflare/backend
 npm ci
 npx cf deploy -m staging               # สร้าง image จาก repo root + push ขึ้น staging
-npx cf deploy -m standby               # deploy production แบบ fail-closed (default)
-npx cf workers triggers deploy -m live # ผูก custom domain api.botjao.com (S4)
+# ⚠️ คำเตือน (ดู §6): หลังรวม Reverb เข้า backend ห้ามใช้ -m standby หรือ npm run deploy นอกลำดับ cutover
+# หลัง cutover เสร็จแล้วให้ deploy backend ได้เฉพาะ -m live เท่านั้น
+npx cf deploy -m live --containers-rollout immediate --durable-objects-code-update-mode immediate
 
 # Reverb
 cd ../reverb
@@ -115,6 +119,7 @@ npx cf workers triggers deploy -m live # ผูก custom domain www.botjao.com 
 ### Rollout/restart หลังเปลี่ยน env หรือ secret
 เปลี่ยน env/secret แล้วต้องให้ container โหลดค่าใหม่ (supervisord + `config:cache`):
 ```sh
+# ⚠️ สำหรับ bot-fb-backend หลัง cutover ให้ใช้ -m live เท่านั้น (ดู §6)
 npx cf deploy -m <mode> --containers-rollout immediate --durable-objects-code-update-mode immediate
 ```
 ยืนยันจาก log ว่าหลัง restart: scheduler/workers เข้าสถานะ RUNNING เฉพาะเมื่อ flag เป็น `true`
@@ -234,18 +239,18 @@ cd backend && ./vendor/bin/phpunit && ./vendor/bin/pint --test
 
 ## 6. รวม Reverb เข้า `bot-fb-backend` (Production Cutover และ Rollback คู่)
 
-### สถาปัตยกรรมและสถานะโหมด (หลัง PR cutover นี้ merge)
+### สถาปัตยกรรมและสถานะโหมด
 - `supervisord` ใน container `bot-fb-backend` รัน `php artisan reverb:start --host=0.0.0.0 --port=8081 --no-interaction` (`user=www-data`, `HOME="/tmp"`, `stopwaitsecs=15`)
-- **ทุกโหมด production (`standby`, `cutover-app`, `cutover-active`, `live`)** ตั้ง `REVERB_HOST="127.0.0.1"`, `REVERB_PORT="8081"`, `REVERB_SCHEME="http"` และตั้ง `REVERB_WS_HOSTS` แล้ว (`pre-ws.botjao.com` ใน `standby`, `ws.botjao.com` ใน `cutover-app`/`cutover-active`/`live`); โหมด `live` ผูก `ws.botjao.com` เข้า `bot-fb-backend`
-  - **⚠️ คำเตือนสำคัญ:** หลัง PR นี้ merge แล้ว **ห้ามรัน `npm run deploy` (`cf deploy -m standby`) หรือ deploy `bot-fb-backend` โหมดใดนอกลำดับ cutover** เพราะจะสลับ backend ไปยิง loopback (`127.0.0.1:8081`) ขณะที่เบราว์เซอร์ยังเชื่อมต่อ `bot-fb-reverb` ทำให้ realtime เงียบทันที และ **หลัง cutover เสร็จแล้วให้ deploy backend ได้เฉพาะ `-m live` เท่านั้น**
+- **ทุกโหมด production (`standby`, `cutover-app`, `cutover-active`, `live`)** ตั้ง `REVERB_HOST="127.0.0.1"`, `REVERB_PORT="8081"`, `REVERB_SCHEME="http"` และตั้ง `REVERB_WS_HOSTS` (`pre-ws.botjao.com` ใน `standby`, `ws.botjao.com` ใน `cutover-app`/`cutover-active`/`live`); โหมด `live` ผูก `ws.botjao.com` เข้า `bot-fb-backend`
+  - **⚠️ คำเตือนสำคัญ:** **ห้ามรัน `npm run deploy` (`cf deploy -m standby`) หรือ deploy `bot-fb-backend` โหมดใดนอกลำดับ cutover** เพราะจะสลับ backend ไปยิง loopback (`127.0.0.1:8081`) ขณะที่เบราว์เซอร์ยังเชื่อมต่อ `bot-fb-reverb` ทำให้ realtime เงียบทันที และ **หลัง cutover เสร็จแล้วให้ deploy backend ได้เฉพาะ `-m live` เท่านั้น**
 - **โหมด `staging` / `staging-rehearsal`:** ใช้ loopback `http://127.0.0.1:8081` (`REVERB_WS_HOSTS="cf-ws.botjao.com"`, โดเมน `cf-ws.botjao.com`)
   - โดเมน WS: อนุญาตเฉพาะ `GET /app/<key>` + `Upgrade: websocket` → `getTcpPort(8081)` (ห้าม `%`, `.`, `..`, nested slash)
   - `/apps/*` และ path อื่นบนโดเมน WS → `404`, `GET /app/<key>` ไม่มี `Upgrade: websocket` → `426` (ปฏิเสธที่ Worker edge ก่อนปลุก DO และเช็กซ้ำใน DO)
   - โดเมน API → พอร์ต `8080` เท่านั้น (ต้องไม่หลุด `/app/<key>`)
 - โหมด `staging` **ไม่มี cron trigger** (`triggers === undefined`) และต้องลบทรัพยากร staging (`bot-fb-backend-staging`, `bot-fb-frontend-staging`, `cf-api`/`cf-ws`/`cf-app`) หลัง QA PASS
 
-### ค่าโหมด Production (PR cutover แบบ draft — ห้าม merge/deploy จนกว่าเจ้านายอนุมัติแยก)
-แก้ `cloudflare/backend/cloudflare.config.ts` (และอัปเดต `src/config.test.ts` จาก 54 → 55 keys):
+### ตารางค่าโหมด Production (`cloudflare/backend/cloudflare.config.ts`)
+*(55 `plain_text` vars ในโหมด production)*
 
 | โหมด | `domains` | `REVERB_HOST` | `REVERB_PORT` | `REVERB_SCHEME` | `REVERB_WS_HOSTS` |
 |---|---|---|---|---|---|
@@ -295,18 +300,24 @@ cd backend && ./vendor/bin/phpunit && ./vendor/bin/pint --test
 - **R5 (Teardown checklist หลังทดสอบ staging/rehearsal):** ลบเฉพาะทรัพยากรที่งานนั้นสร้าง — (1) custom domains (`cf-api`/`cf-ws`/`cf-app`) และตรวจ DNS ไม่มี `cf-*` ค้าง (2) Workers (`bot-fb-backend-staging`, `bot-fb-frontend-staging`) พร้อม secrets ของ staging (3) container app staging (4) ตรวจทั้ง 3 โดเมนไม่ route แล้ว (5) ตรวจ production 3 ตัว (`bot-fb-backend`, `bot-fb-frontend`, `bot-fb-reverb`) วันแก้ไขและ deployment ไม่เปลี่ยน (6) ให้ Backend คืนค่า/ล้าง DB staging แยก
 - **R6 (รูปแบบ `REVERB_APP_KEY`):** ค่า `REVERB_APP_KEY` ต้องมีเฉพาะตัวอักษร `[A-Za-z0-9._-]` (แนะนำสุ่ม `[A-Za-z0-9]` ล้วน) ห้ามใช้ base64 ที่มี `+` หรือ `/` เพราะ regex ตรวจ path `/app/<key>` จะปฏิเสธเป็น `404`
 
-### Rollback คู่ (< 3 นาที — ต้องทำครบทั้ง 3 ขั้นคู่กัน)
-ดูค่า `<PREV_BACKEND_WORKER_VERSION_ID>`, `<BACKEND_APP_ID>`, `<PREV_BACKEND_IMAGE_DIGEST>` จากบันทึกเป้าย้อนกลับภายในก่อน cutover:
-1. **ถอย Worker `bot-fb-backend` กลับรุ่นก่อน** (ซึ่งชี้ `REVERB_HOST=ws.botjao.com:443/https` และไม่ถือโดเมน `ws.botjao.com`):
+### Rollback คู่ (< 3 นาที — 4 ขั้น; เวลา container rollout จริงยังไม่ได้วัด จะวัดตอนสลับ)
+ดูค่า `<PREV_BACKEND_WORKER_VERSION_ID>`, `<BACKEND_APP_ID>`, `<PREV_BACKEND_IMAGE_DIGEST>` จากบันทึกเป้าย้อนกลับภายในก่อน cutover *(หมายเหตุ: `cf containers applications versions list` คืนเฉพาะ version ปัจจุบัน 1 รายการ จึงต้องจด `<PREV_BACKEND_IMAGE_DIGEST>` ไว้ก่อน cutover เสมอ; `scheduling_policy` ของทั้ง `bot-fb-backend` และ `bot-fb-reverb` เป็น `"default"` จึงใช้ `versions list` และ `rollouts create` ได้จริง)*:
+- **เหตุผลลำดับขั้นที่ 1 → 2:** การถอย Worker version ด้วย `deployments create` **ไม่ได้ปลดโดเมน `ws.botjao.com`** หากถอย `bot-fb-backend` ก่อนขณะที่ `ws.botjao.com` ยังชี้มา backend รุ่นเก่า (ที่ไม่มี `REVERB_WS_HOSTS`) เบราว์เซอร์จะถูก route ไปพอร์ต `8080` แทน `8081` ดังนั้นจึง **คืน `ws.botjao.com` ให้ `bot-fb-reverb` เป็นขั้นที่ 1 ก่อน** (ผลซ้อม S1 ยืนยันย้ายโดเมนแบบ atomic ช่องว่าง HTTP = `0` วินาที) ช่วงระหว่างขั้นที่ 1 ถึงจบขั้นที่ 3 จะมีช่วงเงียบชั่วคราวที่ broadcast ฝั่ง backend ยังวิ่งเข้า loopback จนกว่าขั้นที่ 2–3 เสร็จ
+1. **คืน `ws.botjao.com` ให้ `bot-fb-reverb` ก่อน (atomic):**
    ```sh
-   cd cloudflare/backend
+   cd cloudflare/reverb
+   npx cf workers triggers deploy -m live
+   ```
+2. **ถอย Worker `bot-fb-backend` กลับรุ่นก่อน** (ซึ่งชี้ `REVERB_HOST=ws.botjao.com:443/https` — *อาจถูกบล็อกหาก secret เปลี่ยนระหว่างรุ่น ให้เพิ่ม `--bypass-deployment-checks`*):
+   ```sh
+   cd ../backend
    npx cf workers deployments create \
      --worker bot-fb-backend \
      --strategy percentage \
      --versions '[{"version_id":"<PREV_BACKEND_WORKER_VERSION_ID>","percentage":100}]' \
      --durable-objects-code-update-mode immediate
    ```
-2. **ถอย Container `bot-fb-backend` กลับ image รุ่นก่อน** (ดึง digest จาก `npx cf containers applications versions list --application-id <BACKEND_APP_ID>`):
+3. **ถอย Container `bot-fb-backend` กลับ image รุ่นก่อน** (ใช้ `<PREV_BACKEND_IMAGE_DIGEST>` ที่จดไว้ก่อน cutover):
    ```sh
    npx cf containers applications rollouts create <BACKEND_APP_ID> \
      --description "rollback backend container" \
@@ -314,9 +325,5 @@ cd backend && ./vendor/bin/phpunit && ./vendor/bin/pint --test
      --target-configuration-image "<PREV_BACKEND_IMAGE_DIGEST>" \
      --target-configuration-instance-type basic
    ```
-3. **คืน `ws.botjao.com` ให้ `bot-fb-reverb` (ย้าย custom domain ข้าม Worker กลับแบบ atomic):**
-   ```sh
-   cd ../reverb
-   npx cf workers triggers deploy -m live
-   ```
-4. **ตรวจหลัง rollback:** `GET https://api.botjao.com/api/health/realtime` (`live: true`), `wss://ws.botjao.com/app/<key>` = `101`, `GET https://api.botjao.com/app/<key>` = `404`, และข้อความสดในหน้าแอดมิน (ยืนยัน `started_at` ของ container กลับเป็นรุ่นเดิม)
+4. **ตรวจหลัง rollback:** `GET https://api.botjao.com/api/health/realtime` (`live: true`), `wss://ws.botjao.com/app/<key>` = `101`, `GET https://api.botjao.com/app/<key>` = `404`, และข้อความสดในหน้าแอดมิน (ยืนยัน `started_at` ของ container ใหม่กว่าเวลา rollback และ `version` ขยับ)
+- **⚠️ หลัง rollback ห้าม deploy `bot-fb-backend` จาก `main` ซ้ำจนกว่าจะแก้ต้นเหตุ** (เพราะ `main` ยังตั้งค่าโหมด loopback ใหม่)
