@@ -76,6 +76,7 @@ const EXPECTED_PROD_PLAIN_TEXT_KEYS = [
   "REVERB_PORT",
   "REVERB_SCALING_ENABLED",
   "REVERB_SCHEME",
+  "REVERB_WS_HOSTS",
   "RUN_MIGRATIONS_ON_BOOT",
   "SANCTUM_STATEFUL_DOMAINS",
   "SENTRY_TRACES_SAMPLE_RATE",
@@ -160,17 +161,9 @@ describe("cloudflare/backend config", () => {
     } else {
       expect(worker.triggers).toEqual([{ type: "scheduled", schedule: "* * * * *" }]);
     }
-    if (mode === "staging" || mode === "staging-rehearsal") {
-      expect(textVars.REVERB_HOST).toBe("127.0.0.1");
-      expect(textVars.REVERB_PORT).toBe("8081");
-      expect(textVars.REVERB_SCHEME).toBe("http");
-    } else {
-      expect(worker.domains).not.toContain("ws.botjao.com");
-      expect(textVars.REVERB_HOST).not.toBe("127.0.0.1");
-      expect(textVars.REVERB_PORT).toBe("443");
-      expect(textVars.REVERB_SCHEME).toBe("https");
-      expect(worker.env).not.toHaveProperty("REVERB_WS_HOSTS");
-    }
+    expect(textVars.REVERB_HOST).toBe("127.0.0.1");
+    expect(textVars.REVERB_PORT).toBe("8081");
+    expect(textVars.REVERB_SCHEME).toBe("http");
     expect(textVars.REVERB_SCALING_ENABLED).toBe("false");
 
     expect(config.containers).toEqual([backendExport.container]);
@@ -209,7 +202,7 @@ describe("cloudflare/backend config", () => {
   });
 
   it.each([undefined, "standby"] as const)(
-    "defaults to fail-closed standby mode with 54 exact prod vars when mode=%s",
+    "defaults to fail-closed standby mode with 55 exact prod vars when mode=%s",
     (mode) => {
       const config = configFn({ mode, isPreview: false });
       const worker: WorkerConfig = config.worker;
@@ -230,13 +223,15 @@ describe("cloudflare/backend config", () => {
       expect(textVars.CORS_ALLOWED_ORIGINS).toBe("https://pre-app.botjao.com");
       expect(textVars.CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL).toBe("https://pre-app.botjao.com");
       expect(textVars.SANCTUM_STATEFUL_DOMAINS).toBe("pre-app.botjao.com");
-      expect(textVars.REVERB_HOST).toBe("pre-ws.botjao.com");
-      expect(worker.env).not.toHaveProperty("REVERB_WS_HOSTS");
+      expect(textVars.REVERB_HOST).toBe("127.0.0.1");
+      expect(textVars.REVERB_PORT).toBe("8081");
+      expect(textVars.REVERB_SCHEME).toBe("http");
+      expect(textVars.REVERB_WS_HOSTS).toBe("pre-ws.botjao.com");
       expect(textVars.REVERB_ALLOWED_ORIGINS).toBe("pre-app.botjao.com");
       expect(textVars.CUSTOMER_FOLLOW_UP_DECISIONS_MODEL).toBe("google/gemini-decision-2");
 
       expect(Object.keys(textVars).sort()).toEqual([...EXPECTED_PROD_PLAIN_TEXT_KEYS].sort());
-      expect(Object.keys(textVars)).toHaveLength(54);
+      expect(Object.keys(textVars)).toHaveLength(55);
     },
   );
 
@@ -252,11 +247,13 @@ describe("cloudflare/backend config", () => {
     expect(textVars.CORS_ALLOWED_ORIGINS).toBe("https://www.botjao.com");
     expect(textVars.CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL).toBe("https://www.botjao.com");
     expect(textVars.SANCTUM_STATEFUL_DOMAINS).toBe("www.botjao.com");
-    expect(textVars.REVERB_HOST).toBe("ws.botjao.com");
-    expect(config.worker.env).not.toHaveProperty("REVERB_WS_HOSTS");
+    expect(textVars.REVERB_HOST).toBe("127.0.0.1");
+    expect(textVars.REVERB_PORT).toBe("8081");
+    expect(textVars.REVERB_SCHEME).toBe("http");
+    expect(textVars.REVERB_WS_HOSTS).toBe("ws.botjao.com");
     expect(textVars.REVERB_ALLOWED_ORIGINS).toBe("www.botjao.com");
     expect(textVars.CUSTOMER_FOLLOW_UP_DECISIONS_MODEL).toBe("google/gemini-decision-2");
-    expect(Object.keys(textVars)).toHaveLength(54);
+    expect(Object.keys(textVars)).toHaveLength(55);
   });
 
   it("configures cutover-active mode (S3b) with worker ON and pre-api domain only", () => {
@@ -271,30 +268,34 @@ describe("cloudflare/backend config", () => {
     expect(textVars.CORS_ALLOWED_ORIGINS).toBe("https://www.botjao.com");
     expect(textVars.CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL).toBe("https://www.botjao.com");
     expect(textVars.SANCTUM_STATEFUL_DOMAINS).toBe("www.botjao.com");
-    expect(textVars.REVERB_HOST).toBe("ws.botjao.com");
-    expect(config.worker.env).not.toHaveProperty("REVERB_WS_HOSTS");
+    expect(textVars.REVERB_HOST).toBe("127.0.0.1");
+    expect(textVars.REVERB_PORT).toBe("8081");
+    expect(textVars.REVERB_SCHEME).toBe("http");
+    expect(textVars.REVERB_WS_HOSTS).toBe("ws.botjao.com");
     expect(textVars.REVERB_ALLOWED_ORIGINS).toBe("www.botjao.com");
     expect(textVars.CUSTOMER_FOLLOW_UP_DECISIONS_MODEL).toBe("google/gemini-decision-2");
-    expect(Object.keys(textVars)).toHaveLength(54);
+    expect(Object.keys(textVars)).toHaveLength(55);
   });
 
-  it("configures live mode (S4) with pre-api + api.botjao.com and worker ON", () => {
+  it("configures live mode (S4) with pre-api + api + ws.botjao.com and worker ON", () => {
     const config = configFn({ mode: "live", isPreview: false });
     const textVars = extractTextVars(config.worker.env);
 
     expect(config.worker.name).toBe("bot-fb-backend");
-    expect(config.worker.domains).toEqual(["pre-api.botjao.com", "api.botjao.com"]);
+    expect(config.worker.domains).toEqual(["pre-api.botjao.com", "api.botjao.com", "ws.botjao.com"]);
     expect(textVars.ENABLE_SCHEDULER).toBe("true");
     expect(textVars.ENABLE_QUEUE_WORKERS).toBe("true");
     expect(textVars.APP_URL).toBe("https://api.botjao.com");
     expect(textVars.CORS_ALLOWED_ORIGINS).toBe("https://www.botjao.com");
     expect(textVars.CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL).toBe("https://www.botjao.com");
     expect(textVars.SANCTUM_STATEFUL_DOMAINS).toBe("www.botjao.com");
-    expect(textVars.REVERB_HOST).toBe("ws.botjao.com");
-    expect(config.worker.env).not.toHaveProperty("REVERB_WS_HOSTS");
+    expect(textVars.REVERB_HOST).toBe("127.0.0.1");
+    expect(textVars.REVERB_PORT).toBe("8081");
+    expect(textVars.REVERB_SCHEME).toBe("http");
+    expect(textVars.REVERB_WS_HOSTS).toBe("ws.botjao.com");
     expect(textVars.REVERB_ALLOWED_ORIGINS).toBe("www.botjao.com");
     expect(textVars.CUSTOMER_FOLLOW_UP_DECISIONS_MODEL).toBe("google/gemini-decision-2");
-    expect(Object.keys(textVars)).toHaveLength(54);
+    expect(Object.keys(textVars)).toHaveLength(55);
   });
 
   it("configures staging mode with exact staging container name, no cron, and 24 vars (no APP_URL)", () => {
