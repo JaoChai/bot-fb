@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import worker, { BackendContainer } from "./index";
+import worker, { BackendContainer, classifyWsRequest, isAllowedWsPath, isWsHost } from "./index";
 import type { Env } from "./index";
 
 const BASE_URL = "https://api.botjao.com";
@@ -516,5 +516,243 @@ describe("cold-start readiness before body requests (P1)", () => {
     expect(await res.text()).toBe("accepted");
     expect(countPostCalls(portFetch)).toBe(1); // exactly one POST into the container (R1)
     expect(container.start).not.toHaveBeenCalled(); // it never slept
+  });
+});
+
+describe("merged Reverb WebSocket routing (Task 2)", () => {
+  const WS_HOSTS = "ws.botjao.com, pre-ws.botjao.com";
+  const WS_URL = "https://ws.botjao.com";
+
+  let errorSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  afterEach(() => errorSpy.mockRestore());
+
+  it("matches WS hostnames case-insensitively and handles comma-separated lists", () => {
+    expect(isWsHost("ws.botjao.com", WS_HOSTS)).toBe(true);
+    expect(isWsHost("PRE-WS.BOTJAO.COM", " ws.botjao.com , pre-ws.botjao.com ")).toBe(true);
+    expect(isWsHost("api.botjao.com", WS_HOSTS)).toBe(false);
+    expect(isWsHost("ws.botjao.com", undefined)).toBe(false);
+    expect(isWsHost("ws.botjao.com", "")).toBe(false);
+  });
+
+  it("allows only /app/<key> with safe characters and rejects traversal/encoding", () => {
+    expect(isAllowedWsPath("/app/abc123._-Z")).toBe(true);
+    expect(isAllowedWsPath("/app/")).toBe(false);
+    expect(isAllowedWsPath("/app/a/b")).toBe(false);
+    expect(isAllowedWsPath("/app/.")).toBe(false);
+    expect(isAllowedWsPath("/app/..")).toBe(false);
+    expect(isAllowedWsPath("/app/..%2fapps%2f1%2fevents")).toBe(false);
+    expect(isAllowedWsPath("/app/key%20space")).toBe(false);
+    expect(isAllowedWsPath("/apps/1/channels")).toBe(false);
+    expect(isAllowedWsPath("/api/health")).toBe(false);
+    expect(isAllowedWsPath("/up")).toBe(false);
+  });
+
+  it("classifies WS, API, reject-404, and reject-426 accurately", () => {
+    expect(
+      classifyWsRequest(
+        new Request(`${WS_URL}/app/myKey_1?protocol=7`, { headers: { Upgrade: "websocket" } }),
+        WS_HOSTS,
+      ),
+    ).toBe("ws");
+    expect(
+      classifyWsRequest(
+        new Request(`${WS_URL}/app/myKey_1`),
+        WS_HOSTS,
+      ),
+    ).toBe("reject-426");
+    expect(
+      classifyWsRequest(
+        new Request(`${WS_URL}/apps/1/events`, { method: "POST" }),
+        WS_HOSTS,
+      ),
+    ).toBe("reject-404");
+    expect(
+      classifyWsRequest(
+        new Request(`${BASE_URL}/app/myKey_1`, { headers: { Upgrade: "websocket" } }),
+        WS_HOSTS,
+      ),
+    ).toBe("api");
+  });
+
+  it("forwards valid WS upgrade on WS host to the singleton DO", async () => {
+    const stubFetch = vi.fn(async (_request: Request) => new Response(null, { status: 200 }));
+    const env = {
+      REVERB_WS_HOSTS: WS_HOSTS,
+      CONTAINER: { getByName: vi.fn(() => ({ fetch: stubFetch })) },
+    } as unknown as Env;
+
+    const req = new Request(`${WS_URL}/app/test-key?protocol=7`, {
+      method: "GET",
+      headers: { Upgrade: "websocket" },
+    });
+    const res = await worker.fetch(req, env, {} as ExecutionContext);
+
+    expect(res.status).toBe(200);
+    expect(env.CONTAINER.getByName).toHaveBeenCalledTimes(1);
+    expect(env.CONTAINER.getByName).toHaveBeenCalledWith("primary-apac", { locationHint: "apac-se" });
+    expect(stubFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["GET", "/apps/1/channels", undefined],
+    ["POST", "/apps/1/events", undefined],
+    ["GET", "/api/health", undefined],
+    ["GET", "/up", undefined],
+    ["GET", "/app/", undefined],
+    ["GET", "/app/a/b", undefined],
+    ["GET", "/app/..%2fapps%2f1%2fevents", undefined],
+    ["GET", "/app/.", undefined],
+    ["GET", "/app/..", undefined],
+    ["POST", "/app/key", { Upgrade: "websocket" }],
+  ])("rejects %s %s on WS host with 404 before waking DO", async (method, path, headers) => {
+    const stubFetch = vi.fn(async () => new Response("should-not-hit"));
+    const env = {
+      REVERB_WS_HOSTS: WS_HOSTS,
+      CONTAINER: { getByName: vi.fn(() => ({ fetch: stubFetch })) },
+    } as unknown as Env;
+
+    const res = await worker.fetch(
+      new Request(`${WS_URL}${path}`, { method, headers }),
+      env,
+      {} as ExecutionContext,
+    );
+
+    expect(res.status).toBe(404);
+    expect(env.CONTAINER.getByName).not.toHaveBeenCalled();
+    expect(stubFetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects GET /app/{key} on WS host without Upgrade: websocket with 426 before waking DO", async () => {
+    const stubFetch = vi.fn(async () => new Response("should-not-hit"));
+    const env = {
+      REVERB_WS_HOSTS: WS_HOSTS,
+      CONTAINER: { getByName: vi.fn(() => ({ fetch: stubFetch })) },
+    } as unknown as Env;
+
+    for (const headers of [undefined, { Upgrade: "h2c" }]) {
+      const res = await worker.fetch(
+        new Request(`${WS_URL}/app/my-key`, { headers }),
+        env,
+        {} as ExecutionContext,
+      );
+      expect(res.status).toBe(426);
+    }
+    expect(env.CONTAINER.getByName).not.toHaveBeenCalled();
+    expect(stubFetch).not.toHaveBeenCalled();
+  });
+
+  it("forwards WS request in DO to port 8081 preserving Origin/Upgrade/Sec-WebSocket-*/query and sanitizing X-Forwarded-*", async () => {
+    const { container, portFetch } = fakeContainer();
+    const env = { REVERB_WS_HOSTS: WS_HOSTS } as unknown as Env;
+    const instance = new BackendContainer(fakeCtx(container), env);
+
+    const req = new Request(`${WS_URL}/app/key_123?protocol=7&client=js`, {
+      method: "GET",
+      headers: {
+        Origin: "https://www.botjao.com",
+        Upgrade: "websocket",
+        Connection: "Upgrade",
+        "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+        "Sec-WebSocket-Version": "13",
+        "CF-Connecting-IP": "203.0.113.10",
+        "X-Forwarded-For": "1.2.3.4",
+        "X-Forwarded-Host": "evil.example",
+        "X-Forwarded-Port": "9999",
+      },
+    });
+    const res = await instance.fetch(req);
+
+    expect(res.status).toBe(200);
+    expect(container.getTcpPort).toHaveBeenCalledWith(8081);
+    expect(container.getTcpPort).not.toHaveBeenCalledWith(8080);
+
+    const forwarded = portFetch.mock.calls[0]?.[0] as Request;
+    const forwardedUrl = new URL(forwarded.url);
+    expect(forwardedUrl.protocol).toBe("http:");
+    expect(forwardedUrl.pathname).toBe("/app/key_123");
+    expect(forwardedUrl.search).toBe("?protocol=7&client=js");
+    expect(forwarded.headers.get("Origin")).toBe("https://www.botjao.com");
+    expect(forwarded.headers.get("Upgrade")).toBe("websocket");
+    expect(forwarded.headers.get("Sec-WebSocket-Key")).toBe("dGhlIHNhbXBsZSBub25jZQ==");
+    expect(forwarded.headers.get("Sec-WebSocket-Version")).toBe("13");
+    expect(forwarded.headers.get("X-Forwarded-Proto")).toBe("https");
+    expect(forwarded.headers.get("X-Forwarded-For")).toBe("203.0.113.10");
+    expect(forwarded.headers.get("X-Forwarded-Host")).toBeNull();
+    expect(forwarded.headers.get("X-Forwarded-Port")).toBeNull();
+  });
+
+  it("keeps API host /api/health and /app/key on port 8080 only", async () => {
+    const { container } = fakeContainer();
+    const env = { REVERB_WS_HOSTS: WS_HOSTS } as unknown as Env;
+    const instance = new BackendContainer(fakeCtx(container), env);
+
+    await instance.fetch(new Request(`${BASE_URL}/api/health`));
+    await instance.fetch(
+      new Request(`${BASE_URL}/app/key_123`, { headers: { Upgrade: "websocket" } }),
+    );
+
+    expect(container.getTcpPort).toHaveBeenCalledTimes(2);
+    expect(container.getTcpPort).toHaveBeenNthCalledWith(1, 8080);
+    expect(container.getTcpPort).toHaveBeenNthCalledWith(2, 8080);
+    expect(container.getTcpPort).not.toHaveBeenCalledWith(8081);
+  });
+
+  it("retries cold-start on port 8081 and succeeds after 2 failures", async () => {
+    const { container, portFetch } = fakeContainer();
+    container.running = false;
+    container.start.mockImplementation(() => {
+      container.running = true;
+    });
+    portFetch
+      .mockRejectedValueOnce(new Error("port 8081 not listening"))
+      .mockRejectedValueOnce(new Error("port 8081 still booting"))
+      .mockResolvedValueOnce(new Response("upgraded", { status: 200 }));
+    const env = { REVERB_WS_HOSTS: WS_HOSTS, BACKEND_FORWARD_TIMEOUT_MS: "3000" } as unknown as Env;
+    const instance = new BackendContainer(fakeCtx(container), env);
+
+    const res = await instance.fetch(
+      new Request(`${WS_URL}/app/key_123`, { headers: { Upgrade: "websocket" } }),
+    );
+
+    expect(res.status).toBe(200);
+    expect(container.getTcpPort).toHaveBeenCalledWith(8081);
+    expect(portFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("returns 503 when port 8081 stays unavailable past BACKEND_FORWARD_TIMEOUT_MS", async () => {
+    const { container, portFetch } = fakeContainer();
+    container.running = false;
+    portFetch.mockRejectedValue(new Error("port 8081 unreachable"));
+    const env = { REVERB_WS_HOSTS: WS_HOSTS, BACKEND_FORWARD_TIMEOUT_MS: "100" } as unknown as Env;
+    const instance = new BackendContainer(fakeCtx(container), env);
+
+    const res = await instance.fetch(
+      new Request(`${WS_URL}/app/key_123`, { headers: { Upgrade: "websocket" } }),
+    );
+
+    expect(res.status).toBe(503);
+    expect(container.getTcpPort).toHaveBeenCalledWith(8081);
+    expect(container.getTcpPort).not.toHaveBeenCalledWith(8080);
+  });
+
+  it("defense in depth: direct DO call rejects /apps/1/events (404) and missing Upgrade (426) without waking container", async () => {
+    const { container } = fakeContainer();
+    container.running = false;
+    const env = { REVERB_WS_HOSTS: WS_HOSTS } as unknown as Env;
+    const instance = new BackendContainer(fakeCtx(container), env);
+
+    const res404 = await instance.fetch(new Request(`${WS_URL}/apps/1/events`, { method: "POST" }));
+    expect(res404.status).toBe(404);
+
+    const res426 = await instance.fetch(new Request(`${WS_URL}/app/key_123`));
+    expect(res426.status).toBe(426);
+
+    expect(container.start).not.toHaveBeenCalled();
+    expect(container.getTcpPort).not.toHaveBeenCalled();
   });
 });

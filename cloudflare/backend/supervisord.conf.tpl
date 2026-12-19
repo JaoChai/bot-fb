@@ -90,3 +90,19 @@ stdout_logfile=/dev/stdout
 stdout_logfile_maxbytes=0
 stderr_logfile=/dev/stderr
 stderr_logfile_maxbytes=0
+
+[program:reverb]
+command=php /var/www/html/artisan reverb:start --host=0.0.0.0 --port=8081 --no-interaction
+; StartServer reads file cache every 5s — run as www-data so cache files stay writable by php-fpm
+user=www-data
+; Inherit non-/root HOME like scheduler/queue-workers so libpq SSL never probes /root
+environment=HOME="/tmp"
+autostart=true
+autorestart=true
+stopasgroup=true
+killasgroup=true
+stopwaitsecs=15
+stdout_logfile=/dev/stdout
+stdout_logfile_maxbytes=0
+stderr_logfile=/dev/stderr
+stderr_logfile_maxbytes=0

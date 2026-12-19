@@ -106,6 +106,7 @@ const EXPECTED_STAGING_PLAIN_TEXT_KEYS = [
   "REVERB_PORT",
   "REVERB_SCALING_ENABLED",
   "REVERB_SCHEME",
+  "REVERB_WS_HOSTS",
   "RUN_MIGRATIONS_ON_BOOT",
   "SANCTUM_STATEFUL_DOMAINS",
   "SESSION_DRIVER",
@@ -154,7 +155,23 @@ describe("cloudflare/backend config", () => {
     expect(worker.observability).toEqual({ enabled: true });
     expect(worker.workersDev).toBe(true);
     expect(worker.previewUrls).toBe(true);
-    expect(worker.triggers).toEqual([{ type: "scheduled", schedule: "* * * * *" }]);
+    if (mode === "staging") {
+      expect(worker.triggers).toBeUndefined();
+    } else {
+      expect(worker.triggers).toEqual([{ type: "scheduled", schedule: "* * * * *" }]);
+    }
+    if (mode === "staging" || mode === "staging-rehearsal") {
+      expect(textVars.REVERB_HOST).toBe("127.0.0.1");
+      expect(textVars.REVERB_PORT).toBe("8081");
+      expect(textVars.REVERB_SCHEME).toBe("http");
+    } else {
+      expect(worker.domains).not.toContain("ws.botjao.com");
+      expect(textVars.REVERB_HOST).not.toBe("127.0.0.1");
+      expect(textVars.REVERB_PORT).toBe("443");
+      expect(textVars.REVERB_SCHEME).toBe("https");
+      expect(worker.env).not.toHaveProperty("REVERB_WS_HOSTS");
+    }
+    expect(textVars.REVERB_SCALING_ENABLED).toBe("false");
 
     expect(config.containers).toEqual([backendExport.container]);
     expect(backendExport.type).toBe("durable-object");
@@ -214,6 +231,7 @@ describe("cloudflare/backend config", () => {
       expect(textVars.CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL).toBe("https://pre-app.botjao.com");
       expect(textVars.SANCTUM_STATEFUL_DOMAINS).toBe("pre-app.botjao.com");
       expect(textVars.REVERB_HOST).toBe("pre-ws.botjao.com");
+      expect(worker.env).not.toHaveProperty("REVERB_WS_HOSTS");
       expect(textVars.REVERB_ALLOWED_ORIGINS).toBe("pre-app.botjao.com");
       expect(textVars.CUSTOMER_FOLLOW_UP_DECISIONS_MODEL).toBe("google/gemini-decision-2");
 
@@ -235,6 +253,7 @@ describe("cloudflare/backend config", () => {
     expect(textVars.CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL).toBe("https://www.botjao.com");
     expect(textVars.SANCTUM_STATEFUL_DOMAINS).toBe("www.botjao.com");
     expect(textVars.REVERB_HOST).toBe("ws.botjao.com");
+    expect(config.worker.env).not.toHaveProperty("REVERB_WS_HOSTS");
     expect(textVars.REVERB_ALLOWED_ORIGINS).toBe("www.botjao.com");
     expect(textVars.CUSTOMER_FOLLOW_UP_DECISIONS_MODEL).toBe("google/gemini-decision-2");
     expect(Object.keys(textVars)).toHaveLength(54);
@@ -253,6 +272,7 @@ describe("cloudflare/backend config", () => {
     expect(textVars.CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL).toBe("https://www.botjao.com");
     expect(textVars.SANCTUM_STATEFUL_DOMAINS).toBe("www.botjao.com");
     expect(textVars.REVERB_HOST).toBe("ws.botjao.com");
+    expect(config.worker.env).not.toHaveProperty("REVERB_WS_HOSTS");
     expect(textVars.REVERB_ALLOWED_ORIGINS).toBe("www.botjao.com");
     expect(textVars.CUSTOMER_FOLLOW_UP_DECISIONS_MODEL).toBe("google/gemini-decision-2");
     expect(Object.keys(textVars)).toHaveLength(54);
@@ -271,12 +291,13 @@ describe("cloudflare/backend config", () => {
     expect(textVars.CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL).toBe("https://www.botjao.com");
     expect(textVars.SANCTUM_STATEFUL_DOMAINS).toBe("www.botjao.com");
     expect(textVars.REVERB_HOST).toBe("ws.botjao.com");
+    expect(config.worker.env).not.toHaveProperty("REVERB_WS_HOSTS");
     expect(textVars.REVERB_ALLOWED_ORIGINS).toBe("www.botjao.com");
     expect(textVars.CUSTOMER_FOLLOW_UP_DECISIONS_MODEL).toBe("google/gemini-decision-2");
     expect(Object.keys(textVars)).toHaveLength(54);
   });
 
-  it("configures staging mode with exact staging container name and 23 vars (no APP_URL)", () => {
+  it("configures staging mode with exact staging container name, no cron, and 24 vars (no APP_URL)", () => {
     const config = configFn({ mode: "staging", isPreview: false });
     const worker: WorkerConfig = config.worker;
     const textVars = extractTextVars(worker.env);
@@ -286,7 +307,8 @@ describe("cloudflare/backend config", () => {
 
     expect(worker.name).toBe("bot-fb-backend-staging");
     expect(backendExport.container?.name).toBe("bot-fb-backend-staging-backendcontainer-staging");
-    expect(worker.domains).toEqual(["cf-api.botjao.com"]);
+    expect(worker.domains).toEqual(["cf-api.botjao.com", "cf-ws.botjao.com"]);
+    expect(worker.triggers).toBeUndefined();
     expect(worker.env).not.toHaveProperty("APP_URL");
 
     expect(textVars.APP_ENV).toBe("staging");
@@ -294,8 +316,10 @@ describe("cloudflare/backend config", () => {
     expect(textVars.CACHE_PREFIX).toBe("botfb_cf_staging_");
     expect(textVars.ENABLE_SCHEDULER).toBe("true");
     expect(textVars.ENABLE_QUEUE_WORKERS).toBe("true");
+    expect(textVars.REVERB_ALLOWED_ORIGINS).toBe("cf-app.botjao.com");
+    expect(textVars.REVERB_WS_HOSTS).toBe("cf-ws.botjao.com");
     expect(Object.keys(textVars).sort()).toEqual([...EXPECTED_STAGING_PLAIN_TEXT_KEYS].sort());
-    expect(Object.keys(textVars)).toHaveLength(23);
+    expect(Object.keys(textVars)).toHaveLength(24);
   });
 
   it("configures staging-rehearsal mode (RH-5) matching staging except rehearsal domain", () => {
@@ -305,8 +329,10 @@ describe("cloudflare/backend config", () => {
     expect(rehearsal.worker.name).toBe("bot-fb-backend-staging");
     expect(rehearsal.worker.domains).toEqual([
       "cf-api.botjao.com",
+      "cf-ws.botjao.com",
       "rehearsal-cutover.botjao.com",
     ]);
+    expect(rehearsal.worker.triggers).toEqual([{ type: "scheduled", schedule: "* * * * *" }]);
     expect(rehearsal.worker.env).not.toHaveProperty("APP_URL");
     expect(extractTextVars(rehearsal.worker.env)).toEqual(extractTextVars(staging.worker.env));
   });

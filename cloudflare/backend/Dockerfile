@@ -99,7 +99,7 @@ COPY cloudflare/backend/supervisord.conf.tpl /etc/supervisor/laravel.conf.tpl
 COPY cloudflare/backend/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
-EXPOSE 8080
+EXPOSE 8080 8081
 
 # Health check — /up verifies framework boot; DB connectivity is checked by
 # /api/health which the keep-warm cron and monitors use.
