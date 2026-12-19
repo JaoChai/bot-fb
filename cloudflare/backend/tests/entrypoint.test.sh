@@ -55,6 +55,10 @@
 #          the cleanup hooks OFF (>=10 new connections, hooks probe 0),
 #          while the same setup with the marker (18b) enables them (hooks
 #          probe 1 in the real FPM child).
+# Case 22: merged Reverb inside bot-fb-backend container (dry-run + Dockerfile
+#          EXPOSE 8080 8081 + REAL IMAGE with APP_ENV=staging and dummy values:
+#          8080/up=200, 8081/up=200, reverb PID as www-data with HOME=/tmp,
+#          RealtimeHealthProbe check() returns "live":true).
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -337,6 +341,47 @@ else
   fail "case18a staging REGISTRATION_OPEN must be \"false\" in cloudflare.config.ts staging mode (value '${STAGING_REG_VALUE:-<none>}', occurrences '$STAGING_REG_COUNT')"
 fi
 
+# ---- Case 22 (dry-run): [program:reverb] + Dockerfile EXPOSE 8080 8081 ------
+OUT22="$WORK/case22"
+run_dry "$OUT22" APP_ENV=staging ENABLE_SCHEDULER=false ENABLE_QUEUE_WORKERS=false bash "$ENTRYPOINT" >/dev/null 2>&1
+CONF22="$OUT22/supervisord.conf"
+prop_of22() {
+  awk -v prog="$1" -v key="$2" '
+    /^\[program:/ { in_prog = ($0 == prog) }
+    in_prog && index($0, key "=") == 1 { print substr($0, length(key) + 2); exit }
+  ' "$3"
+}
+REVERB_AUTO="$(prop_of22 '[program:reverb]' autostart "$CONF22")"
+REVERB_USER="$(prop_of22 '[program:reverb]' user "$CONF22")"
+REVERB_ENV="$(prop_of22 '[program:reverb]' environment "$CONF22")"
+REVERB_CMD="$(prop_of22 '[program:reverb]' command "$CONF22")"
+REVERB_AR="$(prop_of22 '[program:reverb]' autorestart "$CONF22")"
+REVERB_SG="$(prop_of22 '[program:reverb]' stopasgroup "$CONF22")"
+REVERB_KG="$(prop_of22 '[program:reverb]' killasgroup "$CONF22")"
+REVERB_SW="$(prop_of22 '[program:reverb]' stopwaitsecs "$CONF22")"
+REVERB_OUT="$(prop_of22 '[program:reverb]' stdout_logfile "$CONF22")"
+REVERB_ERR="$(prop_of22 '[program:reverb]' stderr_logfile "$CONF22")"
+if [ -f "$CONF22" ] \
+  && [ "$REVERB_AUTO" = "true" ] \
+  && [ "$REVERB_USER" = "www-data" ] \
+  && [ "$REVERB_ENV" = 'HOME="/tmp"' ] \
+  && [[ "$REVERB_CMD" == *"reverb:start --host=0.0.0.0 --port=8081"* ]] \
+  && [ "$REVERB_AR" = "true" ] \
+  && [ "$REVERB_SG" = "true" ] \
+  && [ "$REVERB_KG" = "true" ] \
+  && [ "$REVERB_SW" = "15" ] \
+  && [ "$REVERB_OUT" = "/dev/stdout" ] \
+  && [ "$REVERB_ERR" = "/dev/stderr" ]; then
+  ok "case22a rendered conf has [program:reverb] autostart=true, user=www-data, HOME=/tmp, port 8081, stopwaitsecs=15, stdout/stderr"
+else
+  fail "case22a [program:reverb] mismatch (auto='$REVERB_AUTO', user='$REVERB_USER', env='$REVERB_ENV', cmd='$REVERB_CMD', ar='$REVERB_AR', sg='$REVERB_SG', kg='$REVERB_KG', sw='$REVERB_SW', out='$REVERB_OUT', err='$REVERB_ERR')"
+fi
+if grep -Eq '^EXPOSE[[:space:]]+8080[[:space:]]+8081$' "$HERE/Dockerfile"; then
+  ok "case22b Dockerfile exposes both 8080 and 8081"
+else
+  fail "case22b Dockerfile must declare EXPOSE 8080 8081"
+fi
+
 # ---- Case 14: real image — rendered conf + cache-key write permissions -------
 IMAGE="${ENTRYPOINT_TEST_IMAGE:-bot-fb-cf-backend:test}"
 IMAGE_BUILT_BY_TEST=0
@@ -564,8 +609,8 @@ if docker image inspect "$IMAGE" >/dev/null 2>&1; then
   PG18_CID="$(docker run -d --name "cf-tdd-pg18-$$" --network "$NET18" \
     -e POSTGRES_HOST_AUTH_METHOD=trust \
     pgvector/pgvector:pg16 sh -c 'openssl req -new -x509 -days 1 -nodes -subj "/CN=tdd18" -out /tmp/server.crt -keyout /tmp/server.key && cp /tmp/server.crt /var/lib/postgresql/server.crt && cp /tmp/server.key /var/lib/postgresql/server.key && chown postgres:postgres /var/lib/postgresql/server.crt /var/lib/postgresql/server.key && chmod 600 /var/lib/postgresql/server.key && chmod 644 /var/lib/postgresql/server.crt && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/var/lib/postgresql/server.crt -c ssl_key_file=/var/lib/postgresql/server.key -c log_connections=on -c log_disconnections=on')"
-  APP18A_CID=""; APP18B_CID=""; APP18C_CID=""
-  trap 'rm -rf "$WORK"; docker rm -f "$CID" "$APP16_CID" "$PG16_CID" "$PG18_CID" "$APP18A_CID" "$APP18B_CID" "$APP18C_CID" >/dev/null 2>&1; docker network rm "$NET16" "$NET18" >/dev/null 2>&1; [ "$IMAGE_BUILT_BY_TEST" = "1" ] && docker rmi "$IMAGE" >/dev/null 2>&1; exit "$FINAL"' EXIT
+  APP18A_CID=""; APP18B_CID=""; APP18C_CID=""; APP22_CID=""
+  trap 'rm -rf "$WORK"; docker rm -f "$CID" "$APP16_CID" "$PG16_CID" "$PG18_CID" "$APP18A_CID" "$APP18B_CID" "$APP18C_CID" "$APP22_CID" >/dev/null 2>&1; docker network rm "$NET16" "$NET18" >/dev/null 2>&1; [ "$IMAGE_BUILT_BY_TEST" = "1" ] && docker rmi "$IMAGE" >/dev/null 2>&1; exit "$FINAL"' EXIT
 
   pg18_ready=0
   for i in $(seq 1 60); do
@@ -965,6 +1010,65 @@ PHP
   else
     fail "case18-21 local SSL postgres did not become ready in time"
   fi
+fi
+
+# ---- Case 22 (real image): merged Reverb runs on 8081 alongside nginx/php-fpm on 8080 ----
+if docker image inspect "$IMAGE" >/dev/null 2>&1; then
+  MSYS_NO_PATHCONV=1
+  export MSYS_NO_PATHCONV
+  APP22_CID="$(docker run -d --name "cf-tdd-app22-$$" \
+    -e APP_ENV=staging \
+    -e APP_KEY="base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" \
+    -e BROADCAST_CONNECTION=reverb \
+    -e CACHE_STORE=file \
+    -e FILESYSTEM_DISK=local \
+    -e ENABLE_SCHEDULER=false \
+    -e ENABLE_QUEUE_WORKERS=false \
+    -e RUN_MIGRATIONS_ON_BOOT=false \
+    -e REVERB_APP_ID=123456 \
+    -e REVERB_APP_KEY=staging-dummy-key \
+    -e REVERB_APP_SECRET=staging-dummy-secret \
+    -e REVERB_HOST=127.0.0.1 \
+    -e REVERB_PORT=8081 \
+    -e REVERB_SCHEME=http \
+    -e REVERB_SCALING_ENABLED=false \
+    -e REVERB_ALLOWED_ORIGINS=cf-app.botjao.com \
+    "$IMAGE")"
+  HTTP8080_22=""
+  HTTP8081_22=""
+  for i in $(seq 1 40); do
+    HTTP8080_22="$(docker exec "$APP22_CID" sh -c "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/up" 2>/dev/null || echo 000)"
+    HTTP8081_22="$(docker exec "$APP22_CID" sh -c "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8081/up" 2>/dev/null || echo 000)"
+    if [ "$HTTP8080_22" = "200" ] && [ "$HTTP8081_22" = "200" ]; then
+      break
+    fi
+    sleep 1
+  done
+  if [ "$HTTP8080_22" = "200" ] && [ "$HTTP8081_22" = "200" ]; then
+    ok "case22c real image answers 200 on both 127.0.0.1:8080/up and 127.0.0.1:8081/up"
+  else
+    fail "case22c expected 200 on 8080/up and 8081/up (got 8080='$HTTP8080_22', 8081='$HTTP8081_22')"
+  fi
+
+  REVERB_PID22="$(docker exec "$APP22_CID" sh -c "pgrep -u www-data -f 'reverb:start' 2>/dev/null | head -1" || true)"
+  REVERB_HOME22=""
+  if [ -n "$REVERB_PID22" ]; then
+    REVERB_HOME22="$(docker exec -u www-data "$APP22_CID" sh -c "tr '\0' '\n' < '/proc/$REVERB_PID22/environ' 2>/dev/null | grep '^HOME=' | head -1" || true)"
+  fi
+  if [ -n "$REVERB_PID22" ] && [ "$REVERB_HOME22" = "HOME=/tmp" ]; then
+    ok "case22d reverb:start runs as www-data (pid=$REVERB_PID22) with $REVERB_HOME22"
+  else
+    fail "case22d reverb:start must run as www-data with HOME=/tmp (pid='${REVERB_PID22:-<none>}', home='${REVERB_HOME22:-<none>}')"
+  fi
+
+  PROBE22="$(docker exec -u www-data "$APP22_CID" sh -c 'php artisan tinker --execute="echo json_encode((new \App\Services\Health\RealtimeHealthProbe)->check());"' 2>/dev/null || true)"
+  if [[ "$PROBE22" == *'"live":true'* ]]; then
+    ok "case22e RealtimeHealthProbe check() returns live:true over loopback 127.0.0.1:8081"
+  else
+    fail "case22e RealtimeHealthProbe check() must return '"live":true'; got: '$PROBE22'"
+  fi
+  docker rm -f "$APP22_CID" >/dev/null 2>&1 || true
+  APP22_CID=""
 fi
 
 FINAL=$FAILURES
