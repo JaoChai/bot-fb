@@ -19,10 +19,85 @@ import { DurableObject } from "cloudflare:workers";
 export interface Env extends Record<string, unknown> {
   /** Durable Object namespace bound to BackendContainer. */
   CONTAINER: DurableObjectNamespace<BackendContainer>;
+  /** Comma-separated WebSocket hostnames routed to Reverb on port 8081. */
+  REVERB_WS_HOSTS?: string;
 }
 
 /** Port nginx listens on inside the container (cloudflare/backend/Dockerfile). */
 const CONTAINER_PORT = 8080;
+
+/** Port Laravel Reverb listens on inside the container (supervisord.conf.tpl). */
+const REVERB_PORT = 8081;
+
+export type RequestRoute = "api" | "ws" | "reject-404" | "reject-426";
+
+/** Strictly allow /app/<key> with safe characters (no %, no ., no .., no nested slashes). */
+const ALLOWED_WS_PATH_RE = /^\/app\/[A-Za-z0-9._-]+$/;
+
+/** Match a hostname against the comma-separated REVERB_WS_HOSTS env value. */
+export function isWsHost(hostname: string, wsHostsEnv: string | undefined): boolean {
+  if (!wsHostsEnv) {
+    return false;
+  }
+  const normalized = hostname.trim().toLowerCase();
+  if (!normalized) {
+    return false;
+  }
+  return wsHostsEnv
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean)
+    .includes(normalized);
+}
+
+/** Return true only for canonical /app/<appKey> paths without encoding or dot segments. */
+export function isAllowedWsPath(pathname: string): boolean {
+  if (pathname.includes("%") || !ALLOWED_WS_PATH_RE.test(pathname)) {
+    return false;
+  }
+  const key = pathname.slice("/app/".length);
+  return key !== "." && key !== "..";
+}
+
+/** Extract the raw request path before query/fragment without percent-decoding or dot collapse. */
+function rawPathOf(urlString: string): string {
+  const afterScheme = urlString.indexOf("://");
+  const pathStart = afterScheme >= 0 ? urlString.indexOf("/", afterScheme + 3) : urlString.indexOf("/");
+  if (pathStart < 0) {
+    return "/";
+  }
+  const queryStart = urlString.indexOf("?", pathStart);
+  const hashStart = urlString.indexOf("#", pathStart);
+  const endCandidates = [queryStart, hashStart].filter((idx) => idx >= 0);
+  const pathEnd = endCandidates.length > 0 ? Math.min(...endCandidates) : urlString.length;
+  return urlString.slice(pathStart, pathEnd);
+}
+
+/** Classify incoming Worker/DO requests before waking the container. */
+export function classifyWsRequest(request: Request, wsHostsEnv: string | undefined): RequestRoute {
+  const url = new URL(request.url);
+  if (!isWsHost(url.hostname, wsHostsEnv)) {
+    return "api";
+  }
+  if (request.method !== "GET") {
+    return "reject-404";
+  }
+  const rawPath = rawPathOf(request.url);
+  if (!isAllowedWsPath(rawPath) || !isAllowedWsPath(url.pathname)) {
+    return "reject-404";
+  }
+  if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+    return "reject-426";
+  }
+  return "ws";
+}
+
+function rejectWsResponse(route: "reject-404" | "reject-426"): Response {
+  if (route === "reject-426") {
+    return new Response("Upgrade Required", { status: 426, headers: { Upgrade: "websocket" } });
+  }
+  return new Response("Not Found", { status: 404 });
+}
 
 /** Methods that may carry a request body (everything else is bodyless). */
 const METHODS_WITH_BODY = new Set(["POST", "PUT", "PATCH"]);
@@ -74,10 +149,14 @@ export class BackendContainer extends DurableObject<Env> {
     }
   }
 
-  /** HTTP entry: ensure the container is running, then proxy the request. */
+  /** HTTP/WS entry: defense-in-depth classification before waking the container. */
   async fetch(request: Request): Promise<Response> {
+    const route = classifyWsRequest(request, this.env.REVERB_WS_HOSTS as string | undefined);
+    if (route === "reject-404" || route === "reject-426") {
+      return rejectWsResponse(route);
+    }
     await this.ensureRunning();
-    return this.forwardWithRetry(request);
+    return this.forwardWithRetry(request, route === "ws" ? REVERB_PORT : CONTAINER_PORT);
   }
 
   /**
@@ -167,8 +246,10 @@ export class BackendContainer extends DurableObject<Env> {
     return container;
   }
 
-  private containerPort(): ContainerHandle["getTcpPort"] extends (p: number) => infer P ? P : never {
-    return this.containerHandle().getTcpPort(CONTAINER_PORT);
+  private containerPort(
+    port: number = CONTAINER_PORT,
+  ): ContainerHandle["getTcpPort"] extends (p: number) => infer P ? P : never {
+    return this.containerHandle().getTcpPort(port);
   }
 
   /**
@@ -220,7 +301,7 @@ export class BackendContainer extends DurableObject<Env> {
    * of failing immediately. If the container never becomes ready within the
    * timeout budget, the 503 goes out WITHOUT the request being sent at all.
    */
-  private async forwardWithRetry(request: Request): Promise<Response> {
+  private async forwardWithRetry(request: Request, port: number = CONTAINER_PORT): Promise<Response> {
     const timeoutMs = Math.max(0, Number(this.env.BACKEND_FORWARD_TIMEOUT_MS ?? FORWARD_TIMEOUT_MS));
     let lastError: unknown = null;
 
@@ -271,7 +352,7 @@ export class BackendContainer extends DurableObject<Env> {
         return Response.json({ error: "backend container unavailable" }, { status: 503 });
       }
       try {
-        return await this.containerPort().fetch(makeContainerRequest());
+        return await this.containerPort(port).fetch(makeContainerRequest());
       } catch (error) {
         console.error("backend container request with a body failed (no retry, R1)", error);
         return Response.json({ error: "backend container unavailable" }, { status: 503 });
@@ -280,7 +361,7 @@ export class BackendContainer extends DurableObject<Env> {
 
     while (Date.now() < deadline) {
       try {
-        return await this.containerPort().fetch(makeContainerRequest());
+        return await this.containerPort(port).fetch(makeContainerRequest());
       } catch (error) {
         lastError = error;
         await new Promise((resolve) => setTimeout(resolve, RETRY_INTERVAL_MS));
@@ -341,6 +422,11 @@ export class BackendContainer extends DurableObject<Env> {
  */
 export default {
   async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
+    // Reject invalid WS-host requests at the Worker edge before waking the DO/container.
+    const route = classifyWsRequest(request, env.REVERB_WS_HOSTS);
+    if (route === "reject-404" || route === "reject-426") {
+      return rejectWsResponse(route);
+    }
     // APAC placement: the old "primary" DO was created in US-East and a
     // locationHint cannot move an existing DO, so the singleton was renamed —
     // lookups must use the new name + hint or the US copy keeps serving.

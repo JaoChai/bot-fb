@@ -728,7 +728,7 @@ describe("merged Reverb WebSocket routing (Task 2)", () => {
     const { container, portFetch } = fakeContainer();
     container.running = false;
     portFetch.mockRejectedValue(new Error("port 8081 unreachable"));
-    const env = { REVERB_WS_HOSTS: WS_HOSTS, BACKEND_FORWARD_TIMEOUT_MS: "0" } as unknown as Env;
+    const env = { REVERB_WS_HOSTS: WS_HOSTS, BACKEND_FORWARD_TIMEOUT_MS: "100" } as unknown as Env;
     const instance = new BackendContainer(fakeCtx(container), env);
 
     const res = await instance.fetch(
@@ -737,6 +737,7 @@ describe("merged Reverb WebSocket routing (Task 2)", () => {
 
     expect(res.status).toBe(503);
     expect(container.getTcpPort).toHaveBeenCalledWith(8081);
+    expect(container.getTcpPort).not.toHaveBeenCalledWith(8080);
   });
 
   it("defense in depth: direct DO call rejects /apps/1/events (404) and missing Upgrade (426) without waking container", async () => {
