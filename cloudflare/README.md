@@ -6,7 +6,7 @@
 | Worker | โดเมน | หน้าที่ | Container |
 |---|---|---|---|
 | `bot-fb-frontend` | `www.botjao.com` | Static Assets + SPA fallback + `/health` (Task 3, รวม branch มาแล้ว) | ไม่มี |
-| `bot-fb-backend` | `api.botjao.com`, `ws.botjao.com` *(mode `live`)* | HTTP API → container:8080 + WebSocket `GET /app/<key>` → container:8081 (merged Reverb) + Cron `* * * * *` keep-warm *(ยกเว้น `staging` ไม่มี cron)* | `basic` (1 GiB RAM) |
+| `bot-fb-backend` | `api.botjao.com` *(โหมด `live` ยังไม่ย้าย `ws.botjao.com` ใน PR #373; staging เพิ่ม `cf-ws.botjao.com`)* | HTTP API → container:8080 + Reverb บน container:8081 *(prod ยังไม่ route จนกว่า PR cutover จะตั้ง `REVERB_WS_HOSTS`)* + Cron `* * * * *` keep-warm *(ยกเว้น `staging` ไม่มี cron)* | `basic` (1 GiB RAM) |
 | `bot-fb-reverb` | *(คงไว้เป็นเป้าย้อนกลับหลังสลับ)* | แยกเดิม — ปลด `ws.botjao.com` เมื่อสลับมา `bot-fb-backend` และลบหลัง soak 24–48 ชม. ตามอนุมัติเจ้านาย | `lite` (256 MiB RAM) |
 
 - ทุก env (secrets/vars) ที่ Worker เห็น จะถูกส่งต่อเป็น process env ของ container
@@ -232,24 +232,41 @@ cd backend && ./vendor/bin/phpunit && ./vendor/bin/pint --test
 
 ---
 
-## 6. รวม Reverb เข้า `bot-fb-backend` (Staging, Cutover และ Rollback คู่)
+## 6. รวม Reverb เข้า `bot-fb-backend` (Staging, Cutover PR ในอนาคต และ Rollback คู่)
 
-### สถาปัตยกรรมหลังรวม
-- `supervisord` ใน container `bot-fb-backend` รัน `php artisan reverb:start --host=0.0.0.0 --port=8081` (`user=www-data`, `HOME="/tmp"`, `stopwaitsecs=15`)
-- Laravel (`broadcaster` และ `RealtimeHealthProbe`) ติดต่อ Reverb ผ่าน loopback `http://127.0.0.1:8081` (`REVERB_HOST=127.0.0.1`, `REVERB_PORT=8081`, `REVERB_SCHEME=http`)
-- Worker `bot-fb-backend` ใช้ `REVERB_WS_HOSTS` แยกโดเมน WebSocket:
+### สถาปัตยกรรมปัจจุบัน (หลัง PR #373 — แยกการพลิกโหมด production ออกแล้ว)
+- `supervisord` ใน container `bot-fb-backend` รัน `php artisan reverb:start --host=0.0.0.0 --port=8081 --no-interaction` (`user=www-data`, `HOME="/tmp"`, `stopwaitsecs=15`)
+- **โหมด production (`standby`, `cutover-app`, `cutover-active`, `live`):** คงค่า `domains`, `REVERB_HOST`, `REVERB_PORT="443"`, `REVERB_SCHEME="https"` เหมือน `ccc01664` ทุกค่า และ **ไม่ตั้ง `REVERB_WS_HOSTS`**
+  - จึง merge PR #373 หรือ deploy backend เพื่อเรื่องอื่นได้โดย **ไม่ย้าย `ws.botjao.com` และไม่เปลี่ยนปลายทาง broadcast** (Reverb บน `:8081` รันว่างไว้เฉย ๆ และ route WS ยังไม่ทำงาน)
+- **โหมด `staging` / `staging-rehearsal`:** ใช้ loopback `http://127.0.0.1:8081` (`REVERB_HOST=127.0.0.1`, `REVERB_PORT=8081`, `REVERB_SCHEME=http`), ตั้ง `REVERB_WS_HOSTS="cf-ws.botjao.com"`, และผูกโดเมน `cf-ws.botjao.com`
   - โดเมน WS: อนุญาตเฉพาะ `GET /app/<key>` + `Upgrade: websocket` → `getTcpPort(8081)` (ห้าม `%`, `.`, `..`, nested slash)
   - `/apps/*` และ path อื่นบนโดเมน WS → `404`, `GET /app/<key>` ไม่มี `Upgrade: websocket` → `426` (ปฏิเสธที่ Worker edge ก่อนปลุก DO และเช็กซ้ำใน DO)
   - โดเมน API → พอร์ต `8080` เท่านั้น
 - โหมด `staging` **ไม่มี cron trigger** (`triggers === undefined`) และต้องลบทรัพยากร staging (`bot-fb-backend-staging`, `bot-fb-frontend-staging`, `cf-api`/`cf-ws`/`cf-app`) หลัง QA PASS
 
-### ลำดับ Cutover (ต้องได้รับอนุมัติเจ้านายแยก)
-1. บันทึกเป้าย้อนกลับของ `bot-fb-backend` และ `bot-fb-reverb` (Worker version + container version)
-2. หลัง merge และ CI `main` เขียว: ปลด `ws.botjao.com` จาก `bot-fb-reverb` ก่อน (`cd cloudflare/reverb && npx cf workers triggers deploy -m standby`) แล้วจึง `cd cloudflare/backend && npx cf deploy -m live`
-3. ตรวจ `/api/health`, `/api/health/realtime` (`live: true`), `wss://ws.botjao.com/app/<key>` (`101`), `https://ws.botjao.com/apps/1/channels` (`404`), RAM peak `< 85%`, และ `bot-fb-reverb` มี `0` request
-4. Soak 24–48 ชม. ก่อนขอลบ `bot-fb-reverb` แยก
+### ค่าโหมด Production สำหรับ PR Cutover เล็กในอนาคต (ยังไม่เปิด PR — ต้องได้รับอนุมัติเจ้านายแยก)
+ในวัน cutover ให้เปิด PR config เล็กแก้เฉพาะ `cloudflare/backend/cloudflare.config.ts` (และอัปเดต `src/config.test.ts` จาก 54 → 55 keys):
 
-### Rollback คู่ (< 3 นาที)
-1. ถอย `bot-fb-backend` กลับรุ่นก่อนหน้า
+| โหมด | `domains` | `REVERB_HOST` | `REVERB_PORT` | `REVERB_SCHEME` | `REVERB_WS_HOSTS` |
+|---|---|---|---|---|---|
+| `standby` | `["pre-api.botjao.com"]` | `"127.0.0.1"` | `"8081"` | `"http"` | `"pre-ws.botjao.com"` |
+| `cutover-app` | `["pre-api.botjao.com"]` | `"127.0.0.1"` | `"8081"` | `"http"` | `"ws.botjao.com"` |
+| `cutover-active` | `["pre-api.botjao.com"]` | `"127.0.0.1"` | `"8081"` | `"http"` | `"ws.botjao.com"` |
+| `live` | `["pre-api.botjao.com", "api.botjao.com", "ws.botjao.com"]` | `"127.0.0.1"` | `"8081"` | `"http"` | `"ws.botjao.com"` |
+
+### ลำดับ Cutover (ต้องได้รับอนุมัติเจ้านายแยก และแนะนำช่วงทราฟฟิกต่ำ)
+1. บันทึกเป้าย้อนกลับของ `bot-fb-backend` และ `bot-fb-reverb` (Worker version + container version)
+2. Merge PR config cutover ข้างต้นและรอ CI `main` เขียว
+3. **ปลด `ws.botjao.com` จาก `bot-fb-reverb` ก่อน:** `cd cloudflare/reverb && npx cf workers triggers deploy -m standby` *(คง `pre-ws.botjao.com` และ secret เดิมไว้เป็นเป้าย้อนกลับ)*
+4. **Deploy `bot-fb-backend` โหมด `live`:** `cd cloudflare/backend && npx cf deploy -m live --containers-rollout immediate --durable-objects-code-update-mode immediate`
+5. **ตรวจหลังสลับ (ห้ามดูแค่ `/api/health/realtime` เพราะ probe วิ่ง loopback มองไม่เห็นกรณีโดเมนชี้ผิดที่):**
+   - `GET https://api.botjao.com/api/health` = `200`, `GET https://api.botjao.com/api/health/realtime` = `200` (`broadcasting.live: true`, `checked_at` ขยับ)
+   - **เช็ก WebSocket จากภายนอก:** `wss://ws.botjao.com/app/<key>` = **`101 Switching Protocols`** + ข้อความสดขึ้นหน้าแอดมินจริง
+   - `GET https://ws.botjao.com/apps/1/channels` = `404`, `GET https://ws.botjao.com/app/<key>` (ไม่มี `Upgrade: websocket`) = `426`
+   - Cloudflare container metrics: RAM peak `< 85%` ของ 1 GiB และ `bot-fb-reverb` มี `0` request
+6. Soak 24–48 ชม. ก่อนขอลบ `bot-fb-reverb` แยก
+
+### Rollback คู่ (< 3 นาที — ต้องทำครบทั้ง 2 ข้อคู่กัน)
+1. ถอย `bot-fb-backend` กลับรุ่นก่อนหน้า (ซึ่งชี้ `REVERB_HOST=ws.botjao.com:443/https` และไม่ถือโดเมน `ws.botjao.com`)
 2. คืน `ws.botjao.com` ให้ `bot-fb-reverb`: `cd cloudflare/reverb && npx cf workers triggers deploy -m live`
-3. ตรวจ `/api/health/realtime`, `wss://ws.botjao.com/app/<key>` (`101`), และข้อความสดในหน้าแอดมิน
+3. ตรวจ `GET /api/health/realtime` (`live: true`), **เช็กจากภายนอก `wss://ws.botjao.com/app/<key>` = `101`**, และข้อความสดในหน้าแอดมิน
