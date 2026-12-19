@@ -98,3 +98,9 @@ description = "Neon DB_PASSWORD in DEPLOYMENT_CHECKLIST.md - rotated 31 Oct, dea
 condition = "AND"
 commits = ['''9f925e881ed508891946d0cc2e66d7a171abb133''']
 paths = ['''^DEPLOYMENT_CHECKLIST\.md$''']
+
+[[allowlists]]
+description = "RFC 6455 sample Sec-WebSocket-Key test fixture in index.test.ts (1 finding)"
+condition = "AND"
+paths = ['''^cloudflare/backend/src/index\.test\.ts$''']
+regexes = ['''dGhlIHNhbXBsZSBub25jZQ==''']
