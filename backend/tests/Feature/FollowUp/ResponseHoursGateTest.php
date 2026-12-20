@@ -4,6 +4,7 @@ namespace Tests\Feature\FollowUp;
 
 use App\Models\Bot;
 use App\Models\User;
+use App\Services\FollowUp\FollowUpApprovalService;
 use App\Services\FollowUp\FollowUpResponseHours;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -141,6 +142,54 @@ class ResponseHoursGateTest extends TestCase
         $this->assertNull(FollowUpResponseHours::closureReason((int) $bot->id, $this->at('2026-11-16 10:00:00')), 'JSON ที่เป็น string ไม่ใช่ array = ไม่จำกัด');
         DB::table('bot_settings')->where('bot_id', $bot->id)->update(['response_hours' => 'null']);
         $this->assertNull(FollowUpResponseHours::closureReason((int) $bot->id, $this->at('2026-11-16 10:00:00')), 'JSON null = ไม่จำกัด');
+    }
+
+    #[Test]
+    public function test_holiday_returns_holiday_reason_even_when_response_hours_disabled(): void
+    {
+        $bot = $this->botWithHours(self::BOT26_HOURS, enabled: false);
+        // 16/11/2026 = จันทร์ (วันเปิด + อยู่ในหน้าต่างคงที่) แต่วันหยุดครอบคลุม → holiday ชนะ
+        DB::table('bot_holidays')->insert([
+            'bot_id' => $bot->id,
+            'name' => 'วันหยุดทดสอบ',
+            'start_date' => '2026-11-15',
+            'end_date' => '2026-11-16',
+            'message' => null,
+            'created_at' => '2026-11-15 10:00:00',
+            'updated_at' => '2026-11-15 10:00:00',
+        ]);
+
+        $this->assertSame('holiday', FollowUpResponseHours::closureReason((int) $bot->id, $this->at('2026-11-16 10:00:00')));
+    }
+
+    #[Test]
+    public function test_holiday_overrides_open_weekly_slot_and_reopens_day_after_end_date(): void
+    {
+        $bot = $this->botWithHours(self::BOT26_HOURS);
+        DB::table('bot_holidays')->insert([
+            'bot_id' => $bot->id,
+            'name' => 'วันหยุดทดสอบ',
+            'start_date' => '2026-11-15',
+            'end_date' => '2026-11-16',
+            'message' => null,
+            'created_at' => '2026-11-15 10:00:00',
+            'updated_at' => '2026-11-15 10:00:00',
+        ]);
+
+        $this->assertSame('holiday', FollowUpResponseHours::closureReason((int) $bot->id, $this->at('2026-11-16 10:00:00')));
+        // 17/11/2026 = วันอังคาร มีสล็อต 08:00-23:00 + อยู่ในหน้าต่างคงที่ → กลับมาเปิดเอง (เท่ากับวันถัดจาก end_date)
+        $this->assertNull(FollowUpResponseHours::closureReason((int) $bot->id, $this->at('2026-11-17 10:00:00')));
+    }
+
+    #[Test]
+    public function test_approval_gate_answer_for_holiday_is_non_generic_thai_message(): void
+    {
+        $gate = (new \ReflectionClass(FollowUpApprovalService::class))
+            ->getConstant('ANSWERS_GATE');
+
+        $this->assertIsArray($gate);
+        $this->assertArrayHasKey('holiday', $gate);
+        $this->assertStringContainsString('วันหยุด', $gate['holiday'], 'ต้องบอกสาเหตุวันหยุด ไม่ใช่ข้อความ generic');
     }
 
     // ------------------------------------------------------------------
