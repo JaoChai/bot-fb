@@ -12,6 +12,7 @@ use App\Services\LINEService;
 use App\Services\MessageAggregationService;
 use App\Services\ProfilePictureService;
 use App\Services\RateLimitService;
+use App\Services\ResponseHoursReplyService;
 use App\Services\ResponseHoursService;
 use App\Services\SmartAggregation\SmartAggregationAnalyzer;
 use App\Services\SmartAggregation\UserTypingStats;
@@ -77,9 +78,15 @@ class LineWebhookContextService
                 ->whereIn('status', ['active', 'handover'])
                 ->first();
 
-            if (! $existingConv || ! $existingConv->is_handover) {
-                $this->dispatchOfflineMessage($ctx, $replyToken, $userId);
-            }
+            // วันหยุดส่งข้อความวันหยุด 1 ครั้งแม้ handover; นอกเวลาปกติข้าม handover เหมือนเดิม
+            app(ResponseHoursReplyService::class)->handleLine(
+                $ctx->bot,
+                $responseHoursResult,
+                $existingConv,
+                $replyToken,
+                $userId,
+                $this->line,
+            );
 
             $ctx->gateDecision = GateDecision::OUTSIDE_HOURS;
 
@@ -350,9 +357,15 @@ class LineWebhookContextService
         // sends the offline reply / skips the AI response. Setting OUTSIDE_HOURS halts the
         // pipeline before Stage 3, so no vision / EasySlip call runs.
         if ($isImage && $outsideHours) {
-            if (! $ctx->conversation || ! $ctx->conversation->is_handover) {
-                $this->dispatchOfflineMessage($ctx, $replyToken, $userId);
-            }
+            // วันหยุดส่งข้อความวันหยุด 1 ครั้งแม้ handover; นอกเวลาปกติข้าม handover เหมือนเดิม
+            app(ResponseHoursReplyService::class)->handleLine(
+                $ctx->bot,
+                $responseHoursResult,
+                $ctx->conversation,
+                $replyToken,
+                $userId,
+                $this->line,
+            );
 
             $ctx->gateDecision = GateDecision::OUTSIDE_HOURS;
 
@@ -447,32 +460,5 @@ class LineWebhookContextService
             'total_messages' => DB::raw('total_messages + 1'),
             'last_active_at' => now(),
         ]);
-    }
-
-    /**
-     * Port of ProcessLINEWebhook::handleOutsideResponseHours (lines 1349-1375).
-     */
-    private function dispatchOfflineMessage(WebhookContext $ctx, ?string $replyToken, string $userId): void
-    {
-        $message = $this->responseHours->getOfflineMessage($ctx->bot->settings);
-
-        Log::info('Message received outside response hours', [
-            'bot_id' => $ctx->bot->id,
-            'has_offline_message' => $message !== null,
-        ]);
-
-        if (! $message) {
-            return;
-        }
-
-        try {
-            $retryKey = $this->line->generateRetryKey();
-            $this->line->replyWithFallback($ctx->bot, $replyToken, $userId, [$message], $retryKey);
-        } catch (\Exception $e) {
-            Log::warning('Failed to send offline message', [
-                'bot_id' => $ctx->bot->id,
-                'error' => $e->getMessage(),
-            ]);
-        }
     }
 }
