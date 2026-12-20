@@ -456,6 +456,7 @@ class ProcessLINEWebhook implements ShouldQueue
                 $replyToken,
                 $userId,
                 $lineService,
+                $responseHoursService->getOfflineMessage($this->bot->settings),
             );
 
             return;

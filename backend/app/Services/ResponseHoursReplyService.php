@@ -24,10 +24,6 @@ use Illuminate\Support\Facades\Log;
  */
 class ResponseHoursReplyService
 {
-    public function __construct(
-        private readonly ResponseHoursService $responseHours,
-    ) {}
-
     /**
      * คืน true = มีการส่งข้อความออกจริง; false = เงียบ / ถูก dedupe / ถูกข้าม / ส่งล้ม
      */
@@ -38,6 +34,7 @@ class ResponseHoursReplyService
         ?string $replyToken,
         string $userId,
         LINEService $lineService,
+        ?string $offlineMessage = null,
     ): bool {
         $status = $responseHoursResult['status'] ?? null;
 
@@ -50,7 +47,7 @@ class ResponseHoursReplyService
             return false;
         }
 
-        return $this->sendOfflineMessage($bot, $replyToken, $userId, $lineService);
+        return $this->sendOfflineMessage($bot, $replyToken, $userId, $lineService, $offlineMessage);
     }
 
     /**
@@ -119,22 +116,20 @@ class ResponseHoursReplyService
     /**
      * ข้อความนอกเวลาปกติ — verbatim จาก handleOutsideResponseHours/dispatchOfflineMessage เดิม
      */
-    private function sendOfflineMessage(Bot $bot, ?string $replyToken, string $userId, LINEService $lineService): bool
+    private function sendOfflineMessage(Bot $bot, ?string $replyToken, string $userId, LINEService $lineService, ?string $offlineMessage): bool
     {
-        $message = $this->responseHours->getOfflineMessage($bot->settings);
-
         Log::info('Message received outside response hours', [
             'bot_id' => $bot->id,
-            'has_offline_message' => $message !== null,
+            'has_offline_message' => $offlineMessage !== null,
         ]);
 
-        if (! $message) {
+        if (! $offlineMessage) {
             return false;
         }
 
         try {
             $retryKey = $lineService->generateRetryKey();
-            $lineService->replyWithFallback($bot, $replyToken, $userId, [$message], $retryKey);
+            $lineService->replyWithFallback($bot, $replyToken, $userId, [$offlineMessage], $retryKey);
         } catch (\Exception $e) {
             Log::warning('Failed to send offline message', [
                 'bot_id' => $bot->id,

@@ -248,6 +248,7 @@ class NonTextHandler
                 $replyToken,
                 $userId,
                 $lineService,
+                $this->responseHoursService->getOfflineMessage($this->bot->settings),
             );
 
             return; // Skip AI response

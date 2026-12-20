@@ -86,6 +86,7 @@ class LineWebhookContextService
                 $replyToken,
                 $userId,
                 $this->line,
+                $this->responseHours->getOfflineMessage($ctx->bot->settings),
             );
 
             $ctx->gateDecision = GateDecision::OUTSIDE_HOURS;
@@ -365,6 +366,7 @@ class LineWebhookContextService
                 $replyToken,
                 $userId,
                 $this->line,
+                $this->responseHours->getOfflineMessage($ctx->bot->settings),
             );
 
             $ctx->gateDecision = GateDecision::OUTSIDE_HOURS;
