@@ -158,6 +158,41 @@ export interface OutageTextDefaults {
   outage_down_message: string;
 }
 
+// Team holidays ("วันหยุดทีมงาน") — PR 2 per the Tech Lead plan §4. Contract:
+// GET/POST /api/bots/{bot}/holidays, PUT/DELETE /api/bots/{bot}/holidays/{holiday}.
+// Dates are YYYY-MM-DD inclusive on both ends, read in the bot's
+// response_hours_timezone; `status` is computed by the backend.
+export type BotHolidayStatus = 'upcoming' | 'active' | 'past';
+
+export interface BotHoliday {
+  id: number;
+  bot_id: number;
+  name: string | null;
+  start_date: string;
+  end_date: string;
+  // Null = silent mode: the bot stops replying but sends no holiday message.
+  message: string | null;
+  status: BotHolidayStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BotHolidaysResponse {
+  data: BotHoliday[];
+  meta?: { timezone: string; today: string };
+}
+
+export interface BotHolidayPayload {
+  name: string | null;
+  start_date: string;
+  end_date: string;
+  message: string | null;
+}
+
+export interface BotHolidayUpdatePayload extends BotHolidayPayload {
+  id: number;
+}
+
 // Customer follow-up — contract-derived aliases (backend B5/B6, web F1a).
 // Shapes come from the generated contract only; nothing hand-copied here.
 export type CustomerFollowUpRules = components['schemas']['CustomerFollowUpRules'];

@@ -85,6 +85,7 @@ export const queryKeys = {
     details: () => [...queryKeys.bots.all, 'detail'] as const,
     detail: (id: number) => [...queryKeys.bots.details(), id] as const,
     settings: (id: number) => [...queryKeys.bots.detail(id), 'settings'] as const,
+    holidays: (id: number) => [...queryKeys.bots.detail(id), 'holidays'] as const,
   },
   // Models (dynamic model discovery)
   models: {
