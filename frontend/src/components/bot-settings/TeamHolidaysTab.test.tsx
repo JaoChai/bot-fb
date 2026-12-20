@@ -10,22 +10,30 @@ const h = vi.hoisted(() => {
     botId: 26 as number | null,
     holidays: [] as unknown[],
     isLoading: false,
+    // undefined = API response without meta → label falls back to the prop
+    timezone: 'Asia/Bangkok' as string | undefined,
   };
   return {
     state,
     createMutateAsync: vi.fn(),
     updateMutateAsync: vi.fn(),
     deleteMutateAsync: vi.fn(),
+    refetch: vi.fn(),
   };
 });
 
 vi.mock('@/hooks/useBotHolidays', () => ({
   useBotHolidays: () => ({
-    data: { data: h.state.holidays, meta: { timezone: 'Asia/Bangkok', today: '2026-12-20' } },
+    data: {
+      data: h.state.holidays,
+      ...(h.state.timezone
+        ? { meta: { timezone: h.state.timezone, today: '2026-12-20' } }
+        : {}),
+    },
     isLoading: h.state.isLoading,
     isError: false,
     error: null,
-    refetch: vi.fn(),
+    refetch: h.refetch,
   }),
   useCreateBotHoliday: () => ({ mutateAsync: h.createMutateAsync, isPending: false }),
   useUpdateBotHoliday: () => ({ mutateAsync: h.updateMutateAsync, isPending: false }),
@@ -101,11 +109,14 @@ describe('TeamHolidaysTab', () => {
     h.createMutateAsync.mockReset();
     h.updateMutateAsync.mockReset();
     h.deleteMutateAsync.mockReset();
+    h.refetch.mockReset();
     h.state.holidays = [];
     h.state.isLoading = false;
+    h.state.timezone = 'Asia/Bangkok';
   });
 
   it('renders_empty_state_with_add_entry_and_timezone_hint', () => {
+    h.state.timezone = 'Asia/Tokyo';
     renderTab('Asia/Tokyo');
 
     expect(screen.getByText('ยังไม่มีวันหยุด')).toBeInTheDocument();
@@ -288,5 +299,54 @@ describe('TeamHolidaysTab', () => {
     fillForm({ start: '2026-12-31', end: '2026-12-31' });
     submitForm();
     await waitFor(() => expect(h.createMutateAsync).toHaveBeenCalledTimes(1));
+  });
+
+  it('delete_failure_shows_thai_error_keeps_dialog_open_and_refetches_on_404', async () => {
+    // The holiday was already deleted elsewhere → the API answers 404
+    h.deleteMutateAsync.mockRejectedValueOnce({ status: 404, message: 'Not Found' });
+    h.state.holidays = HOLIDAYS;
+    renderTab();
+
+    fireEvent.click(screen.getByRole('button', { name: 'ลบวันหยุด วันหยุดปีใหม่' }));
+    fireEvent.click(screen.getByRole('button', { name: 'ยืนยันลบ' }));
+
+    // Thai failure line inside the dialog — never a silent close
+    await waitFor(() =>
+      expect(screen.getByTestId('holiday-delete-error')).toHaveTextContent(
+        'ช่วงวันหยุดนี้ถูกลบไปแล้ว กำลังรีเฟรชรายการ'
+      )
+    );
+    expect(screen.getByText('ลบวันหยุด')).toBeInTheDocument();
+    // The stale row must go: a 404 refreshes the list
+    expect(h.refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('delete_failure_without_404_shows_error_but_does_not_refetch', async () => {
+    h.deleteMutateAsync.mockRejectedValueOnce({ status: 500, message: 'Server Error' });
+    h.state.holidays = HOLIDAYS;
+    renderTab();
+
+    fireEvent.click(screen.getByRole('button', { name: 'ลบวันหยุด วันหยุดปีใหม่' }));
+    fireEvent.click(screen.getByRole('button', { name: 'ยืนยันลบ' }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId('holiday-delete-error')).toHaveTextContent(
+        'ลบวันหยุดไม่สำเร็จ กรุณาลองใหม่อีกครั้ง'
+      )
+    );
+    expect(screen.getByText('ลบวันหยุด')).toBeInTheDocument();
+    expect(h.refetch).not.toHaveBeenCalled();
+  });
+
+  it('timezone_label_uses_api_meta_timezone_and_falls_back_to_prop', () => {
+    // API truth wins over the page's (possibly unsaved) form value
+    h.state.timezone = 'Asia/Singapore';
+    const { rerender } = renderTab('Asia/Bangkok');
+    expect(screen.getByText(/วันหยุดนับตามเขตเวลา Asia\/Singapore ของบอท/)).toBeInTheDocument();
+
+    // Without meta in the response, fall back to the bot settings prop
+    h.state.timezone = undefined;
+    rerender(<TeamHolidaysTab botId={h.state.botId} timezone="Asia/Bangkok" />);
+    expect(screen.getByText(/วันหยุดนับตามเขตเวลา Asia\/Bangkok ของบอท/)).toBeInTheDocument();
   });
 });
