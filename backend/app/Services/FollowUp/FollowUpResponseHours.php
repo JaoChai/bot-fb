@@ -30,12 +30,28 @@ class FollowUpResponseHours
 
     public const REASON_OUTSIDE_HOURS = 'outside_hours';
 
+    public const REASON_HOLIDAY = 'holiday';
+
     /** null = เปิดทำงาน; ไม่งั้น = reason เสถียร */
     public static function closureReason(int $botId, CarbonImmutable $now): ?string
     {
         $settings = DB::table('bot_settings')
             ->where('bot_id', $botId)
             ->first(['response_hours_enabled', 'response_hours_timezone', 'response_hours']);
+
+        // วันหยุดทีมงานชนะทุกอย่าง — ด่านแรกก่อน day_closed และก่อน response_hours_enabled
+        $botTimezone = self::timezone($settings);
+        $botToday = $now->tz($botTimezone)->format('Y-m-d');
+
+        $isHoliday = DB::table('bot_holidays')
+            ->where('bot_id', $botId)
+            ->where('start_date', '<=', $botToday)
+            ->where('end_date', '>=', $botToday)
+            ->exists();
+
+        if ($isHoliday) {
+            return self::REASON_HOLIDAY;
+        }
 
         $hours = self::restrictedHours($settings);
         $botNow = $hours === null ? null : $now->tz(self::timezone($settings));

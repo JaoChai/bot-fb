@@ -3,8 +3,11 @@
 namespace App\Services;
 
 use App\Models\Bot;
+use App\Models\BotHoliday;
 use App\Models\BotSetting;
 use Carbon\Carbon;
+use Carbon\CarbonImmutable;
+use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\Log;
 
 class ResponseHoursService
@@ -20,14 +23,44 @@ class ResponseHoursService
 
     public const STATUS_DAY_CLOSED = 'day_closed';
 
+    public const STATUS_HOLIDAY = 'holiday';
+
     /**
      * Check if the current time is within the bot's response hours.
      *
-     * @return array{allowed: bool, status: string, current_time?: string, timezone?: string, day?: string}
+     * ลำดับความสำคัญ: วันหยุดทีมงาน (bot_holidays) ชนะทุกอย่าง แม้ response_hours_enabled = false
+     * พ้นวันหยุดแล้วระบบกลับไปใช้เวลาทำการรายสัปดาห์เดิมเองโดยไม่ต้องกดอะไร
+     *
+     * @return array{allowed: bool, status: string, holiday_id?: int, holiday_message?: ?string, holiday_name?: ?string, current_time?: string, timezone?: string, day?: string}
      */
-    public function checkResponseHours(Bot $bot): array
+    public function checkResponseHours(Bot $bot, ?CarbonImmutable $now = null): array
     {
         $settings = $bot->settings;
+
+        // โซนเวลาของบอท (fallback Asia/Bangkok) — ใช้ตัดสิน "วันนี้" ทั้งวันหยุดและเวลาทำการ
+        $timezone = $this->getTimezone($settings);
+        $botNow = ($now ?? CarbonImmutable::now())->timezone($timezone);
+
+        // วันหยุดมาก่อนเสมอ — ตรวจก่อนสวิตช์ response_hours_enabled
+        $holiday = BotHoliday::query()
+            ->where('bot_id', $bot->id)
+            ->coveringDate($botNow->format('Y-m-d'))
+            ->orderBy('start_date')
+            ->orderBy('id')
+            ->first();
+
+        if ($holiday !== null) {
+            return [
+                'allowed' => false,
+                'status' => self::STATUS_HOLIDAY,
+                'holiday_id' => (int) $holiday->id,
+                'holiday_message' => $holiday->message !== null && trim($holiday->message) !== '' ? trim($holiday->message) : null,
+                'holiday_name' => $holiday->name !== null && trim($holiday->name) !== '' ? trim($holiday->name) : null,
+                'current_time' => $botNow->format('H:i'),
+                'timezone' => $timezone,
+                'day' => $this->getDayKey($botNow),
+            ];
+        }
 
         // If no settings or feature disabled, allow
         if (! $settings || ! $settings->response_hours_enabled) {
@@ -41,11 +74,8 @@ class ResponseHoursService
             return $this->allowedResponse(self::STATUS_ALLOWED);
         }
 
-        // Get current time in bot's configured timezone
-        $timezone = $this->getTimezone($settings);
-        $now = Carbon::now($timezone);
-        $currentTime = $now->format('H:i');
-        $dayKey = $this->getDayKey($now);
+        $currentTime = $botNow->format('H:i');
+        $dayKey = $this->getDayKey($botNow);
 
         // If day not in config, return closed
         if (! isset($responseHours[$dayKey])) {
@@ -153,7 +183,7 @@ class ResponseHoursService
      *
      * @return string mon, tue, wed, thu, fri, sat, sun
      */
-    protected function getDayKey(Carbon $date): string
+    protected function getDayKey(CarbonInterface $date): string
     {
         return strtolower($date->format('D'));
     }

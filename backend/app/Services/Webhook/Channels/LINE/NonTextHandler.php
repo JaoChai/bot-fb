@@ -9,6 +9,7 @@ use App\Models\Conversation;
 use App\Models\Message;
 use App\Services\LeadRecoveryService;
 use App\Services\LINEService;
+use App\Services\ResponseHoursReplyService;
 use App\Services\ResponseHoursService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -239,9 +240,16 @@ class NonTextHandler
                 'current_time' => $responseHoursResult['current_time'] ?? null,
             ]);
 
-            if (! $conversation?->is_handover) {
-                $this->handleOutsideResponseHours($lineService, $replyToken, $userId);
-            }
+            // วันหยุดส่งข้อความวันหยุด 1 ครั้งแม้ handover; นอกเวลาปกติข้าม handover เหมือนเดิม
+            app(ResponseHoursReplyService::class)->handleLine(
+                $this->bot,
+                $responseHoursResult,
+                $conversation,
+                $replyToken,
+                $userId,
+                $lineService,
+                $this->responseHoursService->getOfflineMessage($this->bot->settings),
+            );
 
             return; // Skip AI response
         }
@@ -259,39 +267,5 @@ class NonTextHandler
         }
 
         // Non-text messages (except stickers with reply enabled) are stored silently
-    }
-
-    /**
-     * Handle messages received outside response hours.
-     * Sends offline message if configured, otherwise stays silent.
-     *
-     * Verbatim move from ProcessLINEWebhook::handleOutsideResponseHours
-     * (only called from the non-text path — the text path has its own copy).
-     */
-    private function handleOutsideResponseHours(
-        LINEService $lineService,
-        ?string $replyToken,
-        string $userId
-    ): void {
-        $message = $this->responseHoursService->getOfflineMessage($this->bot->settings);
-
-        Log::info('Message received outside response hours', [
-            'bot_id' => $this->bot->id,
-            'has_offline_message' => $message !== null,
-        ]);
-
-        if (! $message) {
-            return;
-        }
-
-        try {
-            $retryKey = $lineService->generateRetryKey();
-            $lineService->replyWithFallback($this->bot, $replyToken, $userId, [$message], $retryKey);
-        } catch (\Exception $e) {
-            Log::warning('Failed to send offline message', [
-                'bot_id' => $this->bot->id,
-                'error' => $e->getMessage(),
-            ]);
-        }
     }
 }

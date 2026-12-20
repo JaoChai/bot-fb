@@ -94,6 +94,11 @@ class Bot extends Model
         return $this->hasMany(Conversation::class);
     }
 
+    public function holidays(): HasMany
+    {
+        return $this->hasMany(BotHoliday::class);
+    }
+
     public function settings(): HasOne
     {
         return $this->hasOne(BotSetting::class);
