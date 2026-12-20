@@ -30,6 +30,7 @@ use App\Services\ProfilePictureService;
 use App\Services\RateLimitService;
 use App\Services\ReplyPhaseTimingCollector;
 use App\Services\ReplyPhaseTimingRecorder;
+use App\Services\ResponseHoursReplyService;
 use App\Services\ResponseHoursService;
 use App\Services\SmartAggregation\SmartAggregationAnalyzer;
 use App\Services\SmartAggregation\UserTypingStats;
@@ -439,7 +440,7 @@ class ProcessLINEWebhook implements ShouldQueue
             return;
         }
 
-        // Check response hours before processing
+        // Check response hours before processing (holiday + outside-hours handled in one service)
         $responseHoursResult = $responseHoursService->checkResponseHours($this->bot);
         if (! $responseHoursResult['allowed']) {
             $existingConv = Conversation::where('bot_id', $this->bot->id)
@@ -448,9 +449,15 @@ class ProcessLINEWebhook implements ShouldQueue
                 ->whereIn('status', ['active', 'handover'])
                 ->first();
 
-            if (! $existingConv || ! $existingConv->is_handover) {
-                $this->handleOutsideResponseHours($lineService, $responseHoursService, $replyToken, $userId);
-            }
+            app(ResponseHoursReplyService::class)->handleLine(
+                $this->bot,
+                $responseHoursResult,
+                $existingConv,
+                $replyToken,
+                $userId,
+                $lineService,
+                $responseHoursService->getOfflineMessage($this->bot->settings),
+            );
 
             return;
         }
@@ -973,38 +980,6 @@ class ProcessLINEWebhook implements ShouldQueue
             Log::warning('Failed to send rate limit message', [
                 'bot_id' => $this->bot->id,
                 'status' => $status,
-                'error' => $e->getMessage(),
-            ]);
-        }
-    }
-
-    /**
-     * Handle messages received outside response hours.
-     * Sends offline message if configured, otherwise stays silent.
-     */
-    protected function handleOutsideResponseHours(
-        LINEService $lineService,
-        ResponseHoursService $responseHoursService,
-        ?string $replyToken,
-        string $userId
-    ): void {
-        $message = $responseHoursService->getOfflineMessage($this->bot->settings);
-
-        Log::info('Message received outside response hours', [
-            'bot_id' => $this->bot->id,
-            'has_offline_message' => $message !== null,
-        ]);
-
-        if (! $message) {
-            return;
-        }
-
-        try {
-            $retryKey = $lineService->generateRetryKey();
-            $lineService->replyWithFallback($this->bot, $replyToken, $userId, [$message], $retryKey);
-        } catch (\Exception $e) {
-            Log::warning('Failed to send offline message', [
-                'bot_id' => $this->bot->id,
                 'error' => $e->getMessage(),
             ]);
         }
