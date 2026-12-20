@@ -141,6 +141,27 @@ class ResponseHoursHolidayTest extends TestCase
     }
 
     #[Test]
+    public function test_utc_clock_boundary_for_single_day_holiday(): void
+    {
+        // QA REWORK ข้อ 2: ขอบวันด้วยเวลา UTC — โซน Asia/Bangkok (UTC+7)
+        // 30 ธ.ค. 17:00:00Z = 31 ธ.ค. 00:00 กรุงเทพฯ (เข้าวันหยุด) · 31 ธ.ค. 17:00:00Z = 1 ม.ค. 00:00 กรุงเทพฯ (พ้น)
+        $bot = $this->botWithSettings(enabled: false, tz: 'Asia/Bangkok');
+        $this->addHoliday($bot->id, '2026-12-31', '2026-12-31');
+
+        $result = $this->service->checkResponseHours(
+            $bot,
+            CarbonImmutable::parse('2026-12-30 17:00:00', 'UTC'),
+        );
+        $this->assertSame('holiday', $result['status'], '30 ธ.ค. 17:00Z ต้องเป็น 31 ธ.ค. ตามโซนบอท');
+
+        $result = $this->service->checkResponseHours(
+            $bot,
+            CarbonImmutable::parse('2026-12-31 17:00:00', 'UTC'),
+        );
+        $this->assertNotSame('holiday', $result['status'], '31 ธ.ค. 17:00Z ต้องพ้นวันหยุดแล้ว');
+    }
+
+    #[Test]
     public function test_holiday_applies_even_without_bot_settings_row(): void
     {
         $user = User::factory()->owner()->create();

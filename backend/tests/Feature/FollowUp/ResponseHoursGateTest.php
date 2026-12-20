@@ -192,6 +192,28 @@ class ResponseHoursGateTest extends TestCase
         $this->assertStringContainsString('วันหยุด', $gate['holiday'], 'ต้องบอกสาเหตุวันหยุด ไม่ใช่ข้อความ generic');
     }
 
+    #[Test]
+    public function test_holiday_utc_boundary_uses_bot_timezone(): void
+    {
+        // QA REWORK ข้ 2: ขอบวันด้วยเวลา UTC ทั้งสองฝั่ง
+        // 30 ธ.ค. 17:00:00Z = 31 ธ.ค. 00:00 กรุงเทพฯ → เข้าวันหยุด
+        // 31 ธ.ค. 17:00:00Z = 1 ม.ค. 00:00 กรุงเทพฯ → พ้นวันหยุด แล้วกลับไปหน้าต่างตามพื้น
+        $bot = $this->botWithHours(self::BOT26_HOURS, enabled: false);
+        DB::table('bot_holidays')->insert([
+            'bot_id' => $bot->id,
+            'name' => 'วันหยุดวันเดียว',
+            'start_date' => '2026-12-31',
+            'end_date' => '2026-12-31',
+            'message' => null,
+            'created_at' => '2026-12-30 10:00:00',
+            'updated_at' => '2026-12-30 10:00:00',
+        ]);
+
+        $this->assertSame('holiday', FollowUpResponseHours::closureReason((int) $bot->id, CarbonImmutable::parse('2026-12-30 17:00:00', 'UTC')));
+
+        $this->assertSame('outside_hours', FollowUpResponseHours::closureReason((int) $bot->id, CarbonImmutable::parse('2026-12-31 17:00:00', 'UTC')));
+    }
+
     // ------------------------------------------------------------------
     // Fixtures
     // ------------------------------------------------------------------

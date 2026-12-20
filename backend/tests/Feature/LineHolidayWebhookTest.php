@@ -5,10 +5,21 @@ namespace Tests\Feature;
 use App\Models\Bot;
 use App\Models\Conversation;
 use App\Models\User;
+use App\Services\AutoAssignmentService;
+use App\Services\LINEService;
+use App\Services\LineWebhook\LineWebhookContextService;
+use App\Services\LineWebhook\WebhookContext;
+use App\Services\MessageAggregationService;
+use App\Services\ProfilePictureService;
+use App\Services\RateLimitService;
 use App\Services\RedisHealthGate;
+use App\Services\ResponseHoursService;
+use App\Services\SmartAggregation\SmartAggregationAnalyzer;
+use App\Services\SmartAggregation\UserTypingStats;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
 
@@ -36,6 +47,9 @@ class LineHolidayWebhookTest extends TestCase
 
     /** จำนวนข้อความวันหยุดที่ยิงออก LINE reply/push จริง (จับจาก HTTP fake) */
     protected array $lineReplies = [];
+
+    /** URL ของทุก HTTP request ที่ออกจากระบบระหว่างเทสต์ (ไว้ยืนยันว่ามีแต่ LINE) */
+    protected array $httpUrls = [];
 
     protected function setUp(): void
     {
@@ -111,10 +125,12 @@ class LineHolidayWebhookTest extends TestCase
     private function fakeLineHttp(?bool &$failNextSend = null): void
     {
         $replies = &$this->lineReplies;
+        $urls = &$this->httpUrls;
         $fail = &$failNextSend;
 
-        Http::fake(function ($request) use (&$replies, &$fail) {
+        Http::fake(function ($request) use (&$replies, &$urls, &$fail) {
             $url = (string) $request->url();
+            $urls[] = $url;
 
             if (str_contains($url, '/bot/message/reply') || str_contains($url, '/bot/message/push')) {
                 if ($fail === true) {
@@ -134,6 +150,54 @@ class LineHolidayWebhookTest extends TestCase
 
             return Http::response([], 200);
         });
+    }
+
+    /**
+     * โหมดเส้นทาง webhook 3 แบบ (ตาม QA REWORK ข้อ 1):
+     * legacy = ค่าเริ่มต้น (ProcessLINEWebhook + NonTextHandler)
+     * line_pipeline = PROCESS_LINE_PIPELINE_ENABLED=true → LineWebhookContextService (text/image)
+     * v2_pipeline = WEBHOOK_PIPELINE_V2_ENABLED=true → shared pipeline (LineWebhookContextService ฯลฯ)
+     *
+     * @return array<string, array{0: string, 1: bool, 2: bool}>
+     */
+    public static function pipelineModes(): array
+    {
+        return [
+            'legacy (ค่าเริ่มต้น)' => ['legacy', false, false],
+            'PROCESS_LINE_PIPELINE_ENABLED=true' => ['line_pipeline', true, false],
+            'WEBHOOK_PIPELINE_V2_ENABLED=true' => ['v2_pipeline', false, true],
+        ];
+    }
+
+    /**
+     * เปิดโหมดเส้นทางที่เลือก และสำหรับ pipeline/V2: bind spy ของ LineWebhookContextService
+     * (spy = real methods ทำงานปกติ + บันทึกการเรียก) เพื่อพิสูจน์ว่าเทสต์ผ่าน service นี้จริง
+     */
+    private function applyPipelineMode(string $mode, bool $linePipeline, bool $v2Pipeline): ?LineWebhookContextService
+    {
+        config([
+            'line_webhook.pipeline_enabled' => $linePipeline,
+            'webhook_pipeline_v2.enabled' => $v2Pipeline,
+        ]);
+
+        if ($mode === 'legacy') {
+            return null;
+        }
+
+        // บันทึกการเรียก resolve ของ LineWebhookContextService จริง (parent::resolve ทำงานครบ)
+        $recording = new class($this->app->make(LINEService::class), $this->app->make(RateLimitService::class), $this->app->make(ResponseHoursService::class), $this->app->make(MessageAggregationService::class), $this->app->make(SmartAggregationAnalyzer::class), $this->app->make(UserTypingStats::class), $this->app->make(ProfilePictureService::class), $this->app->make(AutoAssignmentService::class)) extends LineWebhookContextService
+        {
+            public bool $resolveCalled = false;
+
+            public function resolve(WebhookContext $ctx): void
+            {
+                $this->resolveCalled = true;
+                parent::resolve($ctx);
+            }
+        };
+        $this->app->instance(LineWebhookContextService::class, $recording);
+
+        return $recording;
     }
 
     private function postTextWebhook(string $userId, string $text = 'สวัสดีครับ', string $replyToken = 'token_123'): void
@@ -194,8 +258,10 @@ class LineHolidayWebhookTest extends TestCase
     }
 
     #[Test]
-    public function test_new_customer_without_conversation_receives_holiday_message_once_across_multiple_texts(): void
+    #[DataProvider('pipelineModes')]
+    public function test_new_customer_without_conversation_receives_holiday_message_once_across_multiple_texts(string $mode, bool $linePipeline, bool $v2Pipeline): void
     {
+        $contextSvcSpy = $this->applyPipelineMode($mode, $linePipeline, $v2Pipeline);
         $failNext = false;
         $this->fakeLineHttp($failNext);
         $holidayId = $this->addHolidayCoveringNow();
@@ -211,11 +277,20 @@ class LineHolidayWebhookTest extends TestCase
             $userId,
             DB::table('bot_holiday_notifications')->where('bot_holiday_id', $holidayId)->value('external_customer_id'),
         );
+
+        // พิสูจน์ว่าโหมด pipeline/V2 ผ่าน LineWebhookContextService จริง (spy บันทึกการเรียก resolve)
+        if ($mode === 'legacy') {
+            $this->assertNull($contextSvcSpy, 'legacy must not use LineWebhookContextService');
+        } else {
+            $this->assertTrue($contextSvcSpy->resolveCalled, 'mode must pass LineWebhookContextService::resolve');
+        }
     }
 
     #[Test]
-    public function test_dedupe_is_shared_across_text_image_and_sticker_in_same_holiday(): void
+    #[DataProvider('pipelineModes')]
+    public function test_dedupe_is_shared_across_text_image_and_sticker_in_same_holiday(string $mode, bool $linePipeline, bool $v2Pipeline): void
     {
+        $contextSvcSpy = $this->applyPipelineMode($mode, $linePipeline, $v2Pipeline);
         $failNext = false;
         $this->fakeLineHttp($failNext);
         $this->addHolidayCoveringNow();
@@ -227,15 +302,30 @@ class LineHolidayWebhookTest extends TestCase
 
         $this->assertCount(1, $this->lineReplies, 'text+image+sticker ต้องรวมกันส่งข้อความวันหยุดแค่ 1 ครั้ง');
 
-        // รูปและสติกเกอร์ยังถูกบันทึกลง messages (กันสลิปหาย) — messages อ้างผ่าน conversation_id
-        $saved = DB::table('messages')
-            ->whereIn('conversation_id', fn ($q) => $q->select('id')->from('conversations')->where('bot_id', $this->bot->id))
-            ->where('sender', 'user')
-            ->whereIn('type', ['image', 'sticker'])
-            ->count();
-        $this->assertGreaterThanOrEqual(2, $saved, 'รูปและสติกเกอร์ต้องถูกบันทึกลง messages ไม่หาย');
+        // QA REWORK ข้อ 3: ทุก HTTP ต้องออกไปที่ LINE เท่านั้น — ไม่มีการเรียก OpenRouter/Vision/EasySlip
+        $this->assertNotEmpty($this->httpUrls, 'ต้องมี HTTP ออกไปที่ LINE อย่างน้อย 1 ครั้ง');
+        foreach ($this->httpUrls as $url) {
+            $this->assertStringContainsString('line.me', $url, "HTTP ออกนอก LINE: $url");
+        }
+        $joinedUrls = implode(' ', $this->httpUrls);
+        $this->assertStringNotContainsString('openrouter', $joinedUrls);
+        $this->assertStringNotContainsString('easyslip', $joinedUrls);
+
+        // รูปและสติกเกอร์ยังถูกบันทึกลง messages (กันสลิปหาย) ครบ 1 ชิ้นต่อชนิด และรูปมี media_url
+        $convQuery = fn ($q) => $q->select('id')->from('conversations')->where('bot_id', $this->bot->id);
+        $this->assertSame(1, DB::table('messages')->whereIn('conversation_id', $convQuery)->where('sender', 'user')->where('type', 'image')->count());
+        $this->assertSame(1, DB::table('messages')->whereIn('conversation_id', $convQuery)->where('sender', 'user')->where('type', 'sticker')->count());
+        $image = DB::table('messages')->whereIn('conversation_id', $convQuery)->where('sender', 'user')->where('type', 'image')->first();
+        $this->assertNotNull($image->media_url, 'รูปต้องมี media_url จากการดาวน์โหลดไฟล์ LINE');
 
         $this->assertSame(1, DB::table('bot_holiday_notifications')->count());
+
+        // พิสูจน์ว่าโหมด pipeline/V2 ผ่าน LineWebhookContextService จริง
+        if ($mode === 'legacy') {
+            $this->assertNull($contextSvcSpy, 'legacy must not use LineWebhookContextService');
+        } else {
+            $this->assertTrue($contextSvcSpy->resolveCalled, 'mode must pass LineWebhookContextService::resolve');
+        }
     }
 
     #[Test]
@@ -276,8 +366,10 @@ class LineHolidayWebhookTest extends TestCase
     }
 
     #[Test]
-    public function test_failed_line_send_releases_dedupe_slot_so_next_message_retries(): void
+    #[DataProvider('pipelineModes')]
+    public function test_failed_line_send_releases_dedupe_slot_so_next_message_retries(string $mode, bool $linePipeline, bool $v2Pipeline): void
     {
+        $contextSvcSpy = $this->applyPipelineMode($mode, $linePipeline, $v2Pipeline);
         $failNext = true;
         $this->fakeLineHttp($failNext);
         $holidayId = $this->addHolidayCoveringNow();
@@ -292,11 +384,19 @@ class LineHolidayWebhookTest extends TestCase
         $this->postTextWebhook($userId);
         $this->assertCount(1, $this->lineReplies);
         $this->assertSame(1, DB::table('bot_holiday_notifications')->where('bot_holiday_id', $holidayId)->count());
+
+        if ($mode === 'legacy') {
+            $this->assertNull($contextSvcSpy, 'legacy must not use LineWebhookContextService');
+        } else {
+            $this->assertTrue($contextSvcSpy->resolveCalled, 'mode must pass LineWebhookContextService::resolve');
+        }
     }
 
     #[Test]
-    public function test_silent_holiday_with_null_message_sends_nothing_and_writes_no_dedupe_row(): void
+    #[DataProvider('pipelineModes')]
+    public function test_silent_holiday_with_null_message_sends_nothing_and_writes_no_dedupe_row(string $mode, bool $linePipeline, bool $v2Pipeline): void
     {
+        $contextSvcSpy = $this->applyPipelineMode($mode, $linePipeline, $v2Pipeline);
         $failNext = false;
         $this->fakeLineHttp($failNext);
         $this->addHolidayCoveringNow(message: null);
@@ -306,11 +406,20 @@ class LineHolidayWebhookTest extends TestCase
 
         $this->assertCount(0, $this->lineReplies);
         $this->assertSame(0, DB::table('bot_holiday_notifications')->count());
+
+        // เงียบก็ต้องผ่าน service เดียวกัน (resolve ถูกเรียก แต่ไม่ส่ง ไม่จองแถว)
+        if ($mode === 'legacy') {
+            $this->assertNull($contextSvcSpy, 'legacy must not use LineWebhookContextService');
+        } else {
+            $this->assertTrue($contextSvcSpy->resolveCalled, 'mode must pass LineWebhookContextService::resolve');
+        }
     }
 
     #[Test]
-    public function test_holiday_sends_once_even_for_handover_conversation(): void
+    #[DataProvider('pipelineModes')]
+    public function test_holiday_sends_once_even_for_handover_conversation(string $mode, bool $linePipeline, bool $v2Pipeline): void
     {
+        $contextSvcSpy = $this->applyPipelineMode($mode, $linePipeline, $v2Pipeline);
         $failNext = false;
         $this->fakeLineHttp($failNext);
         $this->addHolidayCoveringNow();
@@ -325,6 +434,12 @@ class LineHolidayWebhookTest extends TestCase
         $this->postTextWebhook($userId);
 
         $this->assertCount(1, $this->lineReplies, 'วันหยุด: ห้อง handover ก็ได้รับข้อความวันหยุด 1 ครั้ง (ค่าแนะนำที่เจ้านายยืนยัน)');
+
+        if ($mode === 'legacy') {
+            $this->assertNull($contextSvcSpy, 'legacy must not use LineWebhookContextService');
+        } else {
+            $this->assertTrue($contextSvcSpy->resolveCalled, 'mode must pass LineWebhookContextService::resolve');
+        }
     }
 
     #[Test]
