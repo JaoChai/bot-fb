@@ -4,6 +4,7 @@ use App\Http\Controllers\Api\AdminController;
 use App\Http\Controllers\Api\AnalyticsController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\BotController;
+use App\Http\Controllers\Api\BotHolidayController;
 use App\Http\Controllers\Api\BotSettingController;
 use App\Http\Controllers\Api\ConversationAssignmentController;
 use App\Http\Controllers\Api\ConversationController;
@@ -164,6 +165,12 @@ Route::middleware(['auth:sanctum', 'throttle.api'])->group(function () {
         Route::get('/{bot}/settings', [BotSettingController::class, 'show'])->name('bots.settings.show');
         Route::put('/{bot}/settings', [BotSettingController::class, 'update'])->name('bots.settings.update');
         Route::patch('/{bot}/settings', [BotSettingController::class, 'update'])->name('bots.settings.patch');
+
+        // Bot holidays routes ("วันหยุดทีมงาน" — Owner only ผ่าน BotPolicy::update)
+        Route::get('/{bot}/holidays', [BotHolidayController::class, 'index'])->name('bots.holidays.index');
+        Route::post('/{bot}/holidays', [BotHolidayController::class, 'store'])->name('bots.holidays.store');
+        Route::put('/{bot}/holidays/{holiday}', [BotHolidayController::class, 'update'])->name('bots.holidays.update');
+        Route::delete('/{bot}/holidays/{holiday}', [BotHolidayController::class, 'destroy'])->name('bots.holidays.destroy');
 
         // Bot admin management routes (Owner only)
         Route::get('/{bot}/admins', [AdminController::class, 'index'])->name('bots.admins.index');
