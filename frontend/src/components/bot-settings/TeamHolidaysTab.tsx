@@ -87,6 +87,13 @@ function holidaySaveErrorLine(error: unknown): string {
   return getErrorMessage(error) || 'บันทึกวันหยุดไม่สำเร็จ กรุณาลองใหม่อีกครั้ง';
 }
 
+/** Map a delete failure to one clean Thai line (404 = already gone, other). */
+function holidayDeleteErrorLine(error: unknown): string {
+  const e = error as { status?: number } | null | undefined;
+  if (e?.status === 404) return 'ช่วงวันหยุดนี้ถูกลบไปแล้ว กำลังรีเฟรชรายการ';
+  return 'ลบวันหยุดไม่สำเร็จ กรุณาลองใหม่อีกครั้ง';
+}
+
 interface HolidayFormState {
   name: string;
   startDate: string;
@@ -111,6 +118,7 @@ export function TeamHolidaysTab({ botId, timezone }: TeamHolidaysTabProps) {
 
   // Delete confirmation state
   const [deleteTarget, setDeleteTarget] = useState<BotHoliday | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const holidays = data?.data ?? [];
   const isSaving = createMutation.isPending || updateMutation.isPending;
@@ -185,8 +193,14 @@ export function TeamHolidaysTab({ botId, timezone }: TeamHolidaysTabProps) {
     if (!deleteTarget) return;
     try {
       await deleteMutation.mutateAsync(deleteTarget.id);
-    } finally {
       setDeleteTarget(null);
+    } catch (confirmError) {
+      // Keep the dialog open and explain the failure in Thai; a 404 means the
+      // row is already gone elsewhere, so refresh the stale list.
+      setDeleteError(holidayDeleteErrorLine(confirmError));
+      if ((confirmError as { status?: number } | null | undefined)?.status === 404) {
+        refetch();
+      }
     }
   };
 
@@ -207,7 +221,7 @@ export function TeamHolidaysTab({ botId, timezone }: TeamHolidaysTabProps) {
       >
         <div className="space-y-4">
           <p className="text-xs text-muted-foreground">
-            วันหยุดนับตามเขตเวลา {timezone} ของบอท (แก้ได้ที่แท็บ "เวลาตอบกลับ") วันเริ่มและวันจบรวมวันนั้นด้วย ตั้งวันเดียวได้
+            วันหยุดนับตามเขตเวลา {data?.meta?.timezone ?? timezone} ของบอท (แก้ได้ที่แท็บ "เวลาตอบกลับ") วันเริ่มและวันจบรวมวันนั้นด้วย ตั้งวันเดียวได้
           </p>
 
           {isLoading && (
@@ -290,7 +304,10 @@ export function TeamHolidaysTab({ botId, timezone }: TeamHolidaysTabProps) {
                         variant="ghost"
                         size="icon"
                         aria-label={`ลบวันหยุด ${rowLabel}`}
-                        onClick={() => setDeleteTarget(holiday)}
+                        onClick={() => {
+                          setDeleteError(null);
+                          setDeleteTarget(holiday);
+                        }}
                       >
                         <Trash2 className="size-4 text-destructive" strokeWidth={1.5} />
                       </Button>
@@ -417,7 +434,10 @@ export function TeamHolidaysTab({ botId, timezone }: TeamHolidaysTabProps) {
       </Dialog>
 
       {/* Delete confirmation */}
-      <AlertDialog open={!!deleteTarget} onOpenChange={(open) => (open ? undefined : setDeleteTarget(null))}>
+      <AlertDialog
+        open={!!deleteTarget}
+        onOpenChange={(open) => (open ? undefined : setDeleteTarget(null))}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>ลบวันหยุด</AlertDialogTitle>
@@ -427,6 +447,11 @@ export function TeamHolidaysTab({ botId, timezone }: TeamHolidaysTabProps) {
                 : ''}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {deleteError && (
+            <p data-testid="holiday-delete-error" role="alert" className="text-sm text-destructive">
+              {deleteError}
+            </p>
+          )}
           <AlertDialogFooter>
             <AlertDialogCancel>ยกเลิก</AlertDialogCancel>
             <AlertDialogAction
