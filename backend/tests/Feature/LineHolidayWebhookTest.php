@@ -328,6 +328,89 @@ class LineHolidayWebhookTest extends TestCase
         }
     }
 
+    // -------------------------------------------------------------------------
+    // QA เพิ่มเติม (seq 7644): รูป/สติกเกอร์เป็น "ข้อความแรก" ของลูกค้าใหม่ในวันหยุด
+    // กลุ่มที่เคสข้ามชนิดเดิมคลุมไม่ถึง (เคสเดิมส่ง text ก่อนเสมอ ทำให้ dedupe จองไว้ก่อนแล้ว)
+    // -------------------------------------------------------------------------
+
+    #[Test]
+    #[DataProvider('pipelineModes')]
+    public function test_image_as_first_message_from_new_customer_gets_holiday_reply_once(string $mode, bool $linePipeline, bool $v2Pipeline): void
+    {
+        $contextSvcSpy = $this->applyPipelineMode($mode, $linePipeline, $v2Pipeline);
+        $failNext = false;
+        $this->fakeLineHttp($failNext);
+        $this->addHolidayCoveringNow();
+        $userId = 'U_image_first';
+
+        $this->postImageWebhook($userId);
+
+        $this->assertCount(1, $this->lineReplies, 'รูปเป็นข้อความแรก: ต้องได้ข้อความวันหยุด 1 ครั้ง');
+        $this->assertSame('วันนี้ทีมงานหยุด จะกลับมาตอบใหม่วันถัดไปครับ', $this->lineReplies[0]['messages'][0]['text']);
+
+        // รูปยังถูกบันทึกลง messages พร้อม media_url (กันสลิปหาย)
+        $image = DB::table('messages')
+            ->whereIn('conversation_id', fn ($q) => $q->select('id')->from('conversations')->where('bot_id', $this->bot->id))
+            ->where('sender', 'user')
+            ->where('type', 'image')
+            ->first();
+        $this->assertNotNull($image, 'รูปต้องถูกบันทึกลง messages');
+        $this->assertNotNull($image->media_url);
+
+        // ไม่มี HTTP ออกนอก LINE (ไม่เรียก OpenRouter/Vision/EasySlip)
+        $this->assertNotEmpty($this->httpUrls);
+        foreach ($this->httpUrls as $url) {
+            $this->assertStringContainsString('line.me', $url, "HTTP ออกนอก LINE: $url");
+        }
+        $joined = implode(' ', $this->httpUrls);
+        $this->assertStringNotContainsString('openrouter', $joined);
+        $this->assertStringNotContainsString('easyslip', $joined);
+
+        $this->assertSame(1, DB::table('bot_holiday_notifications')->count());
+
+        if ($mode !== 'legacy') {
+            $this->assertTrue($contextSvcSpy->resolveCalled, 'mode must pass LineWebhookContextService::resolve');
+        }
+    }
+
+    #[Test]
+    #[DataProvider('pipelineModes')]
+    public function test_sticker_as_first_message_from_new_customer_gets_holiday_reply_once(string $mode, bool $linePipeline, bool $v2Pipeline): void
+    {
+        $contextSvcSpy = $this->applyPipelineMode($mode, $linePipeline, $v2Pipeline);
+        $failNext = false;
+        $this->fakeLineHttp($failNext);
+        $this->addHolidayCoveringNow();
+        $userId = 'U_sticker_first';
+
+        $this->postStickerWebhook($userId);
+
+        $this->assertCount(1, $this->lineReplies, 'สติกเกอร์เป็นข้อความแรก: ต้องได้ข้อความวันหยุด 1 ครั้ง');
+        $this->assertSame('วันนี้ทีมงานหยุด จะกลับมาตอบใหม่วันถัดไปครับ', $this->lineReplies[0]['messages'][0]['text']);
+
+        // สติกเกอร์ยังถูกบันทึกลง messages
+        $sticker = DB::table('messages')
+            ->whereIn('conversation_id', fn ($q) => $q->select('id')->from('conversations')->where('bot_id', $this->bot->id))
+            ->where('sender', 'user')
+            ->where('type', 'sticker')
+            ->first();
+        $this->assertNotNull($sticker, 'สติกเกอร์ต้องถูกบันทึกลง messages');
+
+        // ไม่มี HTTP ออกนอก LINE
+        $this->assertNotEmpty($this->httpUrls);
+        foreach ($this->httpUrls as $url) {
+            $this->assertStringContainsString('line.me', $url, "HTTP ออกนอก LINE: $url");
+        }
+        $joined = implode(' ', $this->httpUrls);
+        $this->assertStringNotContainsString('openrouter', $joined);
+        $this->assertStringNotContainsString('easyslip', $joined);
+
+        $this->assertSame(1, DB::table('bot_holiday_notifications')->count());
+
+        // เส้นทาง sticker ใต้ pipeline/V2 เดินผ่าน NonTextHandler (สร้าง inline ใน runSharedPipeline)
+        // ไม่ผ่าน LineWebhookContextService::resolve — ล็อกด้วย mutation ปิด NonTextHandler แทน
+    }
+
     #[Test]
     public function test_different_holiday_period_sends_new_holiday_message_once(): void
     {
