@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useParams } from 'react-router';
-import { Loader2, Gauge, Clock, Bot as BotIcon, Smile, Receipt, TriangleAlert, RotateCcw, Users } from 'lucide-react';
+import { Loader2, Gauge, Clock, CalendarOff, Bot as BotIcon, Smile, Receipt, TriangleAlert, RotateCcw, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { useToast } from '@/hooks/use-toast';
@@ -17,6 +17,7 @@ import { PageHeader, StickyActionBar } from '@/components/connections';
 import { BotAccessErrorPanel } from '@/components/common';
 import { RateLimitTab } from '@/components/bot-settings/RateLimitTab';
 import { ResponseHoursTab } from '@/components/bot-settings/ResponseHoursTab';
+import { TeamHolidaysTab } from '@/components/bot-settings/TeamHolidaysTab';
 import { BehaviorTab } from '@/components/bot-settings/BehaviorTab';
 import { StickerReplyTab } from '@/components/bot-settings/StickerReplyTab';
 import { SlipVerificationTab } from '@/components/bot-settings/SlipVerificationTab';
@@ -29,6 +30,7 @@ import type { BotSettings, OutageTextDefaults } from '@/types/api';
 const TABS = [
   { value: 'rate-limit', label: 'ข้อจำกัด', icon: Gauge },
   { value: 'response-hours', label: 'เวลาตอบกลับ', icon: Clock },
+  { value: 'holidays', label: 'วันหยุดทีมงาน', icon: CalendarOff },
   { value: 'behavior', label: 'พฤติกรรม', icon: BotIcon },
   { value: 'sticker', label: 'สติกเกอร์', icon: Smile },
   { value: 'slip', label: 'ตรวจสลิป', icon: Receipt },
@@ -520,6 +522,12 @@ export function BotSettingsPage() {
               onRemoveSlot={handleRemoveSlot}
               onApplyToAllDays={handleApplyToAllDays}
             />
+          )}
+          {tab === 'holidays' && (
+            // Self-contained CRUD: saves happen inside the tab, never via the
+            // page's main Save button; mounted only while the tab is open so
+            // other tabs issue no extra holiday requests.
+            <TeamHolidaysTab botId={numericBotId} timezone={formData.response_hours_timezone} />
           )}
           {tab === 'behavior' && (
             <BehaviorTab

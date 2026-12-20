@@ -44,6 +44,21 @@ vi.mock('@/hooks/useBotSettings', () => ({
   }),
 }));
 
+// Team holidays CRUD is self-contained; stub the hooks so the tab mounts
+// without network access in these page-level tests.
+vi.mock('@/hooks/useBotHolidays', () => ({
+  useBotHolidays: () => ({
+    data: { data: [], meta: { timezone: 'Asia/Bangkok', today: '2026-12-20' } },
+    isLoading: false,
+    isError: false,
+    error: null,
+    refetch: vi.fn(),
+  }),
+  useCreateBotHoliday: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useUpdateBotHoliday: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useDeleteBotHoliday: () => ({ mutateAsync: vi.fn(), isPending: false }),
+}));
+
 // Synthetic defaults — never the real product copy (plan rule)
 const DEF: OutageTextDefaults = {
   outage_recovery_message_th: 'DEFAULT-TH-กลับมาแล้วครับ',
@@ -161,20 +176,24 @@ describe('BotSettingsPage (outage tab)', () => {
     expect(fade).toHaveAttribute('aria-hidden', 'true');
   });
 
-  it('shows_seven_tabs_with_follow_up_after_outage_and_hydrates_nulls_from_api_defaults', () => {
+  it('shows_eight_tabs_with_holidays_after_response_hours_and_hydrates_nulls_from_api_defaults', () => {
     h.state.settings = makeSettings();
     const { container } = renderPage();
 
-    const labels = ['ข้อจำกัด', 'เวลาตอบกลับ', 'พฤติกรรม', 'สติกเกอร์', 'ตรวจสลิป', 'เมื่อบอทล่ม', 'ตามลูกค้า'];
+    const labels = ['ข้อจำกัด', 'เวลาตอบกลับ', 'วันหยุดทีมงาน', 'พฤติกรรม', 'สติกเกอร์', 'ตรวจสลิป', 'เมื่อบอทล่ม', 'ตามลูกค้า'];
     const buttons = labels.map((l) => screen.getByRole('button', { name: l }));
-    expect(buttons).toHaveLength(7);
+    expect(buttons).toHaveLength(8);
+    // วันหยุดทีมงาน comes right after เวลาตอบกลับ in DOM order
+    expect(
+      buttons[2].compareDocumentPosition(buttons[1]) & Node.DOCUMENT_POSITION_PRECEDING
+    ).toBeTruthy();
     // เมื่อบอทล่ม comes right after ตรวจสลิป in DOM order
     expect(
-      buttons[5].compareDocumentPosition(buttons[4]) & Node.DOCUMENT_POSITION_PRECEDING
+      buttons[6].compareDocumentPosition(buttons[5]) & Node.DOCUMENT_POSITION_PRECEDING
     ).toBeTruthy();
-    // ตามลูกค้า is the seventh tab, right after เมื่อบอทล่ม (F1a)
+    // ตามลูกค้า is the eighth tab, right after เมื่อบอทล่ม (F1a)
     expect(
-      buttons[5].compareDocumentPosition(buttons[6]) & Node.DOCUMENT_POSITION_FOLLOWING
+      buttons[6].compareDocumentPosition(buttons[7]) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
     void container;
 
@@ -184,6 +203,21 @@ describe('BotSettingsPage (outage tab)', () => {
     expect(DOWN_EDITOR()).toHaveDisplayValue(DEF.outage_down_message);
     // Thai-only (owner order 14 Nov): no English editor on the tab
     expect(screen.queryByRole('textbox', { name: 'ข้อความภาษาอังกฤษ' })).toBeNull();
+  });
+
+  it('opens_holidays_tab_mounts_the_tab_and_never_triggers_settings_save', () => {
+    h.state.settings = makeSettings();
+    renderPage();
+
+    fireEvent.click(screen.getByRole('button', { name: 'วันหยุดทีมงาน' }));
+    // The holidays tab is self-contained CRUD (its own list, its own panel)
+    expect(screen.getByText('ยังไม่มีวันหยุด')).toBeInTheDocument();
+
+    // Switching tabs (mount/unmount of the holidays tab) never saves settings
+    fireEvent.click(screen.getByRole('button', { name: 'ข้อจำกัด' }));
+    fireEvent.click(screen.getByRole('button', { name: 'วันหยุดทีมงาน' }));
+    expect(screen.getByText('ยังไม่มีวันหยุด')).toBeInTheDocument();
+    expect(h.mutateAsync).not.toHaveBeenCalled();
   });
 
   it('saves_three_outage_fields_and_never_sends_english', async () => {
