@@ -562,6 +562,12 @@ class ProcessAggregatedMessages implements ShouldQueue
                     'support_router' => $result['support_router'] ?? null,
                     // ธงตัวตัดหางความคิดหลุด (stripped / mid_sentence / would_empty)
                     'leak_guard' => $result['leak_guard'] ?? null,
+                    // แหล่งที่มาของยอด cost (openrouter = ค่าจริง, estimate = สูตรประมาณ)
+                    'cost_source' => $result['cost_source'] ?? null,
+                    // usage ของการเรียก intent จริง (decision model) — เดิมค่าส่วนนี้มองไม่เห็น
+                    'intent_usage' => $result['intent_usage'] ?? null,
+                    // usage รอบแรกที่ถูกแทนด้วยรอบ regenerate ราคา VIP
+                    'vip_retry_usage' => $result['vip_retry_usage'] ?? null,
                     // หลักฐานการเรียกโมเดล — เคส finish_reason ผิดปกติเปิดข้อความดิบใน
                     // OpenRouter ตาม generation_id ได้ (cache/router ไม่มีค่า → null)
                     'llm' => [

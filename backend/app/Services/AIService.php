@@ -125,6 +125,8 @@ class AIService
                         'model' => 'support_router',
                         'usage' => ['prompt_tokens' => 0, 'completion_tokens' => 0, 'total_tokens' => 0],
                         'cost' => $routerDecision['cost'],
+                        // the router decisions carried real usage.cost — mark the source
+                        'cost_source' => 'openrouter',
                         'order_payload' => null,
                         'support_router' => $routerDecision,
                     ];
@@ -135,6 +137,8 @@ class AIService
                     'model' => 'support_router',
                     'usage' => ['prompt_tokens' => 0, 'completion_tokens' => 0, 'total_tokens' => 0],
                     'cost' => $routerDecision['cost'],
+                    // the router decisions carried real usage.cost — mark the source
+                    'cost_source' => 'openrouter',
                     'order_payload' => null,
                     'support_router' => $routerDecision,
                 ];
@@ -156,6 +160,10 @@ class AIService
         if (($vipPriceResult['reason']['type'] ?? null) === 'informational_price') {
             $firstReason = $vipPriceResult['reason'];
             $price = number_format((float) ($vipPriceResult['reason']['expected'] ?? 0));
+            // usage ของรอบแรกจะหายเมื่อคำตอบถูกแทนด้วยรอบ regenerate — เก็บไว้ก่อน
+            // เพื่อบันทึกลง metadata.vip_retry_usage (ค่าจริงถึงจะถูกตัดเป็น 2 รอบ)
+            $firstPassUsage = $result['usage'] ?? null;
+            $firstPassModel = $result['model'] ?? null;
             // vip_retry_ms = wall time the informational-price correction ADDED
             // (the whole second guard pass); primary_ms still accumulates both passes.
             $retry = ReplyPhaseTimingCollector::measure(
@@ -173,6 +181,14 @@ class AIService
             $result = $retry['result'];
             $vipPriceResult = $retry['vip'];
             $vipRetry = $vipPriceResult['corrected'] ? 'failed' : 'passed';
+            if (is_array($firstPassUsage)) {
+                $result['vip_retry_usage'] = [
+                    'model' => $firstPassModel,
+                    'prompt_tokens' => (int) ($firstPassUsage['prompt_tokens'] ?? 0),
+                    'completion_tokens' => (int) ($firstPassUsage['completion_tokens'] ?? 0),
+                    'cost' => is_numeric($firstPassUsage['cost'] ?? null) ? (float) $firstPassUsage['cost'] : null,
+                ];
+            }
         }
 
         if ($vipPriceResult['corrected'] || $vipRetry !== null) {
@@ -284,12 +300,26 @@ class AIService
             ]);
         }
 
-        // Calculate cost
-        $result['cost'] = $this->openRouter->estimateCost(
-            $result['usage']['prompt_tokens'] ?? 0,
-            $result['usage']['completion_tokens'] ?? 0,
-            $result['model'] ?? 'unknown'
-        );
+        // Cost: real OpenRouter usage.cost when present (0 = a real value),
+        // estimate only when OpenRouter returned no number — source is recorded
+        // on the message row so the figure can be audited later.
+        $resolved = $this->openRouter->resolveCost($result['usage'] ?? [], $result['model'] ?? null);
+        $result['cost'] = $resolved['cost'];
+        $result['cost_source'] = $resolved['cost_source'];
+
+        // A real intent (decision-model) call's usage rides on the reply result —
+        // persist it as metadata so this previously invisible spend is auditable.
+        // Skipped intents (simple/high-stakes keywords) and errored intents carry
+        // no usage array and are intentionally left out.
+        $intentUsage = $result['intent']['usage'] ?? null;
+        if (is_array($intentUsage)) {
+            $result['intent_usage'] = [
+                'model' => $result['intent']['model_used'] ?? null,
+                'prompt_tokens' => (int) ($intentUsage['prompt_tokens'] ?? 0),
+                'completion_tokens' => (int) ($intentUsage['completion_tokens'] ?? 0),
+                'cost' => is_numeric($intentUsage['cost'] ?? null) ? (float) $intentUsage['cost'] : null,
+            ];
+        }
 
         // Support Router decision (score recorded even when not handing over) —
         // consumers (generateAndSaveResponse / ProcessAggregatedMessages) persist it
@@ -415,6 +445,18 @@ class AIService
             // ธงตัวตัดหางความคิดหลุด (stripped / mid_sentence / would_empty) — นับจาก DB ภายหลังได้
             if (! empty($result['leak_guard'])) {
                 $metadata['leak_guard'] = $result['leak_guard'];
+            }
+            // แหล่งที่มาของยอด cost บนแถวนี้ (openrouter = ค่าจริง, estimate = สูตรประมาณ)
+            if (! empty($result['cost_source'])) {
+                $metadata['cost_source'] = $result['cost_source'];
+            }
+            // usage ของการเรียก intent จริง (decision model) — เดิมค่าส่วนนี้มองไม่เห็นเลย
+            if (! empty($result['intent_usage'])) {
+                $metadata['intent_usage'] = $result['intent_usage'];
+            }
+            // usage รอบแรกที่ถูกแทนด้วยรอบ regenerate ราคา VIP — ไม่งั้นค่ารอบนั้นหายไปเลย
+            if (! empty($result['vip_retry_usage'])) {
+                $metadata['vip_retry_usage'] = $result['vip_retry_usage'];
             }
             // หลักฐานการเรียกโมเดล — เคส finish_reason ผิดปกติเปิดข้อความดิบใน OpenRouter
             // ตาม id นี้ได้ (cache / circuit breaker / support_router ไม่มีค่า → null ไม่พัง)

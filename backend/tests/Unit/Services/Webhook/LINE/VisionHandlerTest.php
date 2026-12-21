@@ -227,7 +227,7 @@ class VisionHandlerTest extends TestCase
             'model' => 'google/gemini-3.5-flash',
             'usage' => ['prompt_tokens' => 10, 'completion_tokens' => 5, 'total_tokens' => 15],
         ]);
-        $openRouter->shouldReceive('estimateCost')->once()->andReturn(0.0001);
+        $openRouter->shouldReceive('resolveCost')->once()->andReturn(['cost' => 0.0001, 'cost_source' => 'estimate']);
 
         // analyze() sends the reply through the real LINEService, which needs a
         // channel access token. Give the bot one so the reply path (and thus the

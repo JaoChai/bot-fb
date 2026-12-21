@@ -422,6 +422,37 @@ class OpenRouterService
     }
 
     /**
+     * Real cost from OpenRouter usage accounting when present, estimate as
+     * fallback.
+     *
+     * usage.cost is a number only when OpenRouter returned accounting data
+     * (all request builders here send usage.include = true). 0 is a REAL
+     * value — the call happened and cost nothing — so only a missing or
+     * non-numeric cost falls back to estimateCost(). Callers record
+     * cost_source on the message row so the number can be audited later.
+     *
+     * @param  array<string, mixed>|null  $usage
+     * @return array{cost: float, cost_source: string}
+     */
+    public function resolveCost(?array $usage, ?string $model = null): array
+    {
+        $cost = $usage['cost'] ?? null;
+
+        if (is_numeric($cost)) {
+            return ['cost' => (float) $cost, 'cost_source' => 'openrouter'];
+        }
+
+        return [
+            'cost' => $this->estimateCost(
+                (int) ($usage['prompt_tokens'] ?? 0),
+                (int) ($usage['completion_tokens'] ?? 0),
+                $model
+            ),
+            'cost_source' => 'estimate',
+        ];
+    }
+
+    /**
      * Send a chat completion request with vision/image analysis support.
      *
      * @param  array  $messages  Chat messages (can include multimodal content)
