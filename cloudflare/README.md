@@ -72,24 +72,30 @@ npm run deploy:live        # npm run sync:headers && cf deploy -m live
 5. ตรวจว่า container instance ใหม่มี `started_at` ใหม่กว่าเวลา deploy และ `status.state` = `"running"`
 
 ### Rollback (ใช้เฉพาะรุ่น Worker/Container ก่อนหน้า ไม่ใช้โหมดหรือ Worker ที่ลบไปแล้ว)
+ทุกบล็อกคำสั่งด้านล่างเริ่มจาก **root ของ repo** และระบุ `-m live` ครบทุกคำสั่ง `npx cf` (เพราะ `cloudflare.config.ts` บังคับระบุ mode)
+
 ก่อน deploy ให้บันทึก `<PREV_WORKER_VERSION_ID>`, `<PREV_FRONTEND_VERSION_ID>`, `<BACKEND_APP_ID>` และ `<PREV_IMAGE_DIGEST>` ไว้ในเอกสารภายใน (ห้ามลงใน repo สาธารณะ) ด้วยคำสั่งแบบอ่านอย่างเดียวด้านล่าง:
 
 ```sh
+# เริ่มจาก root ของ repo
 cd cloudflare/backend
 # <PREV_WORKER_VERSION_ID> (รายการแรกคือ deployment ปัจจุบัน)
-npx cf workers deployments list --worker bot-fb-backend
+npx cf workers deployments list -m live --worker bot-fb-backend
 # <PREV_FRONTEND_VERSION_ID> (รายการแรกคือ deployment ปัจจุบัน)
-npx cf workers deployments list --worker bot-fb-frontend
+npx cf workers deployments list -m live --worker bot-fb-frontend
 # <BACKEND_APP_ID>
-npx cf containers applications list --name bot-fb-backend-backendcontainer
+npx cf containers applications list -m live --name bot-fb-backend-backendcontainer
 # <PREV_IMAGE_DIGEST> (ต้องบันทึกก่อน deploy)
-npx cf containers applications versions list --application-id <BACKEND_APP_ID>
+npx cf containers applications versions list -m live --application-id <BACKEND_APP_ID>
 ```
+
+*(แต่ละขั้นด้านล่างเริ่มจาก **root ของ repo**)*
 
 1. **ถอย Worker `bot-fb-backend`:**
    ```sh
+   # เริ่มจาก root ของ repo
    cd cloudflare/backend
-   npx cf workers deployments create \
+   npx cf workers deployments create -m live \
      --worker bot-fb-backend \
      --strategy percentage \
      --versions '[{"version_id":"<PREV_WORKER_VERSION_ID>","percentage":100}]' \
@@ -98,7 +104,9 @@ npx cf containers applications versions list --application-id <BACKEND_APP_ID>
    *(หากติด deployment check เพราะ env/secret เปลี่ยนระหว่างรุ่น ให้เพิ่ม `--bypass-deployment-checks`)*
 2. **ถอย Container `bot-fb-backend`:**
    ```sh
-   npx cf containers applications rollouts create <BACKEND_APP_ID> \
+   # เริ่มจาก root ของ repo
+   cd cloudflare/backend
+   npx cf containers applications rollouts create <BACKEND_APP_ID> -m live \
      --description "rollback backend container" \
      --strategy rolling --kind full_auto --step-percentage 100 \
      --target-configuration-image "<PREV_IMAGE_DIGEST>" \
@@ -106,8 +114,9 @@ npx cf containers applications versions list --application-id <BACKEND_APP_ID>
    ```
 3. **ถอย Worker `bot-fb-frontend`** (หากกระทบหน้าเว็บ):
    ```sh
-   cd ../frontend
-   npx cf workers deployments create \
+   # เริ่มจาก root ของ repo
+   cd cloudflare/frontend
+   npx cf workers deployments create -m live \
      --worker bot-fb-frontend \
      --strategy percentage \
      --versions '[{"version_id":"<PREV_FRONTEND_VERSION_ID>","percentage":100}]'
