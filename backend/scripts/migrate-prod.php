@@ -18,7 +18,12 @@
 // (config/database.php มี 'url' => env('DB_URL') ซึ่งทับ DB_HOST/DB_DATABASE ตอนต่อ —
 // ใช้ Illuminate\Support\ConfigurationUrlParser ของ Laravel แปลง ไม่เขียน parser เอง)
 // ถ้า config แยก read/write จะแสดงทั้งสองฝั่ง และยืนยันกับฝั่ง write (migrate เขียนลงฝั่งนี้)
-// output ห้ามมี user/password/URL เต็ม รวมถึงกรณี URL ผิดรูปแบบ
+// output ห้ามมี user/password/URL เต็ม รวมถึงกรณี URL ผิดรูปแบบ และกรณี migrate ล้ม
+// (migrate รันใน subprocess แล้วกรอง output ตอนล้ม ให้เหลือชนิด error/SQLSTATE)
+//
+// ห้ามรันเมื่อมี config cache — Laravel จะโหลดค่าจาก cache แทน env ทำให้ค่าบังคับ
+// ด้านบนและปลายทางฐานข้อมูลอาจเป็นค่าเก่า สคริปต์จะปฏิเสธและแนะนำให้รัน
+// `php artisan config:clear` (สคริปต์ไม่ลบ cache เอง)
 //
 // ตัวแปรต้องตั้งใน $_ENV/$_SERVER ก่อน bootstrap เพราะ Laravel อ่าน env จาก
 // ตัวแปรเหล่านี้ก่อน และ Dotenv แบบ immutable จะไม่ทับค่าที่มีอยู่แล้ว
@@ -30,15 +35,22 @@ $_SERVER['DB_EMULATE_PREPARES'] = 'true';
 
 require __DIR__.'/../vendor/autoload.php';
 
+use App\Support\MigrateProdGate;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\ConfigurationUrlParser;
-use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Output\ConsoleOutput;
 
 $app = require __DIR__.'/../bootstrap/app.php';
 
 $kernel = $app->make(Kernel::class);
 $kernel->bootstrap();
+
+// config cache ทำให้ค่า env ที่บังคับด้านบนและปลายทางฐานข้อมูลไม่น่าเชื่อถือ
+// — ปฏิเสธก่อนแตะฐาน สคริปต์ไม่ลบ cache เอง
+if ($app->configurationIsCached()) {
+    (new ConsoleOutput)->getErrorOutput()->writeln('<error>ตรวจพบ config cache — ค่าบังคับของสคริปต์ (TELESCOPE_ENABLED/DB_EMULATE_PREPARES) และปลายทางฐานข้อมูลอาจไม่ตรงกับ env ให้รัน `php artisan config:clear` ก่อนแล้วรันใหม่ (สคริปต์จะไม่ลบ cache เอง) — ไม่แตะฐานข้อมูล</error>');
+    exit(1);
+}
 
 $out = new ConsoleOutput;
 $connection = (string) config('database.default');
@@ -100,35 +112,83 @@ foreach ($targets as $role => $target) {
 // migrate เขียนลงฝั่ง write — ด่านยืนยันจึงเทียบฝั่งนี้
 $gate = $targets['write'] ?? $targets[array_key_first($targets)];
 
-$confirmed = false;
-$options = getopt('', ['yes', 'expect-db:', 'expect-host:']);
+// ตัดสินใจผ่านคลาสที่ทดสอบได้ — ส่ง expected มาแล้วไม่ครบ/ไม่ตรง ต้อง REFUSE
+// ทุกโหมด (แม้บนเทอร์มินัลจริง) ห้ามไปถาม yes ต่อ
+$decision = MigrateProdGate::decide(
+    getopt('', ['yes', 'expect-db:', 'expect-host:']),
+    $gate,
+    stream_isatty(STDIN),
+    function (): string {
+        $out->write('<question>ยืนยันจะ migrate ฐานนี้? พิมพ์ yes เพื่อดำเนินการ: </question>');
 
-if (isset($options['yes'])
-    && (string) ($options['expect-db'] ?? '') === $gate['database']
-    && (string) ($options['expect-host'] ?? '') === $gate['host']) {
-    // รันอัตโนมัติ: ยืนยันด้วยชื่อฐาน + host ที่ตรงกับปลายทางจริงทั้งคู่
-    $confirmed = true;
-} elseif (stream_isatty(STDIN)) {
-    // รันแบบโต้ตอบ: รอคนพิมพ์ยืนยัน
-    $out->write('<question>ยืนยันจะ migrate ฐานนี้? พิมพ์ yes เพื่อดำเนินการ: </question>');
-    $answer = trim((string) fgets(STDIN));
-    $confirmed = $answer === 'yes';
-    if (! $confirmed) {
-        $out->writeln('<error>ยกเลิก — ไม่แตะฐานข้อมูล</error>');
+        return trim((string) fgets(STDIN));
     }
-} elseif (isset($options['yes']) || isset($options['expect-db']) || isset($options['expect-host'])) {
-    $out->writeln('<error>--expect-db / --expect-host ไม่ตรงกับชื่อฐานและ host ปลายทางด้านบน (หรือขาด --yes) — หยุด ไม่แตะฐานข้อมูล</error>');
-} else {
-    $out->writeln('<error>โหมดไม่โต้ตอบ: ต้องส่ง --yes พร้อม --expect-db=<ชื่อฐาน> และ --expect-host=<host> ให้ตรงกับฐานปลายทาง (หรือรันแบบโต้ตอบเพื่อพิมพ์ยืนยัน) — ไม่แตะฐานข้อมูล</error>');
-}
+);
 
-if (! $confirmed) {
+if ($decision['mode'] === MigrateProdGate::REFUSE) {
+    $out->writeln('<error>'.$decision['reason'].' — หยุด ไม่แตะฐานข้อมูล</error>');
     exit(1);
 }
 
-$input = new ArrayInput(['command' => 'migrate', '--force' => true]);
-$status = $kernel->handle($input, $out);
+if ($decision['mode'] === MigrateProdGate::ASK && ! $decision['confirmed']) {
+    $out->writeln('<error>ยกเลิก — ไม่แตะฐานข้อมูล</error>');
+    exit(1);
+}
 
-$kernel->terminate($input, $status);
+// รัน migrate ใน subprocess แล้วกรอง output — กรณีล้ม (ต่อฐานไม่สำเร็จ หรือ
+// migration ล้มกลางทาง) Laravel พิมพ์ stack trace ที่มี DSN รวม username จึง
+// ไม่ echo raw output กลับ แต่สรุปชนิด error/SQLSTATE ให้พอวินิจฉัยได้
+$childEnv = [];
+foreach (getenv() as $name => $value) {
+    if (is_string($value)) {
+        $childEnv[$name] = $value;
+    }
+}
+foreach ($_ENV as $name => $value) {
+    if (is_string($value)) {
+        $childEnv[$name] = $value;
+    }
+}
+$childEnv['TELESCOPE_ENABLED'] = 'false';
+$childEnv['DB_EMULATE_PREPARES'] = 'true';
 
-exit($status);
+$spec = [
+    0 => ['pipe', 'r'],
+    1 => ['pipe', 'w'],
+    2 => ['pipe', 'w'],
+];
+$proc = proc_open(
+    [PHP_BINARY, 'artisan', 'migrate', '--force'],
+    $spec,
+    $pipes,
+    dirname(__DIR__),
+    $childEnv,
+);
+fclose($pipes[0]);
+$childStdout = (string) stream_get_contents($pipes[1]);
+$childStderr = (string) stream_get_contents($pipes[2]);
+fclose($pipes[1]);
+fclose($pipes[2]);
+$code = proc_close($proc);
+
+if ($code !== 0) {
+    $sqlstate = '';
+    if (preg_match('/SQLSTATE\\[[^\\]]+\\]/', $childStdout."\n".$childStderr, $m)) {
+        $sqlstate = $m[0];
+    }
+    $exception = '';
+    if (preg_match('/[A-Za-z0-9_\\\\]+Exception/', $childStdout."\n".$childStderr, $m)) {
+        $exception = $m[0];
+    }
+    $err = $out->getErrorOutput();
+    $err->writeln('<error>migrate ล้มเลิก'.($sqlstate !== '' ? ' — '.$sqlstate : '').($exception !== '' ? ' ('.$exception.')' : '').' — output ดิบถูกซ่อนเพราะอาจมีข้อมูลการเชื่อมต่อ ดูรายละเอียดใน laravel.log</error>');
+
+    exit($code);
+}
+
+$out->write($childStdout);
+if (trim($childStderr) !== '') {
+    $out->write($childStderr);
+}
+
+exit(0);
