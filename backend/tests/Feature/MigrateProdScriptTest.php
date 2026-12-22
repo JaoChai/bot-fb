@@ -81,10 +81,42 @@ class MigrateProdScriptTest extends TestCase
         $this->assertIsResource($proc);
 
         fclose($pipes[0]);
-        $stdout = (string) stream_get_contents($pipes[1]);
-        $stderr = (string) stream_get_contents($pipes[2]);
-        fclose($pipes[1]);
-        fclose($pipes[2]);
+
+        // อ่าน stdout/stderr พร้อมกันแบบ non-blocking poll — กัน pipe เต็ม deadlock
+        // (child เขียน stderr ยาว ขณะ parent อ่าน stdout อยู่ ทั้งคู่จะรอกันไม่จบ)
+        // หมายเหตุ: stream_select บน Windows ไม่รองรับ regular pipe จึงใช้ poll+usleep
+        stream_set_blocking($pipes[1], false);
+        stream_set_blocking($pipes[2], false);
+        $stdout = '';
+        $stderr = '';
+        $open = [$pipes[1], $pipes[2]];
+        while ($open !== []) {
+            $moved = false;
+            foreach ($open as $index => $pipe) {
+                $chunk = @fread($pipe, 65536);
+                if ($chunk === false) {
+                    continue;
+                }
+                if ($chunk !== '') {
+                    if ($index === 0) {
+                        $stdout .= $chunk;
+                    } else {
+                        $stderr .= $chunk;
+                    }
+                    $moved = true;
+
+                    continue;
+                }
+                if (feof($pipe)) {
+                    fclose($pipe);
+                    unset($open[$index]);
+                    $moved = true;
+                }
+            }
+            if (! $moved && $open !== []) {
+                usleep(10000);
+            }
+        }
 
         return [proc_close($proc), $stdout.$stderr];
     }
