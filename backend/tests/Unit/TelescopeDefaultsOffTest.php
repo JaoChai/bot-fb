@@ -7,12 +7,14 @@ use Tests\TestCase;
 /**
  * Telescope must be OFF unless a machine explicitly turns it on.
  *
- * 2026-12-20 incident: a dev machine whose .env enabled Telescope ran
- * `php artisan migrate` against a database without a telescope_entries table.
+ * 2026-12-20 incident context: a dev machine whose .env enabled Telescope ran
+ * `php artisan migrate` and the run failed. What is REPRODUCIBLE (22 Dec 2026):
  * Telescope records entries for console commands (migrate is not in its
- * ignore list) and INSERTs them at terminate — on the default connection,
- * sometimes inside a still-open/aborted transaction — which surfaced as
- * 25P02 / telescope_entries migrate failures (reproduce run logs, 2026-12-22).
+ * ignore list) and INSERTs them at terminate — on a database without a
+ * telescope_entries table this yields SQLSTATE[42P01] errors in laravel.log
+ * while migrate itself still exits 0. The 25P02 production failure of
+ * 20 December is NOT reproduced; treating Telescope as its cause is an
+ * unverified hypothesis.
  *
  * The package's own default is env('TELESCOPE_ENABLED', true). This repo ships
  * config/telescope.php so the DEFAULT flips to off. phpunit.xml pins
