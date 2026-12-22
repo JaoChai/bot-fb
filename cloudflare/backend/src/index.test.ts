@@ -520,7 +520,7 @@ describe("cold-start readiness before body requests (P1)", () => {
 });
 
 describe("merged Reverb WebSocket routing (Task 2)", () => {
-  const WS_HOSTS = "ws.botjao.com, pre-ws.botjao.com";
+  const WS_HOSTS = "ws.botjao.com, cf-ws.botjao.com";
   const WS_URL = "https://ws.botjao.com";
 
   let errorSpy: ReturnType<typeof vi.spyOn>;
@@ -533,7 +533,7 @@ describe("merged Reverb WebSocket routing (Task 2)", () => {
 
   it("matches WS hostnames case-insensitively and handles comma-separated lists", () => {
     expect(isWsHost("ws.botjao.com", WS_HOSTS)).toBe(true);
-    expect(isWsHost("PRE-WS.BOTJAO.COM", " ws.botjao.com , pre-ws.botjao.com ")).toBe(true);
+    expect(isWsHost("CF-WS.BOTJAO.COM", " ws.botjao.com , cf-ws.botjao.com ")).toBe(true);
     expect(isWsHost("api.botjao.com", WS_HOSTS)).toBe(false);
     expect(isWsHost("ws.botjao.com", undefined)).toBe(false);
     expect(isWsHost("ws.botjao.com", "")).toBe(false);
