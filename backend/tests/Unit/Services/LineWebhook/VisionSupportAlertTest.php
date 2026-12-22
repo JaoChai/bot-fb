@@ -166,7 +166,7 @@ class VisionSupportAlertTest extends TestCase
                 'model' => 'openai/gpt-4o',
                 'usage' => ['prompt_tokens' => 100, 'completion_tokens' => 50, 'total_tokens' => 150],
             ]);
-        $openRouter->shouldReceive('estimateCost')->andReturn(0.001);
+        $openRouter->shouldReceive('resolveCost')->andReturn(['cost' => 0.001, 'cost_source' => 'estimate']);
 
         return $openRouter;
     }

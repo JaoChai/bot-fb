@@ -627,9 +627,11 @@ class SupportRouterServiceTest extends TestCase
         $this->assertNotNull($decision);
         $this->assertCount(2, Http::recorded());
         $this->assertSame(
-            ['score', 'buying_score', 'buying_blocked', 'handover', 'mode', 'model', 'latency_ms', 'cost', 'resolved_model'],
+            ['score', 'buying_score', 'buying_blocked', 'handover', 'mode', 'model', 'latency_ms', 'cost', 'cost_source', 'resolved_model'],
             array_keys($decision),
         );
+        // both fake responses carry numeric usage.cost → ราคาครบ
+        $this->assertSame('openrouter', $decision['cost_source']);
         $this->assertSame('openai/gpt-6-luna-decisions-20261006', $decision['resolved_model']);
     }
 

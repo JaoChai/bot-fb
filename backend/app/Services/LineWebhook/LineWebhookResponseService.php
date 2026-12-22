@@ -302,6 +302,11 @@ class LineWebhookResponseService
                 $metadata['support_alert'] = 'vision';
             }
 
+            // Cost: ค่าจริงจาก OpenRouter เมื่อ usage.cost เป็นตัวเลข (0 = ค่าจริง),
+            // ประมาณเฉพาะเมื่อไม่มีค่า — cost_source บอกที่มาของตัวเลขบนแถวนี้
+            $cost = $this->openRouterService->resolveCost($result['usage'] ?? [], $result['model'] ?? $model);
+            $metadata['cost_source'] = $cost['cost_source'];
+
             // Save bot response (lines 1075-1091)
             $botMessage = $conversation->messages()->create([
                 'sender' => 'bot',
@@ -310,11 +315,7 @@ class LineWebhookResponseService
                 'model_used' => $result['model'] ?? $model,
                 'prompt_tokens' => $result['usage']['prompt_tokens'] ?? 0,
                 'completion_tokens' => $result['usage']['completion_tokens'] ?? 0,
-                'cost' => $this->openRouterService->estimateCost(
-                    $result['usage']['prompt_tokens'] ?? 0,
-                    $result['usage']['completion_tokens'] ?? 0,
-                    $result['model'] ?? $model
-                ),
+                'cost' => $cost['cost'],
                 'metadata' => $metadata,
             ]);
 
