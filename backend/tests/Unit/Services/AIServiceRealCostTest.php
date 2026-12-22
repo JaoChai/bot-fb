@@ -315,6 +315,263 @@ class AIServiceRealCostTest extends TestCase
         $this->assertSame('openrouter', $botMessage->metadata['cost_source']);
     }
 
+    #[Test]
+    public function test_cache_hit_does_not_record_stale_intent_usage(): void
+    {
+        // semantic cache รุ่นเก่าเก็บ intent พร้อม usage ไว้ใน metadata — ตอบจาก
+        // cache ไม่ได้เรียกโมเดล intent จึงต้องไม่ถูกบันทึกซ้ำ
+        $this->mockRag([
+            'content' => 'คำตอบจากแคช',
+            'from_cache' => true,
+            'cache_match_type' => 'semantic',
+            'cache_similarity' => 0.92,
+            'intent' => [
+                'intent' => 'chat',
+                'confidence' => 0.9,
+                'model_used' => 'google/gemini-decision-2',
+                'method' => 'llm_decision',
+                'usage' => ['prompt_tokens' => 300, 'completion_tokens' => 20, 'total_tokens' => 320, 'cost' => 0.00045],
+            ],
+            'rag' => [],
+            'complexity' => [],
+            'models_used' => ['chat' => 'cached'],
+            'model' => 'cached',
+            'usage' => ['prompt_tokens' => 0, 'completion_tokens' => 0, 'total_tokens' => 0],
+        ]);
+
+        $botMessage = app(AIService::class)->generateAndSaveResponse(
+            $this->bot,
+            $this->conversation,
+            $this->userMessage()
+        );
+
+        $this->assertArrayNotHasKey('intent_usage', $botMessage->metadata);
+    }
+
+    #[Test]
+    public function test_vip_retry_keeps_first_round_intent_usage_separately(): void
+    {
+        $first = $this->ragReply(usageCost: 0.0007);
+        $first['intent'] = [
+            'intent' => 'chat',
+            'confidence' => 0.9,
+            'model_used' => 'gemini-round-1',
+            'method' => 'llm_decision',
+            'usage' => ['prompt_tokens' => 100, 'completion_tokens' => 10, 'total_tokens' => 110, 'cost' => 0.0001],
+        ];
+        $second = $this->ragReply(usageCost: 0.0009);
+        $second['intent'] = [
+            'intent' => 'chat',
+            'confidence' => 0.9,
+            'model_used' => 'gemini-round-2',
+            'method' => 'llm_decision',
+            'usage' => ['prompt_tokens' => 300, 'completion_tokens' => 20, 'total_tokens' => 320, 'cost' => 0.00045],
+        ];
+        $this->mockVipRetry($first, $second);
+        Log::spy();
+
+        $botMessage = app(AIService::class)->generateAndSaveResponse(
+            $this->bot,
+            $this->conversation,
+            $this->userMessage('ราคาเท่าไหร่ครับ')
+        );
+
+        // รอบสุดท้าย (คำตอบจริง) อยู่ที่ intent_usage
+        $this->assertSame('gemini-round-2', $botMessage->metadata['intent_usage']['model']);
+        $this->assertSame(0.00045, $botMessage->metadata['intent_usage']['cost']);
+        // รอบแรกถูกเก็บแยก — ไม่นับซ้ำ ไม่หาย
+        $this->assertSame('gemini-round-1', $botMessage->metadata['vip_retry_intent_usage']['model']);
+        $this->assertSame(0.0001, $botMessage->metadata['vip_retry_intent_usage']['cost']);
+    }
+
+    #[Test]
+    public function test_vip_retry_without_first_round_intent_usage_records_only_final(): void
+    {
+        $first = $this->ragReply(usageCost: 0.0007);
+        $first['intent'] = ['intent' => 'chat', 'confidence' => 1.0, 'model_used' => null, 'method' => 'simple_message_skip', 'skipped' => true, 'usage' => null];
+        $second = $this->ragReply(usageCost: 0.0009);
+        $second['intent'] = [
+            'intent' => 'chat',
+            'confidence' => 0.9,
+            'model_used' => 'gemini-round-2',
+            'method' => 'llm_decision',
+            'usage' => ['prompt_tokens' => 300, 'completion_tokens' => 20, 'total_tokens' => 320, 'cost' => 0.00045],
+        ];
+        $this->mockVipRetry($first, $second);
+        Log::spy();
+
+        $botMessage = app(AIService::class)->generateAndSaveResponse(
+            $this->bot,
+            $this->conversation,
+            $this->userMessage('ราคาเท่าไหร่ครับ')
+        );
+
+        $this->assertSame('gemini-round-2', $botMessage->metadata['intent_usage']['model']);
+        $this->assertArrayNotHasKey('vip_retry_intent_usage', $botMessage->metadata);
+    }
+
+    #[Test]
+    public function test_vip_retry_without_final_round_intent_usage_records_only_first(): void
+    {
+        $first = $this->ragReply(usageCost: 0.0007);
+        $first['intent'] = [
+            'intent' => 'chat',
+            'confidence' => 0.9,
+            'model_used' => 'gemini-round-1',
+            'method' => 'llm_decision',
+            'usage' => ['prompt_tokens' => 100, 'completion_tokens' => 10, 'total_tokens' => 110, 'cost' => 0.0001],
+        ];
+        $second = $this->ragReply(usageCost: 0.0009);
+        $second['intent'] = ['intent' => 'knowledge', 'confidence' => 1.0, 'model_used' => null, 'method' => 'forced_knowledge_keyword', 'skipped' => true, 'usage' => null];
+        $this->mockVipRetry($first, $second);
+        Log::spy();
+
+        $botMessage = app(AIService::class)->generateAndSaveResponse(
+            $this->bot,
+            $this->conversation,
+            $this->userMessage('ราคาเท่าไหร่ครับ')
+        );
+
+        $this->assertArrayNotHasKey('intent_usage', $botMessage->metadata);
+        $this->assertSame('gemini-round-1', $botMessage->metadata['vip_retry_intent_usage']['model']);
+    }
+
+    /**
+     * VIP retry เดิม: RAG สองรอบ + VIP guard informational_price แล้ว clean
+     */
+    private function mockVipRetry(array $first, array $second): void
+    {
+        $this->mock(RAGService::class, function ($m) use ($first, $second) {
+            $m->shouldReceive('generateResponse')->twice()->andReturn($first, $second);
+        });
+        $this->mock(StockGuardService::class, function ($m) {
+            $m->shouldReceive('validate')->andReturn(['blocked' => false]);
+        });
+        $this->mock(VipPriceGuardService::class, function ($m) {
+            $m->shouldReceive('enforce')->twice()->andReturn(
+                [
+                    'content' => 'CANNED FIRST',
+                    'order_payload' => null,
+                    'corrected' => true,
+                    'reason' => [
+                        'type' => 'informational_price',
+                        'line' => 'ราคา 1,100 บาท',
+                        'amounts' => [1100.0],
+                        'expected' => 1000.0,
+                    ],
+                ],
+                ['content' => 'คำตอบที่สองถูกต้อง', 'order_payload' => null, 'corrected' => false, 'reason' => null],
+            );
+        });
+    }
+
+    #[Test]
+    public function test_support_handover_records_openrouter_source_when_both_router_costs_are_real(): void
+    {
+        $userMessage = $this->seedHandoverScenario();
+        $this->fakeDecisionCosts(supportCost: 0.000063, buyingCost: 0);
+
+        $botMessage = app(AIService::class)->generateAndSaveResponse($this->bot, $this->conversation, $userMessage);
+
+        $this->assertSame('support_router', $botMessage->model_used);
+        // 0 ที่ OpenRouter ส่งมาจริงยังนับเป็นค่าจริง → ราคาครบ
+        $this->assertEqualsWithDelta(0.000063, (float) $botMessage->cost, 1e-12);
+        $this->assertSame('openrouter', $botMessage->metadata['cost_source']);
+    }
+
+    #[Test]
+    public function test_support_handover_marks_incomplete_when_one_router_cost_is_missing(): void
+    {
+        $userMessage = $this->seedHandoverScenario();
+        $this->fakeDecisionCosts(supportCost: 0.000063, buyingCost: null);
+
+        $botMessage = app(AIService::class)->generateAndSaveResponse($this->bot, $this->conversation, $userMessage);
+
+        // ราคาหายหนึ่งชิ้น: ยอดรวมคือผลรวมของชิ้นที่รู้ แต่แหล่งต้องไม่อวดว่าเป็นราคาจริงครบ
+        $this->assertEqualsWithDelta(0.000063, (float) $botMessage->cost, 1e-12);
+        $this->assertSame('incomplete', $botMessage->metadata['cost_source']);
+    }
+
+    #[Test]
+    public function test_support_handover_marks_incomplete_when_both_router_costs_are_missing(): void
+    {
+        $userMessage = $this->seedHandoverScenario();
+        $this->fakeDecisionCosts(supportCost: null, buyingCost: null);
+
+        $botMessage = app(AIService::class)->generateAndSaveResponse($this->bot, $this->conversation, $userMessage);
+
+        $this->assertEqualsWithDelta(0.0, (float) $botMessage->cost, 1e-12);
+        $this->assertSame('incomplete', $botMessage->metadata['cost_source']);
+    }
+
+    private function seedHandoverScenario(): Message
+    {
+        $this->bot->forceFill([
+            'support_router_mode' => 'on',
+            'support_router_model' => 'openai/gpt-6-luna-decisions',
+            'support_handover_message' => 'กำลังต่อสายให้ทีมซัพพอร์ต กรุณารอสักครู่',
+        ])->save();
+        $this->userMessage('สวัสดีครับ');
+        Message::factory()->create([
+            'conversation_id' => $this->conversation->id,
+            'sender' => 'bot',
+            'content' => 'สนใจสินค้าตัวไหนครับ',
+        ]);
+
+        return Message::factory()->create([
+            'conversation_id' => $this->conversation->id,
+            'sender' => 'user',
+            'content' => 'บัญชีโดนแบนครับ',
+        ]);
+    }
+
+    /**
+     * Decisions API fake: support score 0.9 (handover) — แต่ละคำขอใส่ usage.cost
+     * ได้ตามสถานการณ์ (null = ไม่ส่ง usage มาเลย เหมือน response ที่ราคาหาย)
+     */
+    private function fakeDecisionCosts(int|float|null $supportCost, int|float|null $buyingCost): void
+    {
+        Http::fake([
+            self::DECISIONS_URL => function ($request) use ($supportCost, $buyingCost) {
+                if (isset($request->data()['questions']['buying'])) {
+                    return Http::response($this->decisionResponse(
+                        'buying',
+                        ['type' => 'noul', 'noul' => 0.25],
+                        $buyingCost,
+                        'gen-dec-buy',
+                        31,
+                    ));
+                }
+
+                return Http::response($this->decisionResponse(
+                    'support',
+                    ['type' => 'noul', 'noul' => 0.9],
+                    $supportCost,
+                    'gen-dec-123',
+                    639,
+                ));
+            },
+        ]);
+        $this->mock(RAGService::class, function ($m) {
+            $m->shouldReceive('generateResponse')->never();
+        });
+    }
+
+    private function decisionResponse(string $question, array $answer, int|float|null $cost, string $id, int $inputTokens): array
+    {
+        $payload = [
+            'model' => 'openai/gpt-6-luna-decisions-20261006',
+            'answers' => [$question => $answer],
+            'id' => $id,
+            'provider' => 'OpenAI',
+        ];
+        if ($cost !== null) {
+            $payload['usage'] = ['input_tokens' => $inputTokens, 'output_tokens' => 0, 'cost' => $cost];
+        }
+
+        return $payload;
+    }
+
     /**
      * A normal reply result as RAGService returns it: tokens 1000/500 and a
      * usage.cost that may be a number or null.

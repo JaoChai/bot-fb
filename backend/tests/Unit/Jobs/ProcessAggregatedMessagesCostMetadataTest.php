@@ -77,6 +77,12 @@ class ProcessAggregatedMessagesCostMetadataTest extends TestCase
                 'completion_tokens' => 400,
                 'cost' => 0.0007,
             ],
+            'vip_retry_intent_usage' => [
+                'model' => 'gemini-round-1',
+                'prompt_tokens' => 100,
+                'completion_tokens' => 10,
+                'cost' => 0.0001,
+            ],
             'rag_metadata' => [],
             'order_payload' => null,
         ]);
@@ -105,6 +111,12 @@ class ProcessAggregatedMessagesCostMetadataTest extends TestCase
             'completion_tokens' => 400,
             'cost' => 0.0007,
         ], $botMessage->metadata['vip_retry_usage']);
+        $this->assertSame([
+            'model' => 'gemini-round-1',
+            'prompt_tokens' => 100,
+            'completion_tokens' => 10,
+            'cost' => 0.0001,
+        ], $botMessage->metadata['vip_retry_intent_usage']);
     }
 
     public function test_job_without_cost_metadata_keys_omits_them_entirely(): void
@@ -134,5 +146,6 @@ class ProcessAggregatedMessagesCostMetadataTest extends TestCase
         $this->assertArrayNotHasKey('cost_source', $botMessage->metadata ?? []);
         $this->assertArrayNotHasKey('intent_usage', $botMessage->metadata ?? []);
         $this->assertArrayNotHasKey('vip_retry_usage', $botMessage->metadata ?? []);
+        $this->assertArrayNotHasKey('vip_retry_intent_usage', $botMessage->metadata ?? []);
     }
 }
