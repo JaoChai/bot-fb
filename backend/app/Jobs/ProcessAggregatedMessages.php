@@ -568,6 +568,8 @@ class ProcessAggregatedMessages implements ShouldQueue
                     'intent_usage' => $result['intent_usage'] ?? null,
                     // usage รอบแรกที่ถูกแทนด้วยรอบ regenerate ราคา VIP
                     'vip_retry_usage' => $result['vip_retry_usage'] ?? null,
+                    // intent usage รอบแรกของ VIP retry (แยกจาก intent_usage ของรอบสุดท้าย)
+                    'vip_retry_intent_usage' => $result['vip_retry_intent_usage'] ?? null,
                     // หลักฐานการเรียกโมเดล — เคส finish_reason ผิดปกติเปิดข้อความดิบใน
                     // OpenRouter ตาม generation_id ได้ (cache/router ไม่มีค่า → null)
                     'llm' => [

@@ -125,8 +125,9 @@ class AIService
                         'model' => 'support_router',
                         'usage' => ['prompt_tokens' => 0, 'completion_tokens' => 0, 'total_tokens' => 0],
                         'cost' => $routerDecision['cost'],
-                        // the router decisions carried real usage.cost — mark the source
-                        'cost_source' => 'openrouter',
+                        // 'openrouter' only when BOTH decision calls carried a real
+                        // usage.cost; missing parts (filled as 0 by costOf) are 'incomplete'
+                        'cost_source' => $routerDecision['cost_source'] ?? 'incomplete',
                         'order_payload' => null,
                         'support_router' => $routerDecision,
                     ];
@@ -137,8 +138,9 @@ class AIService
                     'model' => 'support_router',
                     'usage' => ['prompt_tokens' => 0, 'completion_tokens' => 0, 'total_tokens' => 0],
                     'cost' => $routerDecision['cost'],
-                    // the router decisions carried real usage.cost — mark the source
-                    'cost_source' => 'openrouter',
+                    // 'openrouter' only when BOTH decision calls carried a real
+                    // usage.cost; missing parts (filled as 0 by costOf) are 'incomplete'
+                    'cost_source' => $routerDecision['cost_source'] ?? 'incomplete',
                     'order_payload' => null,
                     'support_router' => $routerDecision,
                 ];
@@ -164,6 +166,7 @@ class AIService
             // เพื่อบันทึกลง metadata.vip_retry_usage (ค่าจริงถึงจะถูกตัดเป็น 2 รอบ)
             $firstPassUsage = $result['usage'] ?? null;
             $firstPassModel = $result['model'] ?? null;
+            $firstPassIntent = is_array($result['intent'] ?? null) ? $result['intent'] : null;
             // vip_retry_ms = wall time the informational-price correction ADDED
             // (the whole second guard pass); primary_ms still accumulates both passes.
             $retry = ReplyPhaseTimingCollector::measure(
@@ -187,6 +190,16 @@ class AIService
                     'prompt_tokens' => (int) ($firstPassUsage['prompt_tokens'] ?? 0),
                     'completion_tokens' => (int) ($firstPassUsage['completion_tokens'] ?? 0),
                     'cost' => is_numeric($firstPassUsage['cost'] ?? null) ? (float) $firstPassUsage['cost'] : null,
+                ];
+            }
+            // intent usage รอบแรกเก็บแยกจาก intent_usage (ของรอบสุดท้าย) ทั้งคู่
+            // จึงถูกนับครบโดยไม่ซ้ำ — รอบไหนไม่ได้เรียก intent จะไม่มี key
+            if (is_array($firstPassIntent['usage'] ?? null)) {
+                $result['vip_retry_intent_usage'] = [
+                    'model' => $firstPassIntent['model_used'] ?? null,
+                    'prompt_tokens' => (int) ($firstPassIntent['usage']['prompt_tokens'] ?? 0),
+                    'completion_tokens' => (int) ($firstPassIntent['usage']['completion_tokens'] ?? 0),
+                    'cost' => is_numeric($firstPassIntent['usage']['cost'] ?? null) ? (float) $firstPassIntent['usage']['cost'] : null,
                 ];
             }
         }
@@ -310,8 +323,12 @@ class AIService
         // A real intent (decision-model) call's usage rides on the reply result —
         // persist it as metadata so this previously invisible spend is auditable.
         // Skipped intents (simple/high-stakes keywords) and errored intents carry
-        // no usage array and are intentionally left out.
-        $intentUsage = $result['intent']['usage'] ?? null;
+        // no usage array and are intentionally left out. Cache hits never record
+        // one: no model call happened, and older cache entries still carry the
+        // original call's usage inside their cached intent.
+        $intentUsage = ($result['from_cache'] ?? false)
+            ? null
+            : ($result['intent']['usage'] ?? null);
         if (is_array($intentUsage)) {
             $result['intent_usage'] = [
                 'model' => $result['intent']['model_used'] ?? null,
@@ -457,6 +474,10 @@ class AIService
             // usage รอบแรกที่ถูกแทนด้วยรอบ regenerate ราคา VIP — ไม่งั้นค่ารอบนั้นหายไปเลย
             if (! empty($result['vip_retry_usage'])) {
                 $metadata['vip_retry_usage'] = $result['vip_retry_usage'];
+            }
+            // intent usage รอบแรกของ VIP retry (แยกจาก intent_usage ของรอบสุดท้าย)
+            if (! empty($result['vip_retry_intent_usage'])) {
+                $metadata['vip_retry_intent_usage'] = $result['vip_retry_intent_usage'];
             }
             // หลักฐานการเรียกโมเดล — เคส finish_reason ผิดปกติเปิดข้อความดิบใน OpenRouter
             // ตาม id นี้ได้ (cache / circuit breaker / support_router ไม่มีค่า → null ไม่พัง)

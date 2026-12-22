@@ -110,9 +110,9 @@ class SupportRouterService
     /**
      * @param  array<int, array{sender: string, content: string}>  $history  messages BEFORE
      *                                                                       $latestMessage (already deduplicated by the caller)
-     * @return array{score: float, buying_score: float|null, buying_blocked: bool, handover: bool, mode: string, model: string, latency_ms: int, cost: float, kb_score?: float|null, kb_ctx_score?: float|null}|null
-     *                                                                                                                                                                                                               null = router off or support-call failure — reply as today
-     *                                                                                                                                                                                                               kb_score / kb_ctx_score are present ONLY when the KB shadow flag is on (LK2, recorded, nothing reads them)
+     * @return array{score: float, buying_score: float|null, buying_blocked: bool, handover: bool, mode: string, model: string, latency_ms: int, cost: float, cost_source: string, kb_score?: float|null, kb_ctx_score?: float|null}|null
+     *                                                                                                                                                                                                                                    null = router off or support-call failure — reply as today
+     *                                                                                                                                                                                                                                    kb_score / kb_ctx_score are present ONLY when the KB shadow flag is on (LK2, recorded, nothing reads them)
      */
     public function decide(Bot $bot, string $latestMessage, array $history): ?array
     {
@@ -225,6 +225,10 @@ class SupportRouterService
             'model' => $model,
             'latency_ms' => (int) round((microtime(true) - $startedAt) * 1000),
             'cost' => $this->costOf($responses['support'] ?? null) + $this->costOf($responses['buying'] ?? null),
+            // 'openrouter' only when BOTH decision calls returned a real usage.cost
+            // (a real 0 counts); any missing part is 'incomplete' — the sum above
+            // then covers only the parts that actually came back
+            'cost_source' => $this->routerCostSource($responses['support'] ?? null, $responses['buying'] ?? null),
             // The "model" field echoed by the Decisions response (null when absent).
             'resolved_model' => $this->resolvedModel($responses['support'] ?? null, $responses['buying'] ?? null),
         ];
@@ -449,6 +453,19 @@ class SupportRouterService
         }
 
         return (float) ($response->json('usage.cost') ?? 0.0);
+    }
+
+    /**
+     * 'openrouter' เมื่อทั้งสองคำขอ (support + buying) มี usage.cost เป็นตัวเลข
+     * — 0 ที่ OpenRouter ส่งมาจริงนับเป็นค่าจริง — ไม่งั้น 'incomplete' เพราะ
+     * costOf เติม 0.0 ให้ชิ้นที่ราคาหาย ยอดรวมจึงครอบเฉพาะชิ้นที่รู้จริง
+     */
+    private function routerCostSource(mixed $support, mixed $buying): string
+    {
+        $hasRealCost = fn (mixed $response): bool => $response instanceof Response
+            && is_numeric($response->json('usage.cost'));
+
+        return $hasRealCost($support) && $hasRealCost($buying) ? 'openrouter' : 'incomplete';
     }
 
     /**
