@@ -1,26 +1,24 @@
 import { bindings, defineConfig } from "cf/config";
 
 export default defineConfig(({ mode }) => {
-  const resolvedMode = mode ?? "standby";
+  if (!mode) {
+    throw new Error("Mode is required. Expected live or staging.");
+  }
 
   let name: string;
   let domains: string[];
 
-  switch (resolvedMode) {
-    case "standby":
-      name = "bot-fb-frontend";
-      domains = ["pre-app.botjao.com"];
-      break;
+  switch (mode) {
     case "live":
       name = "bot-fb-frontend";
-      domains = ["pre-app.botjao.com", "www.botjao.com"];
+      domains = ["www.botjao.com"];
       break;
     case "staging":
       name = "bot-fb-frontend-staging";
       domains = ["cf-app.botjao.com"];
       break;
     default:
-      throw new Error(`Unknown mode: ${resolvedMode}. Expected standby, live, or staging.`);
+      throw new Error(`Unknown mode: ${mode}. Expected live or staging.`);
   }
 
   return {

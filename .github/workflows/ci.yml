@@ -101,13 +101,9 @@ jobs:
           cache: npm
           cache-dependency-path: |
             cloudflare/backend/package-lock.json
-            cloudflare/reverb/package-lock.json
             cloudflare/frontend/package-lock.json
       - name: Test cloudflare/backend
         working-directory: cloudflare/backend
-        run: npm ci && npm test
-      - name: Test cloudflare/reverb
-        working-directory: cloudflare/reverb
         run: npm ci && npm test
       - name: Test cloudflare/frontend
         working-directory: cloudflare/frontend
