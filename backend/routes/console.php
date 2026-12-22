@@ -1,7 +1,6 @@
 <?php
 
 use App\Jobs\ProcessCustomerFollowUps;
-use App\Jobs\ProcessLeadRecovery;
 use App\Jobs\ReconcileCustomerFollowUps;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
@@ -46,9 +45,9 @@ Schedule::command('rag:cleanup-cache')
 // expiresAt 10: cleanup() is a single DELETE on rag_cache (SemanticCacheService
 // l.256) — seconds even on a big table.
 
-// Process lead recovery to re-engage inactive leads
-// Runs hourly to check for leads needing follow-up
-Schedule::job(new ProcessLeadRecovery)->hourly()->name('lead-recovery');
+// Process lead recovery ถูกถอดออกจากตารางเวลา (22 ธ.ค. 2026, เฟส 1): job เป็น no-op
+// ที่แค่ dispatch งานต่อทุกชั่วโมง — class เก็บไว้เพื่องานที่ค้างในคิวตอน deploy ยังรันได้
+// (ห้ามแตะ LeadRecoveryService — webhook หลายจุดยังเรียกใช้)
 
 // Customer follow-up scan (B6d) — silent rooms get their projection refreshed,
 // candidate rows created, drafting jobs queued, and left-behind cards offered.

@@ -19,7 +19,9 @@ class OpenRouterKeySingleSourceTest extends TestCase
         $files = [];
         foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root)) as $file) {
             if ($file->isFile() && $file->getExtension() === 'php') {
-                $files[substr($file->getPathname(), strlen($root) + 1)] = file_get_contents($file->getPathname());
+                // RecursiveDirectoryIterator คืน separator ตาม OS (\ บน Windows, / บน Linux)
+                // — normalize เป็น / ให้ผลเทียบเหมือนกันทั้งสองระบบ
+                $files[str_replace('\\', '/', substr($file->getPathname(), strlen($root) + 1))] = file_get_contents($file->getPathname());
             }
         }
 

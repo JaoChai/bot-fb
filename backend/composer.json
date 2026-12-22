@@ -48,6 +48,8 @@
         }
     },
     "scripts": {
+        "migrate:prod": "@php scripts/migrate-prod.php",
+        "pint:check": "pint --test",
         "setup": [
             "composer install",
             "@php -r \"file_exists('.env') || copy('.env.example', '.env');\"",
