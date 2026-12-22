@@ -158,7 +158,15 @@ $childEnv['DB_EMULATE_PREPARES'] = 'true';
 // แบบอ่าน stdout จนจบก่อนแล้วค่อยอ่าน stderr: child เขียน stderr ยาวจน
 // pipe เต็ม ขณะ parent ยังอ่าน stdout อยู่ ทั้งคู่จะรอกันไม่จบ · ไม่มี
 // timeout เพราะ migration บนฐานจริงอาจรันนาน ห้ามตัดกลางทาง
-$result = MigrateProdRunner::run(dirname(__DIR__), [PHP_BINARY, 'artisan', 'migrate', '--force'], $childEnv);
+try {
+    $result = MigrateProdRunner::run(dirname(__DIR__), [PHP_BINARY, 'artisan', 'migrate', '--force'], $childEnv);
+} catch (Throwable $e) {
+    // เริ่ม migrate ไม่ได้ (เช่น เปิดไฟล์ชั่วคราวหรือ spawn โปรเซสลูกไม่สำเร็จ)
+    // ต้องจบ exit ไม่เป็น 0 กันคนที่เรียกเข้าใจว่า migrate สำเร็จ · แสดงได้
+    // แค่ชื่อคลาส ไม่พิมพ์ message หรือ stack trace กัน DSN/path หลุดจอ
+    fwrite(STDERR, 'เริ่ม migrate ไม่สำเร็จ: '.get_class($e).PHP_EOL);
+    exit(1);
+}
 $code = $result['exit'];
 $childStdout = $result['stdout'];
 $childStderr = $result['stderr'];
