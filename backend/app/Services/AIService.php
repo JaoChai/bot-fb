@@ -164,6 +164,9 @@ class AIService
             $price = number_format((float) ($vipPriceResult['reason']['expected'] ?? 0));
             // usage ของรอบแรกจะหายเมื่อคำตอบถูกแทนด้วยรอบ regenerate — เก็บไว้ก่อน
             // เพื่อบันทึกลง metadata.vip_retry_usage (ค่าจริงถึงจะถูกตัดเป็น 2 รอบ)
+            // แต่ถ้ารอบแรกมาจาก cache (from_cache) แปลว่าไม่ได้เรียกโมเดล —
+            // usage 0 token และ intent usage เก่าที่ติดมาต้องไม่ถูกบันทึก
+            $firstPassFromCache = (bool) ($result['from_cache'] ?? false);
             $firstPassUsage = $result['usage'] ?? null;
             $firstPassModel = $result['model'] ?? null;
             $firstPassIntent = is_array($result['intent'] ?? null) ? $result['intent'] : null;
@@ -184,7 +187,7 @@ class AIService
             $result = $retry['result'];
             $vipPriceResult = $retry['vip'];
             $vipRetry = $vipPriceResult['corrected'] ? 'failed' : 'passed';
-            if (is_array($firstPassUsage)) {
+            if (! $firstPassFromCache && is_array($firstPassUsage)) {
                 $result['vip_retry_usage'] = [
                     'model' => $firstPassModel,
                     'prompt_tokens' => (int) ($firstPassUsage['prompt_tokens'] ?? 0),
@@ -194,7 +197,7 @@ class AIService
             }
             // intent usage รอบแรกเก็บแยกจาก intent_usage (ของรอบสุดท้าย) ทั้งคู่
             // จึงถูกนับครบโดยไม่ซ้ำ — รอบไหนไม่ได้เรียก intent จะไม่มี key
-            if (is_array($firstPassIntent['usage'] ?? null)) {
+            if (! $firstPassFromCache && is_array($firstPassIntent['usage'] ?? null)) {
                 $result['vip_retry_intent_usage'] = [
                     'model' => $firstPassIntent['model_used'] ?? null,
                     'prompt_tokens' => (int) ($firstPassIntent['usage']['prompt_tokens'] ?? 0),
