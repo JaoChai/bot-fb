@@ -61,8 +61,6 @@ const EXPECTED_PROD_PLAIN_TEXT_KEYS = [
   "PROCESS_LINE_PIPELINE_ENABLED",
   "QUEUE_CONNECTION",
   "QUEUE_LLM_SPLIT_ENABLED",
-  "RAG_CRAG_ENABLED",
-  "RAG_CRAG_MODE",
   "RAG_MAX_CONTEXT_CHARS",
   "RAG_MAX_RESULTS",
   "RAG_RERANK_CANDIDATES",
@@ -81,7 +79,6 @@ const EXPECTED_PROD_PLAIN_TEXT_KEYS = [
   "SANCTUM_STATEFUL_DOMAINS",
   "SENTRY_TRACES_SAMPLE_RATE",
   "SESSION_DRIVER",
-  "SUPPORT_ROUTER_KB_SHADOW",
   "SUPPORT_ROUTER_THRESHOLD",
   "TRUSTED_PROXIES",
   "WEBHOOK_PIPELINE_V2_ENABLED",
@@ -235,8 +232,11 @@ describe("cloudflare/backend config", () => {
     expect(textVars.REVERB_ALLOWED_ORIGINS).toBe("www.botjao.com");
     expect(textVars.CUSTOMER_FOLLOW_UP_DECISIONS_MODEL).toBe("google/gemini-decision-2");
     expect(textVars.SUPPORT_ROUTER_THRESHOLD).toBe("0.9");
+    expect(textVars).not.toHaveProperty("SUPPORT_ROUTER_KB_SHADOW");
+    expect(textVars).not.toHaveProperty("RAG_CRAG_ENABLED");
+    expect(textVars).not.toHaveProperty("RAG_CRAG_MODE");
     expect(Object.keys(textVars).sort()).toEqual([...EXPECTED_PROD_PLAIN_TEXT_KEYS].sort());
-    expect(Object.keys(textVars)).toHaveLength(55);
+    expect(Object.keys(textVars)).toHaveLength(52);
   });
 
   it("configures staging mode with exact staging container name, no cron, and 24 vars (no APP_URL)", () => {
