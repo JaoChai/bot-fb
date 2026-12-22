@@ -219,4 +219,94 @@ class MigrateProdScriptTest extends TestCase
         $this->assertStringContainsString('host:       (none)', $output);
         $this->assertNoSecrets($output);
     }
+
+    /**
+     * รัน artisan command เป็น subprocess ด้วย env override (ค่าปลอม) คืน exit code
+     *
+     * @param  array<string, string>  $env
+     * @param  list<string>  $args
+     */
+    private function runArtisan(array $env, array $args): int
+    {
+        $fullEnv = [];
+        foreach (getenv() as $name => $value) {
+            if (is_string($value)) {
+                $fullEnv[$name] = $value;
+            }
+        }
+        $fullEnv = array_merge($fullEnv, $env);
+
+        $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+        $proc = proc_open(
+            array_merge([PHP_BINARY, 'artisan'], $args),
+            $descriptors,
+            $pipes,
+            dirname(__DIR__, 2),
+            $fullEnv,
+        );
+        $this->assertIsResource($proc);
+        fclose($pipes[0]);
+        stream_get_contents($pipes[1]);
+        stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+
+        return proc_close($proc);
+    }
+
+    public function test_stops_when_config_cache_is_present(): void
+    {
+        // config cache ทำให้ค่าบังคับ (TELESCOPE_ENABLED/DB_EMULATE_PREPARES)
+        // และปลายทางฐานข้อมูลอาจเป็นค่าเก่าจาก cache — ต้องหยุดก่อนแตะฐาน
+        // สร้าง cache ด้วย `php artisan config:cache` จริงจาก env ปลอม (ครบทุกคีย์ —
+        // เขียน array เองไม่ครบ ทำให้ provider อื่นพังตอน boot) ผ่าน APP_CONFIG_CACHE
+        // ชี้ไฟล์ชั่วคราว ห้ามแตะ bootstrap/cache/config.php ของจริง
+        $cachePath = 'storage/framework/migrate-prod-test-config-'.uniqid().'.php';
+
+        $bakeEnv = [
+            'DB_CONNECTION' => 'pgsql',
+            'DB_URL' => 'postgres://dbuser:dbpass@fake-db-host.example:5432/fakedb',
+            'DB_HOST' => '127.0.0.1',
+            'DB_DATABASE' => 'laravel',
+            'APP_CONFIG_CACHE' => $cachePath,
+        ];
+        $this->assertSame(0, $this->runArtisan($bakeEnv, ['config:cache']));
+        $this->assertFileExists($cachePath);
+
+        try {
+            [$exit, $output] = $this->runScript(['APP_CONFIG_CACHE' => $cachePath], [
+                '--yes', '--expect-db=fakedb', '--expect-host=fake-db-host.example',
+            ]);
+
+            $this->assertNotEquals(0, $exit, 'มี config cache ต้องหยุดก่อนแตะฐาน');
+            $this->assertStringContainsString('config:clear', $output, 'ต้องแนะนำให้รัน php artisan config:clear');
+            $this->assertNoSecrets($output);
+            $this->assertStringNotContainsString('dbuser', $output);
+            $this->assertStringNotContainsString('dbpass', $output);
+            // สคริปต์ห้ามลบ cache เอง
+            $this->assertFileExists($cachePath);
+        } finally {
+            @unlink($cachePath);
+        }
+    }
+
+    public function test_connection_failure_output_has_no_secrets(): void
+    {
+        // ยืนยันถูกทั้งคู่ แต่ฐานปลายทางคือ localhost:1 (port ปิด) —
+        // connect ล้ม: output ต้องบอกสาเหตุ (SQLSTATE) แต่ห้ามมี user/password/URL
+        $env = array_merge($this->fakeEnv(), [
+            'DB_URL' => 'postgres://dbuser:dbpass@127.0.0.1:1/fakedb',
+        ]);
+
+        [$exit, $output] = $this->runScript($env, [
+            '--yes', '--expect-db=fakedb', '--expect-host=127.0.0.1',
+        ]);
+
+        $this->assertNotEquals(0, $exit, 'ต่อฐานไม่สำเร็จต้อง exit ไม่เป็น 0');
+        $this->assertStringNotContainsString('dbuser', $output);
+        $this->assertStringNotContainsString('dbpass', $output);
+        $this->assertStringNotContainsString('postgres://', $output);
+        $this->assertStringContainsString('ล้มเลิก', $output, 'ต้องบอกว่า migrate ล้มเลิก');
+        $this->assertNoSecrets($output);
+    }
 }
