@@ -309,4 +309,52 @@ class MigrateProdScriptTest extends TestCase
         $this->assertStringContainsString('ล้มเลิก', $output, 'ต้องบอกว่า migrate ล้มเลิก');
         $this->assertNoSecrets($output);
     }
+
+    public function test_exits_nonzero_when_temp_dir_is_missing(): void
+    {
+        // เปิดไฟล์ชั่วคราวไม่ได้ (sys_temp_dir ชี้โฟลเดอร์ที่ไม่มีจริง) ต้องหยุด
+        // ด้วย exit ไม่เป็น 0 มิฉะนั้นคนหรือระบบที่เรียกเข้าใจว่า migrate สำเร็จ
+        // (ทำซ้ำ PM 22 ธ.ค. 2026 ได้ 3 ครั้ง: โค้ดเดิมจบ exit 0 ทั้งที่ฐาน 0 ตาราง)
+        // ฐานไม่ถูกแตะจริง — ตัวรันล้มก่อน spawn artisan (ปลายทาง pgsql ปลอม)
+        $missingDir = sys_get_temp_dir().'/migrate-prod-missing-'.uniqid();
+
+        $fullEnv = [];
+        foreach (getenv() as $name => $value) {
+            if (is_string($value)) {
+                $fullEnv[$name] = $value;
+            }
+        }
+        $fullEnv = array_merge($fullEnv, [
+            'DB_CONNECTION' => 'pgsql',
+            'DB_URL' => self::FAKE_URL,
+            'DB_HOST' => '127.0.0.1',
+            'DB_PORT' => '5432',
+            'DB_DATABASE' => 'laravel',
+            'LOG_CHANNEL' => 'null',
+        ]);
+
+        $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+        $pipes = [];
+        $proc = proc_open(
+            [PHP_BINARY, '-d', 'sys_temp_dir='.$missingDir, self::SCRIPT,
+                '--yes', '--expect-db=fakedb', '--expect-host=fake-db-host.example',
+            ],
+            $descriptors,
+            $pipes,
+            dirname(__DIR__, 2),
+            $fullEnv,
+        );
+        $this->assertIsResource($proc);
+        fclose($pipes[0]);
+        $stdout = (string) stream_get_contents($pipes[1]);
+        $stderr = (string) stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $exit = proc_close($proc);
+
+        $output = $stdout."\n".$stderr;
+        $this->assertNotEquals(0, $exit, 'เปิดไฟล์ชั่วคราวไม่ได้ต้อง exit ไม่เป็น 0');
+        $this->assertStringNotContainsString('DONE', $output, 'ต้องไม่มี migration ทำงาน');
+        $this->assertNoSecrets($output);
+    }
 }
