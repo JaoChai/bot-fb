@@ -64,8 +64,9 @@ class MigrateProdGate
         }
 
         if ($isTty) {
-            // โหมดโต้ตอบล้วน — ถาม yes รับเฉพาะคำตอบ yes เท่านั้น
-            $answer = $prompt !== null ? trim((string) $prompt()) : '';
+            // โหมดโต้ตอบล้วน — ถาม yes รับเฉพาะคำตอบ yes เท่านั้น (ส่งคำถามให้ prompt ด้วย)
+            $question = 'ยืนยันจะ migrate ฐานนี้? พิมพ์ yes เพื่อดำเนินการ: ';
+            $answer = $prompt !== null ? trim((string) $prompt($question)) : '';
             $confirmed = $answer === 'yes';
 
             return [

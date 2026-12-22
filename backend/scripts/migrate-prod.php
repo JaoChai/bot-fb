@@ -36,6 +36,7 @@ $_SERVER['DB_EMULATE_PREPARES'] = 'true';
 require __DIR__.'/../vendor/autoload.php';
 
 use App\Support\MigrateProdGate;
+use App\Support\MigrateProdPrompt;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\ConfigurationUrlParser;
 use Symfony\Component\Console\Output\ConsoleOutput;
@@ -114,15 +115,15 @@ $gate = $targets['write'] ?? $targets[array_key_first($targets)];
 
 // ตัดสินใจผ่านคลาสที่ทดสอบได้ — ส่ง expected มาแล้วไม่ครบ/ไม่ตรง ต้อง REFUSE
 // ทุกโหมด (แม้บนเทอร์มินัลจริง) ห้ามไปถาม yes ต่อ
+// prompt ตัวจริง — คลาสเดียวกับที่เทสต์ (MigrateProdPromptTest) เรียก สร้าง instance
+// ก่อน closure จึงไม่มีปัญหา capture ตัวแปร (บั๊กเดิม: closure ไม่ capture $out → write() on null)
+$prompt = new MigrateProdPrompt($out, STDIN);
+
 $decision = MigrateProdGate::decide(
     getopt('', ['yes', 'expect-db:', 'expect-host:']),
     $gate,
     stream_isatty(STDIN),
-    function (): string {
-        $out->write('<question>ยืนยันจะ migrate ฐานนี้? พิมพ์ yes เพื่อดำเนินการ: </question>');
-
-        return trim((string) fgets(STDIN));
-    }
+    fn (string $question): string => $prompt->ask($question)
 );
 
 if ($decision['mode'] === MigrateProdGate::REFUSE) {

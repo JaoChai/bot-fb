@@ -64,13 +64,16 @@ class MigrateProdGateTest extends TestCase
     public function test_no_flags_on_tty_asks_for_confirmation(): void
     {
         $asked = false;
-        $decision = MigrateProdGate::decide([], $this->gate, isTty: true, prompt: function () use (&$asked) {
+        $receivedQuestion = null;
+        $decision = MigrateProdGate::decide([], $this->gate, isTty: true, prompt: function (string $question) use (&$asked, &$receivedQuestion) {
             $asked = true;
+            $receivedQuestion = $question;
 
             return 'yes';
         });
 
         $this->assertTrue($asked, 'โหมดโต้ตอบต้องถามยืนยัน');
+        $this->assertStringContainsString('ยืนยันจะ migrate', (string) $receivedQuestion, 'gate ต้องส่งคำถามให้ prompt');
         $this->assertTrue($decision['confirmed']);
         $this->assertSame(MigrateProdGate::ASK, $decision['mode']);
     }
