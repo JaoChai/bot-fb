@@ -9,11 +9,9 @@
     "test": "vitest run",
     "sync:headers": "node -e \"require('node:fs').copyFileSync('_headers', '../../frontend/dist/_headers')\"",
     "dev": "npm run sync:headers && cf dev -m staging",
-    "deploy": "npm run sync:headers && cf deploy -m standby",
-    "deploy:standby": "npm run sync:headers && cf deploy -m standby",
+    "deploy": "node -e \"console.error('Refusing bare deploy: specify npm run deploy:live or npm run deploy:staging.'); process.exit(1)\"",
     "deploy:live": "npm run sync:headers && cf deploy -m live",
     "deploy:staging": "npm run sync:headers && cf deploy -m staging",
-    "triggers:standby": "cf workers triggers deploy -m standby",
     "triggers:live": "cf workers triggers deploy -m live",
     "triggers:staging": "cf workers triggers deploy -m staging"
   },
