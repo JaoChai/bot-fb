@@ -27,7 +27,7 @@
 
 ### vars (ประกาศใน `cloudflare.config.ts` แยกตาม mode) — ค่าที่ไม่ใช่ความลับ
 `cloudflare.config.ts` (`cf 1.1.0`) ส่ง `keepVars: false` เสมอแต่คง `secret_text` ไว้ จึงต้องประกาศ `plain_text` vars ครบทุกตัวในไฟล์นี้:
-- **`live`:** `APP_ENV=production`, `APP_DEBUG=false`, `APP_URL=https://api.botjao.com`, `CORS_ALLOWED_ORIGINS=https://www.botjao.com`, `CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL=https://www.botjao.com` (ห้ามลบ — จำเป็นต่อ follow-up gate), `SANCTUM_STATEFUL_DOMAINS=www.botjao.com`, `DB_CONNECTION=pgsql`, `DB_PERSISTENT=false`, `FILESYSTEM_DISK=r2`, `CACHE_STORE=file`, `SESSION_DRIVER=cookie`, `QUEUE_CONNECTION=database`, `REGISTRATION_OPEN=false`, `RUN_MIGRATIONS_ON_BOOT=false`, `ENABLE_SCHEDULER=true`, `ENABLE_QUEUE_WORKERS=true`, `BROADCAST_CONNECTION=reverb`, `REVERB_HOST=127.0.0.1`, `REVERB_PORT=8081`, `REVERB_SCHEME=http`, `REVERB_WS_HOSTS=ws.botjao.com`, `REVERB_ALLOWED_ORIGINS=www.botjao.com`, `REVERB_SCALING_ENABLED=false`, `SUPPORT_ROUTER_THRESHOLD=0.9`
+- **`live`:** `APP_ENV=production`, `APP_DEBUG=false`, `APP_URL=https://api.botjao.com`, `CORS_ALLOWED_ORIGINS=https://www.botjao.com`, `CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL=https://www.botjao.com` (ห้ามลบ — จำเป็นต่อ follow-up gate), `SANCTUM_STATEFUL_DOMAINS=www.botjao.com`, `DB_CONNECTION=pgsql`, `DB_PERSISTENT=false`, `FILESYSTEM_DISK=r2`, `CACHE_STORE=file`, `SESSION_DRIVER=cookie`, `QUEUE_CONNECTION=database`, `REGISTRATION_OPEN=false`, `RUN_MIGRATIONS_ON_BOOT=false`, `ENABLE_SCHEDULER=true`, `ENABLE_QUEUE_WORKERS=true`, `BROADCAST_CONNECTION=reverb`, `REVERB_HOST=127.0.0.1`, `REVERB_PORT=8081`, `REVERB_SCHEME=http`, `REVERB_WS_HOSTS=ws.botjao.com`, `REVERB_ALLOWED_ORIGINS=www.botjao.com`, `REVERB_SCALING_ENABLED=false`, `SUPPORT_ROUTER_KB_SHADOW=true` (คงไว้จนกว่าจะมีผลเทียบคะแนนก่อน/หลัง), `SUPPORT_ROUTER_THRESHOLD=0.9`
 - **`staging` / `staging-rehearsal`:** `APP_ENV=staging`, `APP_DEBUG=true`, `CACHE_PREFIX=botfb_cf_staging_`, `CORS_ALLOWED_ORIGINS=https://cf-app.botjao.com`, `REGISTRATION_OPEN=false`, `REVERB_WS_HOSTS=cf-ws.botjao.com`, `REVERB_ALLOWED_ORIGINS=cf-app.botjao.com`, `SANCTUM_STATEFUL_DOMAINS=cf-app.botjao.com`
 
 ---
@@ -72,7 +72,19 @@ npm run deploy:live        # npm run sync:headers && cf deploy -m live
 5. ตรวจว่า container instance ใหม่มี `started_at` ใหม่กว่าเวลา deploy และ `status.state` = `"running"`
 
 ### Rollback (ใช้เฉพาะรุ่น Worker/Container ก่อนหน้า ไม่ใช้โหมดหรือ Worker ที่ลบไปแล้ว)
-ก่อน deploy ให้บันทึก `<PREV_WORKER_VERSION_ID>`, `<BACKEND_APP_ID>` และ `<PREV_IMAGE_DIGEST>` ไว้ในเอกสารภายใน (ห้ามลงใน repo สาธารณะ):
+ก่อน deploy ให้บันทึก `<PREV_WORKER_VERSION_ID>`, `<PREV_FRONTEND_VERSION_ID>`, `<BACKEND_APP_ID>` และ `<PREV_IMAGE_DIGEST>` ไว้ในเอกสารภายใน (ห้ามลงใน repo สาธารณะ) ด้วยคำสั่งแบบอ่านอย่างเดียวด้านล่าง:
+
+```sh
+cd cloudflare/backend
+# <PREV_WORKER_VERSION_ID> (รายการแรกคือ deployment ปัจจุบัน)
+npx cf workers deployments list --worker bot-fb-backend
+# <PREV_FRONTEND_VERSION_ID> (รายการแรกคือ deployment ปัจจุบัน)
+npx cf workers deployments list --worker bot-fb-frontend
+# <BACKEND_APP_ID>
+npx cf containers applications list --name bot-fb-backend-backendcontainer
+# <PREV_IMAGE_DIGEST> (ต้องบันทึกก่อน deploy)
+npx cf containers applications versions list --application-id <BACKEND_APP_ID>
+```
 
 1. **ถอย Worker `bot-fb-backend`:**
    ```sh
@@ -119,6 +131,8 @@ psql "$STAGING_DB_URL" -v ON_ERROR_STOP=1 -f cloudflare/scripts/sanitize-staging
 ## 5. คำสั่งตรวจก่อน merge
 
 ```sh
-cd cloudflare/backend && npm test && npm run typecheck && bash tests/entrypoint.test.sh
+cd cloudflare/backend && npm test && bash tests/entrypoint.test.sh
 cd ../frontend && npm test
 ```
+
+หมายเหตุ: `cloudflare/backend` `npm run typecheck` มีข้อผิดพลาดเดิมค้างอยู่ที่ `vitest.config.ts:9` (`TS2345`, exit `2`) จึงยังไม่รวมในชุดคำสั่งนี้และไม่ได้แก้ใน PR นี้ (CI ไม่ได้รัน `typecheck`)

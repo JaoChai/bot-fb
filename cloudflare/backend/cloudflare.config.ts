@@ -65,6 +65,7 @@ export default defineConfig(({ mode }) => {
         SANCTUM_STATEFUL_DOMAINS: bindings.text("www.botjao.com"),
         SENTRY_TRACES_SAMPLE_RATE: bindings.text("0.1"),
         SESSION_DRIVER: bindings.text("cookie"),
+        SUPPORT_ROUTER_KB_SHADOW: bindings.text("true"),
         SUPPORT_ROUTER_THRESHOLD: bindings.text("0.9"),
         TRUSTED_PROXIES: bindings.text("*"),
         WEBHOOK_PIPELINE_V2_ENABLED: bindings.text("true"),
