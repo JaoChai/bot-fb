@@ -37,6 +37,7 @@ require __DIR__.'/../vendor/autoload.php';
 
 use App\Support\MigrateProdGate;
 use App\Support\MigrateProdPrompt;
+use App\Support\MigrateProdRunner;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\ConfigurationUrlParser;
 use Symfony\Component\Console\Output\ConsoleOutput;
@@ -153,24 +154,14 @@ foreach ($_ENV as $name => $value) {
 $childEnv['TELESCOPE_ENABLED'] = 'false';
 $childEnv['DB_EMULATE_PREPARES'] = 'true';
 
-$spec = [
-    0 => ['pipe', 'r'],
-    1 => ['pipe', 'w'],
-    2 => ['pipe', 'w'],
-];
-$proc = proc_open(
-    [PHP_BINARY, 'artisan', 'migrate', '--force'],
-    $spec,
-    $pipes,
-    dirname(__DIR__),
-    $childEnv,
-);
-fclose($pipes[0]);
-$childStdout = (string) stream_get_contents($pipes[1]);
-$childStderr = (string) stream_get_contents($pipes[2]);
-fclose($pipes[1]);
-fclose($pipes[2]);
-$code = proc_close($proc);
+// ตัวรันเขียน output ลงไฟล์ชั่วคราวแทนการอ่าน pipe ทันที กัน deadlock
+// แบบอ่าน stdout จนจบก่อนแล้วค่อยอ่าน stderr: child เขียน stderr ยาวจน
+// pipe เต็ม ขณะ parent ยังอ่าน stdout อยู่ ทั้งคู่จะรอกันไม่จบ · ไม่มี
+// timeout เพราะ migration บนฐานจริงอาจรันนาน ห้ามตัดกลางทาง
+$result = MigrateProdRunner::run(dirname(__DIR__), [PHP_BINARY, 'artisan', 'migrate', '--force'], $childEnv);
+$code = $result['exit'];
+$childStdout = $result['stdout'];
+$childStderr = $result['stderr'];
 
 if ($code !== 0) {
     $sqlstate = '';
