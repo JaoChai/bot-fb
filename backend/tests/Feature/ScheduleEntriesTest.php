@@ -58,13 +58,12 @@ class ScheduleEntriesTest extends TestCase
         return collect(app(Schedule::class)->events())
             ->map(function ($event): string {
                 // named job events carry their name in description; command
-                // events carry "<php> "artisan" signature" in command — extract
+                // events carry "<php> <artisan> signature" in command — extract
                 // the signature so the pin is identical on Windows and Linux
                 if (is_string($event->description ?? null) && $event->description !== '') {
                     $label = $event->description;
                 } else {
-                    preg_match('/artisan"\s+(.*)$/', (string) $event->command, $m);
-                    $label = $m[1] ?? (string) $event->command;
+                    $label = self::artisanSignature((string) $event->command);
                 }
 
                 return $label.'@'.$event->expression;
@@ -72,6 +71,21 @@ class ScheduleEntriesTest extends TestCase
             ->sort()
             ->values()
             ->all();
+    }
+
+    /**
+     * Event::$command embeds the PHP binary with OS quoting: Windows uses
+     * double quotes ("C:\...\php.exe" "artisan" signature) and Linux single
+     * quotes ('/usr/bin/php8.4' 'artisan' signature) — CI run 50940041856
+     * failed exactly because the extraction only understood the Windows form.
+     */
+    public static function artisanSignature(string $command): string
+    {
+        // match the artisan marker with either quoting style (Windows "artisan",
+        // Linux 'artisan') then take the rest
+        preg_match("/artisan['\"]\\s+(.*)$/", $command, $m);
+
+        return $m[1] ?? $command;
     }
 
     public function test_lead_recovery_is_no_longer_scheduled(): void
@@ -90,5 +104,25 @@ class ScheduleEntriesTest extends TestCase
         // line goes away, the class stays.
         $this->assertTrue(class_exists(ProcessLeadRecovery::class));
         $this->assertTrue(is_a(new ProcessLeadRecovery, ShouldQueue::class));
+    }
+
+    public function test_command_label_extraction_matches_windows_and_linux_formats(): void
+    {
+        // both quoting styles as Event::$command actually arrives on each OS
+        $this->assertSame(
+            'cache:prune-stale-tags',
+            self::artisanSignature('"C:\\Program Files\\php\\php.exe" "artisan" cache:prune-stale-tags'),
+            'Windows quoting: double quotes around php and artisan',
+        );
+        $this->assertSame(
+            'cache:prune-stale-tags',
+            self::artisanSignature("'/usr/bin/php8.4' 'artisan' cache:prune-stale-tags"),
+            'Linux quoting: single quotes around php and artisan (CI run 50940041856)',
+        );
+        $this->assertSame(
+            'queue:prune-failed --hours=168',
+            self::artisanSignature("'/usr/bin/php8.4' 'artisan' queue:prune-failed --hours=168"),
+            'Linux quoting keeps command arguments intact',
+        );
     }
 }
