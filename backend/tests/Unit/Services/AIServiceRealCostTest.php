@@ -385,6 +385,99 @@ class AIServiceRealCostTest extends TestCase
     }
 
     #[Test]
+    public function test_vip_retry_with_cached_first_round_records_only_final_model_usage(): void
+    {
+        // รอบแรกมาจาก cache (from_cache) พร้อม intent usage เก่าติดมา — รอบนั้น
+        // ไม่ได้เรียกโมเดล ต้องไม่บันทึก vip_retry_usage (0 token/null อ่านเหมือนราคาหาย)
+        // และไม่บันทึก vip_retry_intent_usage (usage เก่าจาก cache) — รอบสุดท้ายบันทึกครบ
+        $first = [
+            'content' => 'คำตอบจากแคช ราคา 1,100 บาท',
+            'from_cache' => true,
+            'cache_match_type' => 'semantic',
+            'cache_similarity' => 0.92,
+            'intent' => [
+                'intent' => 'chat',
+                'confidence' => 0.9,
+                'model_used' => 'gemini-cached',
+                'method' => 'llm_decision',
+                'usage' => ['prompt_tokens' => 300, 'completion_tokens' => 20, 'total_tokens' => 320, 'cost' => 0.00045],
+            ],
+            'rag' => [],
+            'complexity' => [],
+            'models_used' => ['chat' => 'cached'],
+            'model' => 'cached',
+            'usage' => ['prompt_tokens' => 0, 'completion_tokens' => 0, 'total_tokens' => 0],
+        ];
+        $second = $this->ragReply(usageCost: 0.0009);
+        $second['intent'] = [
+            'intent' => 'chat',
+            'confidence' => 0.9,
+            'model_used' => 'gemini-round-2',
+            'method' => 'llm_decision',
+            'usage' => ['prompt_tokens' => 300, 'completion_tokens' => 20, 'total_tokens' => 320, 'cost' => 0.00045],
+        ];
+        $this->mockVipRetry($first, $second);
+        Log::spy();
+
+        $botMessage = app(AIService::class)->generateAndSaveResponse(
+            $this->bot,
+            $this->conversation,
+            $this->userMessage('ราคาเท่าไหร่ครับ')
+        );
+
+        $this->assertSame('gemini-round-2', $botMessage->metadata['intent_usage']['model']);
+        $this->assertArrayNotHasKey('vip_retry_usage', $botMessage->metadata, 'รอบแรกจาก cache ต้องไม่บันทึก usage (0 token/null)');
+        $this->assertArrayNotHasKey('vip_retry_intent_usage', $botMessage->metadata, 'รอบแรกจาก cache ต้องไม่บันทึก intent usage เก่า');
+    }
+
+    #[Test]
+    public function test_vip_retry_with_cached_retry_round_keeps_first_round_and_drops_cached_intent(): void
+    {
+        // รอบแรกเรียกโมเดลจริง + retry มาจาก cache (intent เก่าพก usage) —
+        // เก็บรอบแรกครบ และไม่บันทึก intent_usage จาก cache รอบสุดท้าย
+        $first = $this->ragReply(usageCost: 0.0007);
+        $first['intent'] = [
+            'intent' => 'chat',
+            'confidence' => 0.9,
+            'model_used' => 'gemini-round-1',
+            'method' => 'llm_decision',
+            'usage' => ['prompt_tokens' => 100, 'completion_tokens' => 10, 'total_tokens' => 110, 'cost' => 0.0001],
+        ];
+        $second = [
+            'content' => 'คำตอบจากแคช ราคา 1,000 บาท',
+            'from_cache' => true,
+            'cache_match_type' => 'semantic',
+            'cache_similarity' => 0.92,
+            'intent' => [
+                'intent' => 'chat',
+                'confidence' => 0.9,
+                'model_used' => 'gemini-cached',
+                'method' => 'llm_decision',
+                'usage' => ['prompt_tokens' => 300, 'completion_tokens' => 20, 'total_tokens' => 320, 'cost' => 0.00045],
+            ],
+            'rag' => [],
+            'complexity' => [],
+            'models_used' => ['chat' => 'cached'],
+            'model' => 'cached',
+            'usage' => ['prompt_tokens' => 0, 'completion_tokens' => 0, 'total_tokens' => 0],
+        ];
+        $this->mockVipRetry($first, $second);
+        Log::spy();
+
+        $botMessage = app(AIService::class)->generateAndSaveResponse(
+            $this->bot,
+            $this->conversation,
+            $this->userMessage('ราคาเท่าไหร่ครับ')
+        );
+
+        // รอบแรกเรียกโมเดลจริง — เก็บครบทั้ง usage และ intent usage
+        $this->assertSame('gemini-round-1', $botMessage->metadata['vip_retry_intent_usage']['model']);
+        $this->assertEqualsWithDelta(0.0007, $botMessage->metadata['vip_retry_usage']['cost'], 1e-12);
+        // รอบสุดท้ายจาก cache — ไม่บันทึก intent_usage เก่า
+        $this->assertArrayNotHasKey('intent_usage', $botMessage->metadata);
+    }
+
+    #[Test]
     public function test_vip_retry_without_first_round_intent_usage_records_only_final(): void
     {
         $first = $this->ragReply(usageCost: 0.0007);
