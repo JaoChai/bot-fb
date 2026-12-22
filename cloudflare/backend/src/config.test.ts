@@ -125,15 +125,9 @@ function extractTextVars(env: Record<string, unknown> | undefined): Record<strin
 }
 
 describe("cloudflare/backend config", () => {
-  it.each([
-    undefined,
-    "standby",
-    "cutover-app",
-    "cutover-active",
-    "live",
-    "staging",
-    "staging-rehearsal",
-  ] as const)("preserves shared invariants, cron, OC/WNAM regions, and zero secrets in mode=%s", (mode) => {
+  it.each(["live", "staging", "staging-rehearsal"] as const)(
+    "preserves shared invariants, cron, OC/WNAM regions, and zero secrets in mode=%s",
+    (mode) => {
     const config = configFn({ mode, isPreview: false });
     const worker: WorkerConfig = config.worker;
     const textVars = extractTextVars(worker.env);
@@ -154,8 +148,13 @@ describe("cloudflare/backend config", () => {
     expect(worker.compatibilityDate).toBe("2026-12-09");
     expect(worker.entrypoint).toBe("src/index.ts");
     expect(worker.observability).toEqual({ enabled: true });
-    expect(worker.workersDev).toBe(true);
-    expect(worker.previewUrls).toBe(true);
+    if (mode === "live") {
+      expect(worker.workersDev).toBe(false);
+      expect(worker.previewUrls).toBe(false);
+    } else {
+      expect(worker.workersDev).toBe(true);
+      expect(worker.previewUrls).toBe(true);
+    }
     if (mode === "staging") {
       expect(worker.triggers).toBeUndefined();
     } else {
@@ -201,90 +200,30 @@ describe("cloudflare/backend config", () => {
     }
   });
 
-  it.each([undefined, "standby"] as const)(
-    "defaults to fail-closed standby mode with 55 exact prod vars when mode=%s",
+  it.each([undefined, ""] as const)(
+    "throws when mode is omitted or empty (mode=%s)",
     (mode) => {
-      const config = configFn({ mode, isPreview: false });
-      const worker: WorkerConfig = config.worker;
-      const textVars = extractTextVars(worker.env);
-      const backendExport = worker.exports?.BackendContainer as {
-        container?: { name: string };
-      };
-
-      expect(worker.name).toBe("bot-fb-backend");
-      expect(backendExport.container?.name).toBe("bot-fb-backend-backendcontainer");
-      expect(worker.domains).toEqual(["pre-api.botjao.com"]);
-
-      expect(textVars.ENABLE_SCHEDULER).toBe("false");
-      expect(textVars.ENABLE_QUEUE_WORKERS).toBe("false");
-      expect(textVars.APP_ENV).toBe("production");
-      expect(textVars.APP_DEBUG).toBe("false");
-      expect(textVars.APP_URL).toBe("https://pre-api.botjao.com");
-      expect(textVars.CORS_ALLOWED_ORIGINS).toBe("https://pre-app.botjao.com");
-      expect(textVars.CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL).toBe("https://pre-app.botjao.com");
-      expect(textVars.SANCTUM_STATEFUL_DOMAINS).toBe("pre-app.botjao.com");
-      expect(textVars.REVERB_HOST).toBe("127.0.0.1");
-      expect(textVars.REVERB_PORT).toBe("8081");
-      expect(textVars.REVERB_SCHEME).toBe("http");
-      expect(textVars.REVERB_WS_HOSTS).toBe("pre-ws.botjao.com");
-      expect(textVars.REVERB_ALLOWED_ORIGINS).toBe("pre-app.botjao.com");
-      expect(textVars.CUSTOMER_FOLLOW_UP_DECISIONS_MODEL).toBe("google/gemini-decision-2");
-
-      expect(Object.keys(textVars).sort()).toEqual([...EXPECTED_PROD_PLAIN_TEXT_KEYS].sort());
-      expect(Object.keys(textVars)).toHaveLength(55);
+      expect(() => configFn({ mode, isPreview: false })).toThrow(/Mode is required/);
     },
   );
 
-  it("configures cutover-app mode (S3a / R2-1) with live URLs, worker OFF, and pre-api domain only", () => {
-    const config = configFn({ mode: "cutover-app", isPreview: false });
-    const textVars = extractTextVars(config.worker.env);
-
-    expect(config.worker.name).toBe("bot-fb-backend");
-    expect(config.worker.domains).toEqual(["pre-api.botjao.com"]);
-    expect(textVars.ENABLE_SCHEDULER).toBe("false");
-    expect(textVars.ENABLE_QUEUE_WORKERS).toBe("false");
-    expect(textVars.APP_URL).toBe("https://api.botjao.com");
-    expect(textVars.CORS_ALLOWED_ORIGINS).toBe("https://www.botjao.com");
-    expect(textVars.CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL).toBe("https://www.botjao.com");
-    expect(textVars.SANCTUM_STATEFUL_DOMAINS).toBe("www.botjao.com");
-    expect(textVars.REVERB_HOST).toBe("127.0.0.1");
-    expect(textVars.REVERB_PORT).toBe("8081");
-    expect(textVars.REVERB_SCHEME).toBe("http");
-    expect(textVars.REVERB_WS_HOSTS).toBe("ws.botjao.com");
-    expect(textVars.REVERB_ALLOWED_ORIGINS).toBe("www.botjao.com");
-    expect(textVars.CUSTOMER_FOLLOW_UP_DECISIONS_MODEL).toBe("google/gemini-decision-2");
-    expect(Object.keys(textVars)).toHaveLength(55);
-  });
-
-  it("configures cutover-active mode (S3b) with worker ON and pre-api domain only", () => {
-    const config = configFn({ mode: "cutover-active", isPreview: false });
-    const textVars = extractTextVars(config.worker.env);
-
-    expect(config.worker.name).toBe("bot-fb-backend");
-    expect(config.worker.domains).toEqual(["pre-api.botjao.com"]);
-    expect(textVars.ENABLE_SCHEDULER).toBe("true");
-    expect(textVars.ENABLE_QUEUE_WORKERS).toBe("true");
-    expect(textVars.APP_URL).toBe("https://api.botjao.com");
-    expect(textVars.CORS_ALLOWED_ORIGINS).toBe("https://www.botjao.com");
-    expect(textVars.CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL).toBe("https://www.botjao.com");
-    expect(textVars.SANCTUM_STATEFUL_DOMAINS).toBe("www.botjao.com");
-    expect(textVars.REVERB_HOST).toBe("127.0.0.1");
-    expect(textVars.REVERB_PORT).toBe("8081");
-    expect(textVars.REVERB_SCHEME).toBe("http");
-    expect(textVars.REVERB_WS_HOSTS).toBe("ws.botjao.com");
-    expect(textVars.REVERB_ALLOWED_ORIGINS).toBe("www.botjao.com");
-    expect(textVars.CUSTOMER_FOLLOW_UP_DECISIONS_MODEL).toBe("google/gemini-decision-2");
-    expect(Object.keys(textVars)).toHaveLength(55);
-  });
-
-  it("configures live mode (S4) with pre-api + api + ws.botjao.com and worker ON", () => {
+  it("configures live mode with api + ws.botjao.com only, worker ON, and workersDev/previewUrls disabled", () => {
     const config = configFn({ mode: "live", isPreview: false });
-    const textVars = extractTextVars(config.worker.env);
+    const worker: WorkerConfig = config.worker;
+    const textVars = extractTextVars(worker.env);
+    const backendExport = worker.exports?.BackendContainer as {
+      container?: { name: string };
+    };
 
-    expect(config.worker.name).toBe("bot-fb-backend");
-    expect(config.worker.domains).toEqual(["pre-api.botjao.com", "api.botjao.com", "ws.botjao.com"]);
+    expect(worker.name).toBe("bot-fb-backend");
+    expect(backendExport.container?.name).toBe("bot-fb-backend-backendcontainer");
+    expect(worker.domains).toEqual(["api.botjao.com", "ws.botjao.com"]);
+    expect(worker.workersDev).toBe(false);
+    expect(worker.previewUrls).toBe(false);
     expect(textVars.ENABLE_SCHEDULER).toBe("true");
     expect(textVars.ENABLE_QUEUE_WORKERS).toBe("true");
+    expect(textVars.APP_ENV).toBe("production");
+    expect(textVars.APP_DEBUG).toBe("false");
     expect(textVars.APP_URL).toBe("https://api.botjao.com");
     expect(textVars.CORS_ALLOWED_ORIGINS).toBe("https://www.botjao.com");
     expect(textVars.CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL).toBe("https://www.botjao.com");
@@ -295,6 +234,8 @@ describe("cloudflare/backend config", () => {
     expect(textVars.REVERB_WS_HOSTS).toBe("ws.botjao.com");
     expect(textVars.REVERB_ALLOWED_ORIGINS).toBe("www.botjao.com");
     expect(textVars.CUSTOMER_FOLLOW_UP_DECISIONS_MODEL).toBe("google/gemini-decision-2");
+    expect(textVars.SUPPORT_ROUTER_THRESHOLD).toBe("0.9");
+    expect(Object.keys(textVars).sort()).toEqual([...EXPECTED_PROD_PLAIN_TEXT_KEYS].sort());
     expect(Object.keys(textVars)).toHaveLength(55);
   });
 
@@ -338,7 +279,10 @@ describe("cloudflare/backend config", () => {
     expect(extractTextVars(rehearsal.worker.env)).toEqual(extractTextVars(staging.worker.env));
   });
 
-  it.each(["production", "invalid"])("throws on unknown mode %s", (mode) => {
-    expect(() => configFn({ mode, isPreview: false })).toThrow(/Unknown mode/);
-  });
+  it.each(["standby", "cutover-app", "cutover-active", "production", "invalid"])(
+    "throws on unknown mode %s",
+    (mode) => {
+      expect(() => configFn({ mode, isPreview: false })).toThrow(/Unknown mode/);
+    },
+  );
 });
