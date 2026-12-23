@@ -135,6 +135,18 @@ class FollowUpEligibility
                 ->whereColumn('sv.created_at', '>=', 's.last_user_at');
         });
 
+        // A10: ลูกค้าแจ้งโอน/ส่งสลิปตอนร้านปิด (payment_claim ใน messages) ยังไม่มีออเดอร์
+        // ภายใน 7 วันของรอบขายปัจจุบัน → ห้ามตาม กันถาม "ยังสนใจไหม" ทั้งที่เงินอาจเข้าแล้ว
+        $builder->whereNotExists(function ($q) use ($now): void {
+            $q->selectRaw(1)
+                ->from('messages as mc')
+                ->whereColumn('mc.conversation_id', 'conversations.id')
+                ->where('mc.sender', 'user')
+                ->whereNotNull('mc.metadata->payment_claim')
+                ->where('mc.created_at', '>=', $now->subDays(7)->format('Y-m-d H:i:s'))
+                ->whereColumn('mc.created_at', '>', 's.sales_started_at');
+        });
+
         // 152: เงียบนี้ (anchor เดียวกัน) ยังไม่ถูกตาม — ownLogId ยกเว้นได้เฉพาะแถวที่ยังไม่ sent
         $builder->whereNotExists(function ($q) use ($ownLogId): void {
             $q->selectRaw(1)

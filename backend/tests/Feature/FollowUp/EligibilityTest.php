@@ -16,6 +16,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
 
@@ -981,5 +982,110 @@ class EligibilityTest extends TestCase
 
         // control: จันทร์ 10:00 อยู่ในสล็อต — ห้องยังผ่านทุกอย่าง
         $this->assertNull(FollowUpEligibility::recheck($log, $this->now()));
+    }
+
+    // ------------------------------------------------------------------
+    // A10 — ลูกค้าแจ้งโอน/ส่งสลิปตอนกลางคืน ต้องไม่ถูกถาม "ยังสนใจไหม" ตอนเช้า
+    // ------------------------------------------------------------------
+
+    private function addClaimMessage(int $conversationId, string $at, string $content, string $claimSource): int
+    {
+        return DB::table('messages')->insertGetId([
+            'conversation_id' => $conversationId,
+            'sender' => 'user',
+            'content' => $content,
+            'type' => $claimSource === 'slip' ? 'image' : 'text',
+            'metadata' => json_encode([
+                'closed_hours' => true,
+                'payment_claim' => ['source' => $claimSource, 'alert' => false, 'sent' => true],
+            ]),
+            'created_at' => $at,
+            'updated_at' => $at,
+        ]);
+    }
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    public static function night_payment_claim_provider(): array
+    {
+        return [
+            'failed_slip_bot_reply_last' => [[
+                'label' => 'สลิปไม่ผ่าน ข้อความสุดท้ายเป็นบอท',
+                'source' => 'slip',
+                'content' => '[รูปภาพ]',
+                'bot_reply' => 'ได้รับสลิปแล้วครับ ตอนนี้ร้านปิดทำการ ทีมงานจะตรวจยอดและยืนยันให้เมื่อร้านเปิดครับ',
+            ]],
+            'paid_text_claim' => [[
+                'label' => 'พิมพ์โอนแล้ว',
+                'source' => 'text',
+                'content' => 'โอนแล้วครับ',
+                'bot_reply' => null,
+            ]],
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $night
+     */
+    #[DataProvider('night_payment_claim_provider')]
+    public function test_night_slip_or_claim_is_not_followed_up_next_morning(array $night): void
+    {
+        $seed = $this->seedBase();
+        $room = $seed['room'];
+
+        // กลางคืน (ปิดร้าน 00:05): ข้อความ/รูปล่าสุดของลูกค้าคือ payment_claim + บอทตอบกลับ (ถ้ามี)
+        // เงียบถึง 10:00 = 34 ชม. > สายขาย 24 ชม. — ผ่านทุกเงื่อนไขอื่นแล้ว ติดที่ payment_claim เท่านั้น
+        $claimId = $this->addClaimMessage($room->id, '2026-11-15 00:05:00', $night['content'], $night['source']);
+        if (! empty($night['bot_reply'])) {
+            $this->addMessage($room->id, 'bot', '2026-11-15 00:05:30', (string) $night['bot_reply']);
+        }
+
+        FollowUpSalesProjector::refresh($room, $this->now());
+
+        $this->assertSame($claimId, (int) DB::table('follow_up_sales_signals')
+            ->where('conversation_id', $room->id)->value('last_user_message_id'),
+            'the night claim must be the latest customer message');
+
+        $count = $this->eligibleCount($seed['bot'], $this->now());
+        $this->assertSame(0, $count,
+            "a room whose latest customer message is a payment claim ({$night['label']}) must not be followed up");
+    }
+
+    #[Test]
+    public function test_ordinary_night_text_stays_eligible_for_follow_up(): void
+    {
+        $seed = $this->seedBase();
+        $room = $seed['room'];
+
+        // ข้อความกลางคืนธรรมดา (ไม่ใช่ payment claim) — ยังตามได้ตามเดิม
+        $this->addMessage($room->id, 'user', '2026-11-15 00:05:00', 'ขอบคุณครับพี่');
+        $this->addMessage($room->id, 'bot', '2026-11-15 00:05:30', 'รับทราบครับพี่');
+
+        FollowUpSalesProjector::refresh($room, $this->now());
+
+        $this->assertSame(1, $this->eligibleCount($seed['bot'], $this->now()),
+            'an ordinary night text must keep the room eligible');
+    }
+
+    #[Test]
+    public function test_room_is_eligible_again_after_order(): void
+    {
+        $seed = $this->seedBase();
+        $room = $seed['room'];
+
+        // กลางคืน: ลูกค้าแจ้งโอน
+        $this->addClaimMessage($room->id, '2026-11-15 00:05:00', 'โอนแล้วครับ', 'text');
+
+        // เช้าถัดมา: มีออเดอร์ (เปิดรอบขายใหม่) + บทสนทนาทั่วไปใหม่ (≥2 ข้อความลูกค้า ไม่มี payment_claim)
+        $this->addOrder($seed['bot']->id, $room->id, '2026-11-15 09:10:00');
+        $this->addMessage($room->id, 'user', '2026-11-15 09:50:00', 'ใช้งานยังไม่ค่อยลื่นครับ');
+        $this->addMessage($room->id, 'bot', '2026-11-15 09:52:00', 'ขออภัยครับพี่ ทีมงานดูให้ครับ');
+        $this->addMessage($room->id, 'user', '2026-11-15 09:59:00', 'ขอบคุณครับ');
+
+        FollowUpSalesProjector::refresh($room, $this->now());
+
+        $this->assertSame(1, $this->eligibleCount($seed['bot'], $this->now()),
+            'a room must be eligible again once a newer normal conversation happened');
     }
 }
