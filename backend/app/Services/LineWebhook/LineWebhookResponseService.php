@@ -7,6 +7,7 @@ use App\Jobs\RetrySlipVerification;
 use App\Models\Bot;
 use App\Models\Conversation;
 use App\Models\Message;
+use App\Models\SlipVerification;
 use App\Services\AIService;
 use App\Services\Chat\ConversationContextService;
 use App\Services\LINEService;
@@ -77,7 +78,9 @@ class LineWebhookResponseService
         match ($messageType) {
             'text' => $this->generateTextResponse($ctx),
             'sticker' => $this->generateStickerResponse($ctx),
-            'image' => $this->generateImageResponse($ctx),
+            'image' => ($ctx->metadata['closed_hours'] ?? null) !== null
+                ? $this->generateClosedImageResponse($ctx)
+                : $this->generateImageResponse($ctx),
             default => null, // video, audio, file, location — no AI response
         };
     }
@@ -358,6 +361,100 @@ class LineWebhookResponseService
     }
 
     // -------------------------------------------------------------------------
+    // Closed-hours image path (A1/A3/A4) — slip verification only, never vision
+    // -------------------------------------------------------------------------
+
+    /**
+     * รูปที่ส่งตอนร้านปิด: ตรวจสลิปกับ EasySlip ทันที ห้ามเรียก vision คุยขาย
+     * ข้อความปิดร้าน/วันหยุดถูกส่งท้ายใน Stage 4 (OutputService)
+     */
+    private function generateClosedImageResponse(WebhookContext $ctx): void
+    {
+        $conversation = $ctx->conversation;
+        $userMessage = $ctx->userMessage;
+
+        if (! $conversation || ! $userMessage) {
+            return;
+        }
+
+        if ($ctx->bot->status !== 'active' || $conversation->is_handover) {
+            return;
+        }
+
+        $imageUrl = $userMessage->media_url ?? $ctx->metadata['media_url'] ?? null;
+
+        if ($imageUrl === null) {
+            // โหลดรูปจาก LINE ไม่สำเร็จ — ตอบลูกค้าให้ส่งใหม่ + แจ้งทีม (เดิม) แล้วปิดท้ายข้อความปิดร้าน
+            $botMessage = $conversation->messages()->create([
+                'sender' => 'bot',
+                'content' => self::IMAGE_UNAVAILABLE_TEMPLATE,
+                'type' => 'text',
+                'metadata' => ['image_download_failed' => true],
+            ]);
+            $ctx->metadata['bot_message'] = $botMessage;
+            $ctx->response = ResponseEnvelope::text(self::IMAGE_UNAVAILABLE_TEMPLATE);
+
+            if ($ctx->bot->settings?->slip_verification_enabled) {
+                $this->slipVerification->notifyAdmin($ctx->bot, $conversation, new SlipVerificationResult(
+                    isSlip: true, passed: false, failReason: 'image_download_failed',
+                ));
+            }
+            $this->markClosedPaymentClaim($ctx);
+
+            return;
+        }
+
+        // ค้างกลางทาง: มีแถวสลิปของรูปนี้แล้วแต่ยังไม่มีคำตอบ — ห้ามตรวจซ้ำ
+        // (กันถูกตีเป็น "สลิปซ้ำ" และกันออเดอร์/การจองซ้ำ) แจ้งทีมแทน
+        $pendingRow = SlipVerification::where('message_id', $userMessage->id)->first();
+        if ($pendingRow !== null) {
+            $this->slipVerification->notifyAdmin($ctx->bot, $conversation, new SlipVerificationResult(
+                isSlip: true, passed: false, failReason: 'interrupted',
+                amount: $pendingRow->amount !== null ? (float) $pendingRow->amount : null,
+            ));
+            $this->saveClosedSlipReply($ctx, app(SlipReplyText::class)->fail($ctx->bot), 'interrupted');
+
+            return;
+        }
+
+        $slipHistory = $this->getVisionConversationHistory($conversation, 15);
+        $this->trySlipVerification($ctx, $imageUrl, $slipHistory);
+        // ไม่ใช่สลิป (หรือปิดตรวจสลิป) → จบเงียบ ลูกค้าได้ข้อความปิดร้านจาก Stage 4 เท่านั้น (A4)
+    }
+
+    /**
+     * บันทึกคำตอบบอทฝั่งปิดร้าน + ติด payment_claim ให้ข้อความรูป (Task 5 ใช้กันตามลูกค้า)
+     */
+    private function saveClosedSlipReply(WebhookContext $ctx, string $text, string $status): void
+    {
+        $botMessage = $ctx->conversation->messages()->create([
+            'sender' => 'bot',
+            'content' => $text,
+            'type' => 'text',
+            'metadata' => [
+                'slip_verification' => true,
+                'slip_status' => $status,
+            ],
+        ]);
+        $ctx->metadata['bot_message'] = $botMessage;
+        $ctx->response = ResponseEnvelope::text($text);
+        $this->markClosedPaymentClaim($ctx);
+    }
+
+    private function markClosedPaymentClaim(WebhookContext $ctx): void
+    {
+        $userMessage = $ctx->userMessage;
+
+        if (! $userMessage) {
+            return;
+        }
+
+        $metadata = $userMessage->metadata ?? [];
+        $metadata['payment_claim'] = ['source' => 'slip'];
+        $userMessage->update(['metadata' => $metadata]);
+    }
+
+    // -------------------------------------------------------------------------
     // Vision helpers (ported from ProcessLINEWebhook lines 1168-1311)
     // -------------------------------------------------------------------------
 
@@ -565,6 +662,9 @@ class LineWebhookResponseService
             return false;
         }
 
+        // ร้านปิด: ทุกกิ่งไม่ผ่านต้องตอบลูกค้า + แจ้งทีม ไม่มีการปล่อยไป vision (A3)
+        $closed = ($ctx->metadata['closed_hours'] ?? null) !== null;
+
         try {
             $result = $this->slipVerification->verify(
                 $ctx->bot,
@@ -577,16 +677,23 @@ class LineWebhookResponseService
                 fn (): ?bool => $this->classifySlipImage($ctx, $imageUrl, $history),
             );
 
-            // config_error (token หาย) ปฏิบัติเหมือน api_error — แจ้งแอดมิน + ปล่อยไป vision ให้ลูกค้ายังได้รับตอบ
+            // config_error (token หาย) ปฏิบัติเหมือน api_error — แจ้งแอดมิน
+            // เวลาร้านเปิด: ปล่อยไป vision ให้ลูกค้ายังได้รับตอบ / ร้านปิด: ตอบ FAIL_CLOSED แล้วจบ
             if (in_array($result->failReason, ['api_error', 'config_error'], true)) {
                 $this->slipVerification->notifyAdmin($ctx->bot, $ctx->conversation, $result);
                 $ctx->metadata['slip_alert_sent'] = true;
+
+                if ($closed) {
+                    $this->saveClosedSlipReply($ctx, app(SlipReplyText::class)->fail($ctx->bot), $result->status());
+
+                    return true;
+                }
 
                 return false; // fallback vision — ลูกค้าต้องได้รับตอบ
             }
 
             if (! $result->isSlip) {
-                return false; // รูปทั่วไป → vision เดิม
+                return false; // รูปทั่วไป → vision เดิม (เวลาร้านเปิด) / เงียบพร้อมข้อความปิดร้าน (ปิดร้าน)
             }
 
             if ($result->passed) {
@@ -597,12 +704,18 @@ class LineWebhookResponseService
             } elseif ($result->failReason === 'pending') {
                 // ธนาคารยังประมวลผลไม่เสร็จ — ตั้ง auto-retry ตรวจ R2 URL เดิมซ้ำ (ลูกค้าไม่ต้องส่งใหม่)
                 // ครบทุกรอบยัง pending ค่อยแจ้งแอดมิน (backstop ใน SlipRetryService)
+                // ร้านปิด: ถ้า retry ไม่ได้ตั้ง (ปิด config หรือ auto_delivery ปิด) ต้องแจ้งแอดมินทันที ไม่เงียบ
                 $text = self::SLIP_PENDING_TEMPLATE;
+                $retryDispatched = false;
                 if (config('delivery.pending_retry.enabled') && $ctx->bot->auto_delivery_enabled) {
                     $delays = (array) config('delivery.pending_retry.delays', [90, 180, 300]);
                     RetrySlipVerification::dispatch(
                         $ctx->bot->id, $ctx->conversation->id, $ctx->userMessage->id, $imageUrl, 1
                     )->delay(now()->addSeconds((int) ($delays[0] ?? 90)));
+                    $retryDispatched = true;
+                }
+                if ($closed && ! $retryDispatched) {
+                    $this->slipVerification->notifyAdmin($ctx->bot, $ctx->conversation, $result);
                 }
             } else {
                 $text = app(SlipReplyText::class)->fail($ctx->bot);
@@ -622,6 +735,10 @@ class LineWebhookResponseService
             ]);
 
             $ctx->metadata['bot_message'] = $botMessage;
+
+            if ($closed) {
+                $this->markClosedPaymentClaim($ctx);
+            }
 
             if ($result->passed) {
                 // dispatch พังห้ามหลุดไปโดน catch ใหญ่ (จะกลายเป็น fallback vision ทั้งที่ตอบสำเร็จไปแล้ว)
@@ -644,6 +761,15 @@ class LineWebhookResponseService
                 'bot_id' => $ctx->bot->id,
                 'error' => $e->getMessage(),
             ]);
+
+            if ($closed) {
+                // ร้านปิดไม่มี vision fallback — ต้องแจ้งทีมการ์ด interrupted ไม่ให้เงียบ (A3)
+                $this->slipVerification->notifyAdmin($ctx->bot, $ctx->conversation, new SlipVerificationResult(
+                    isSlip: true, passed: false, failReason: 'interrupted',
+                ));
+
+                return true; // ไม่ตอบลูกค้า ลูกค้าได้ข้อความปิดร้านจาก Stage 4
+            }
 
             return false;
         }

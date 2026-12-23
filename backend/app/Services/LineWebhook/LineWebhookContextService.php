@@ -135,6 +135,7 @@ class LineWebhookContextService
             $eventTimestamp,
             $isRedeliveryEvent,
             $useAggregation,
+            $outsideHours,
             &$waitTimeMs,
             &$dispatchAggregation,
             &$aggregationGroupId,
@@ -219,6 +220,7 @@ class LineWebhookContextService
                 'webhook_event_id' => $webhookEventId,
                 'is_redelivery' => $isRedeliveryEvent,
                 'event_timestamp' => $eventTimestamp,
+                'metadata' => ($isImage && $outsideHours) ? ['closed_hours' => true] : null,
             ]);
 
             $ctx->userMessage = $userMessage;
@@ -353,25 +355,11 @@ class LineWebhookContextService
             )->onConnection(QueueRouter::connection())->onQueue(QueueRouter::llmQueue())->delay(now()->addMilliseconds($adaptiveWaitMs ?? $waitTimeMs));
         }
 
-        // --- Image out-of-hours: slip persisted above; send offline reply and stop ---
-        // Mirrors legacy handleNonTextMessage, which saves the image message first and THEN
-        // sends the offline reply / skips the AI response. Setting OUTSIDE_HOURS halts the
-        // pipeline before Stage 3, so no vision / EasySlip call runs.
+        // --- Image out-of-hours: slip persisted above — Stage 3 runs slip verification
+        // only (closed-hours slip path) and Stage 4 appends the offline/holiday notice.
+        // No gateDecision here so the pipeline keeps flowing (A1/A3/A4).
         if ($isImage && $outsideHours) {
-            // วันหยุดส่งข้อความวันหยุด 1 ครั้งแม้ handover; นอกเวลาปกติข้าม handover เหมือนเดิม
-            app(ResponseHoursReplyService::class)->handleLine(
-                $ctx->bot,
-                $responseHoursResult,
-                $ctx->conversation,
-                $replyToken,
-                $userId,
-                $this->line,
-                $this->responseHours->getOfflineMessage($ctx->bot->settings),
-            );
-
-            $ctx->gateDecision = GateDecision::OUTSIDE_HOURS;
-
-            return;
+            $ctx->metadata['closed_hours'] = $responseHoursResult;
         }
     }
 

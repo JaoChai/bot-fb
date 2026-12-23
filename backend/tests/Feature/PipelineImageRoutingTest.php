@@ -295,13 +295,14 @@ class PipelineImageRoutingTest extends TestCase
     }
 
     /**
-     * Fix 3 — an out-of-hours image must be persisted before the offline reply.
+     * Fix 3 — an out-of-hours image must be verified, not silently stored.
      *
-     * Legacy saved the image message first, then sent the offline message and skipped the
-     * AI response. The pipeline must persist the slip (with media_url), send the offline
-     * reply, and never call EasySlip or vision.
+     * Before the closed-hours fix the image was saved, the offline reply was sent and the
+     * pipeline stopped: EasySlip never ran and the team was never told. Now the slip is
+     * checked right away (EasySlip error here → team card + closed fail text), and the
+     * offline notice is still appended for the customer.
      */
-    public function test_out_of_hours_image_persists_and_sends_offline_without_ai(): void
+    public function test_out_of_hours_image_persists_is_verified_and_still_gets_offline_notice(): void
     {
         BotSetting::create([
             'bot_id' => $this->bot->id,
@@ -319,7 +320,7 @@ class PipelineImageRoutingTest extends TestCase
         Http::fake([
             'api-data.line.me/*' => Http::response('fake-image-bytes', 200),
             'api.line.me/*' => Http::response(['ok' => true]),
-            'api.easyslip.com/*' => Http::response([], 500),
+            'api.easyslip.com/*' => Http::response(['message' => 'boom'], 500),
             'openrouter.ai/*' => Http::response([], 500),
         ]);
 
@@ -334,18 +335,23 @@ class PipelineImageRoutingTest extends TestCase
         $this->assertSame('image', $userMessage->type);
         $this->assertNotNull($userMessage->media_url, 'Persisted image must carry media_url');
 
-        // Offline reply was sent... (LINE JSON-escapes Thai to \uXXXX in the body).
+        // Slip verification ran even though the shop is closed.
+        Http::assertSent(fn ($req) => str_contains($req->url(), 'api.easyslip.com'));
+        $this->assertDatabaseHas('slip_verifications', ['status' => 'api_error']);
+
+        // Customer gets the closed fail text...
+        $closedNeedle = trim(json_encode('ร้านปิดทำการ'), '"');
+        Http::assertSent(fn ($req) => str_contains($req->url(), 'api.line.me')
+            && str_contains($req->body(), $closedNeedle));
+
+        // ...and the offline notice is still appended.
         $offlineNeedle = trim(json_encode('ปิดทำการ'), '"');
         Http::assertSent(fn ($req) => str_contains($req->url(), 'api.line.me')
             && str_contains($req->body(), $offlineNeedle));
 
-        // ...and no AI (vision) or slip verification ran.
-        Http::assertNotSent(fn ($req) => str_contains($req->url(), 'api.easyslip.com'));
+        // Never a 5-10 promise out of hours, never a vision sales reply.
+        Http::assertNotSent(fn ($req) => str_contains($req->url(), 'api.line.me')
+            && str_contains($req->body(), trim(json_encode('5-10'), '"')));
         Http::assertNotSent(fn ($req) => str_contains($req->url(), 'openrouter.ai'));
-
-        $this->assertSame(0, Message::where('conversation_id', $this->conversation->id)
-            ->where('sender', 'bot')
-            ->whereJsonContains('metadata->slip_verification', true)
-            ->count(), 'No slip-verification bot reply out of hours');
     }
 }
