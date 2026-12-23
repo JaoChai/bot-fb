@@ -39,8 +39,8 @@ class FollowUpContextScrubTest extends TestCase
         $this->addMessage($room->id, 'user', '2026-11-20 10:00:00', 'token ของผม EAAFAKE12345678 ครับ');
         $this->addMessage($room->id, 'user', '2026-11-20 10:01:00', 'JBSWY3DPEHPK3PXPJBSWY3DP');
         $this->addMessage($room->id, 'user', '2026-11-20 10:02:00', 'โค้ดยืนยัน 123456 ครับ');
-        $this->addMessage($room->id, 'user', '2026-11-20 10:03:00', 'บัญชี 12345 ครับ');
-        $log = $this->candidateRow($room->id, $bot->id, '2026-11-19 00:00:00', 4);
+        $lastId = $this->addMessage($room->id, 'user', '2026-11-20 10:03:00', 'บัญชี 12345 ครับ');
+        $log = $this->candidateRow($room->id, $bot->id, '2026-11-19 00:00:00', $lastId);
 
         $lines = app(FollowUpPipeline::class)->contextLines($log);
 
@@ -59,8 +59,8 @@ class FollowUpContextScrubTest extends TestCase
             'support_router_model' => 'openai/gpt-6-luna-decisions',
         ]);
         $room = Conversation::factory()->line()->create(['bot_id' => $bot->id, 'external_customer_id' => 'USCRUB2']);
-        $this->addMessage($room->id, 'bot', '2026-11-20 10:00:00', 'token ตัวอย่าง EAAFAKE12345678 ครับ');
-        $log = $this->candidateRow($room->id, $bot->id, '2026-11-19 00:00:00', 1);
+        $lastId = $this->addMessage($room->id, 'bot', '2026-11-20 10:00:00', 'token ตัวอย่าง EAAFAKE12345678 ครับ');
+        $log = $this->candidateRow($room->id, $bot->id, '2026-11-19 00:00:00', $lastId);
 
         $lines = app(FollowUpPipeline::class)->contextLines($log);
 
@@ -75,8 +75,8 @@ class FollowUpContextScrubTest extends TestCase
         $room = Conversation::factory()->line()->create(['bot_id' => $bot->id, 'external_customer_id' => 'USCRUB3']);
         // ชนิดที่ FollowUpRedactor/detector ไม่จับ (EAA) — ถ้าไม่มี pre-scrub บรรทัดนี้
         // จะหลุดไป Luna ตรงๆ และเทสต์นี้จะล้ม ตอนตัวล้างพังจะต้องได้ null (fail-closed)
-        $this->addMessage($room->id, 'user', '2026-11-20 10:00:00', 'token ของผม EAAFAKE12345678 ครับ');
-        $log = $this->candidateRow($room->id, $bot->id, '2026-11-19 00:00:00', 1);
+        $lastId = $this->addMessage($room->id, 'user', '2026-11-20 10:00:00', 'token ของผม EAAFAKE12345678 ครับ');
+        $log = $this->candidateRow($room->id, $bot->id, '2026-11-19 00:00:00', $lastId);
 
         $this->mock(LunaPayloadScrubber::class, function ($mock) {
             $mock->shouldReceive('scrub')->andThrow(new RuntimeException('scrub boom'));
@@ -95,8 +95,8 @@ class FollowUpContextScrubTest extends TestCase
         $room = Conversation::factory()->line()->create(['bot_id' => $bot->id, 'external_customer_id' => 'USCRUB4']);
         $this->addMessage($room->id, 'user', '2026-11-20 10:00:00', 'สวัสดีครับ ราคา 1,600 สนใจครับ');
         $this->addMessage($room->id, 'user', '2026-11-20 10:01:00', 'โอน 1500 มาแล้วนะครับ ปริมาณ 40 อัน');
-        $this->addMessage($room->id, 'bot', '2026-11-20 10:02:00', 'ได้รับแล้วครับ ส่งของให้ใน 5-10 นาทีนะครับ');
-        $log = $this->candidateRow($room->id, $bot->id, '2026-11-19 00:00:00', 3);
+        $lastId = $this->addMessage($room->id, 'bot', '2026-11-20 10:02:00', 'ได้รับแล้วครับ ส่งของให้ใน 5-10 นาทีนะครับ');
+        $log = $this->candidateRow($room->id, $bot->id, '2026-11-19 00:00:00', $lastId);
 
         $lines = app(FollowUpPipeline::class)->contextLines($log);
 
@@ -125,8 +125,8 @@ class FollowUpContextScrubTest extends TestCase
         $room = Conversation::factory()->line()->create(['bot_id' => $bot->id, 'external_customer_id' => 'USCRUB5']);
         $botLine = 'บัญชีร้าน FAKE-BANK-1|||ค่าส่ง 16000 บาท ครับ';
         $this->addMessage($room->id, 'bot', '2026-11-20 10:00:00', $botLine);
-        $this->addMessage($room->id, 'user', '2026-11-20 10:01:00', 'สนใจครับ ราคา 1,600');
-        $log = $this->candidateRow($room->id, $bot->id, '2026-11-19 00:00:00', 2);
+        $lastId = $this->addMessage($room->id, 'user', '2026-11-20 10:01:00', 'สนใจครับ ราคา 1,600');
+        $log = $this->candidateRow($room->id, $bot->id, '2026-11-19 00:00:00', $lastId);
 
         $lines = app(FollowUpPipeline::class)->contextLines($log);
 
@@ -143,8 +143,8 @@ class FollowUpContextScrubTest extends TestCase
         $room = Conversation::factory()->line()->create(['bot_id' => $bot->id, 'external_customer_id' => 'USCRUB6']);
         // เลข 6 หลัก + keyword บัญชี: โดนกฎระดับบรรทัด (nuke ทั้งบรรทัด) แต่
         // detector/redactor เดิมไม่จับ (ไม่มี pipe, ไม่มี label, <10 หลัก)
-        $this->addMessage($room->id, 'user', '2026-11-20 10:00:00', 'บัญชีออมทรัพย์ 654321 ครับ');
-        $log = $this->candidateRow($room->id, $bot->id, '2026-11-19 00:00:00', 1);
+        $lastId = $this->addMessage($room->id, 'user', '2026-11-20 10:00:00', 'บัญชีออมทรัพย์ 654321 ครับ');
+        $log = $this->candidateRow($room->id, $bot->id, '2026-11-19 00:00:00', $lastId);
 
         $lines = app(FollowUpPipeline::class)->contextLines($log);
 

@@ -20,7 +20,6 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
-use Illuminate\Support\Facades\Schema;
 use Mockery;
 use PHPUnit\Framework\Attributes\Test;
 use RuntimeException;
@@ -265,10 +264,22 @@ class OutageAuthTagAndAlertTest extends TestCase
         [$bot, $conversation] = $this->makeBotWithConversation();
         $this->fakeOpenRouterFailure(401);
         $this->fakeOwnerAlertAndCustomerDelivery();
-        // Real DB lookup failure; RefreshDatabase rolls this test-only DDL back.
-        Schema::drop('flow_plugins');
+        $failPluginLookup = true;
+        $pluginLookupAttempted = false;
+        DB::connection()->beforeExecuting(function (string $query) use (&$failPluginLookup, &$pluginLookupAttempted): void {
+            if ($failPluginLookup && str_contains($query, 'flow_plugins')) {
+                $pluginLookupAttempted = true;
+                throw new RuntimeException('Simulated flow_plugins lookup failure');
+            }
+        });
 
-        $row = $this->failAReply($bot, $conversation);
+        try {
+            $row = $this->failAReply($bot, $conversation);
+        } finally {
+            $failPluginLookup = false;
+        }
+
+        $this->assertTrue($pluginLookupAttempted);
 
         $this->assertSame(self::AUTH_TEXT, $row->content);
         $row->refresh();
@@ -406,9 +417,22 @@ class OutageAuthTagAndAlertTest extends TestCase
         $this->fakeOpenRouterFailure(401);
         $this->fakeOwnerAlertAndCustomerDelivery();
         Queue::fake();
-        Schema::drop('flow_plugins');
+        $failPluginLookup = true;
+        $pluginLookupAttempted = false;
+        DB::connection()->beforeExecuting(function (string $query) use (&$failPluginLookup, &$pluginLookupAttempted): void {
+            if ($failPluginLookup && str_contains($query, 'flow_plugins')) {
+                $pluginLookupAttempted = true;
+                throw new RuntimeException('Simulated flow_plugins lookup failure');
+            }
+        });
 
-        $row = $this->runAggregatedJob($bot, $conversation);
+        try {
+            $row = $this->runAggregatedJob($bot, $conversation);
+        } finally {
+            $failPluginLookup = false;
+        }
+
+        $this->assertTrue($pluginLookupAttempted);
 
         $this->assertNull($this->pushThrew);
         $this->assertSame(self::AUTH_TEXT, $row->content);

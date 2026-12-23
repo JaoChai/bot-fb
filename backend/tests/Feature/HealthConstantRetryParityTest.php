@@ -6,6 +6,7 @@ use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use PDO;
 use PDOException;
+use PHPUnit\Framework\Attributes\Group;
 use Tests\Concerns\InteractsWithInMemorySqlite;
 use Tests\TestCase;
 
@@ -29,6 +30,7 @@ use Tests\TestCase;
  * swapped PDO must not sit across the framework's per-test transaction
  * lifecycle.
  */
+#[Group('sqlite-only')]
 class HealthConstantRetryParityTest extends TestCase
 {
     use InteractsWithInMemorySqlite;

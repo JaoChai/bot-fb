@@ -82,7 +82,7 @@ class OutageSettingsMigrationTest extends TestCase
 
         DB::table('bot_settings')->insert([
             'bot_id' => $bot->id,
-            'outage_recovery_enabled' => 0,
+            'outage_recovery_enabled' => false,
             'created_at' => now(),
             'updated_at' => now(),
         ]);

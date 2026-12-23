@@ -4,6 +4,7 @@ namespace Tests\Unit\Jobs;
 
 use App\Jobs\ProcessFacebookWebhook;
 use App\Models\Bot;
+use App\Models\Message;
 use App\Models\User;
 use App\Services\AIService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -42,6 +43,7 @@ class ProcessFacebookWebhookPostbackTest extends TestCase
         $this->bot = Bot::factory()->active()->facebook()->create([
             'user_id' => $this->user->id,
             'channel_access_token' => 'fb_test_token',
+            'total_messages' => 0,
         ]);
 
         $this->payload = include base_path('tests/fixtures/facebook-postback.php');
@@ -63,7 +65,9 @@ class ProcessFacebookWebhookPostbackTest extends TestCase
         Queue::fake();
 
         $aiService = Mockery::mock(AIService::class);
-        $aiService->shouldReceive('generateAndSaveResponse')->once()->andReturn(null);
+        $aiService->shouldReceive('generateAndSaveResponse')->once()->andReturnUsing(
+            fn ($bot, $conversation) => Message::factory()->fromBot()->create(['conversation_id' => $conversation->id, 'content' => 'สวัสดีครับ'])
+        );
 
         $job = new ProcessFacebookWebhook($this->bot, $this->payload);
         $job->handle($aiService);
@@ -107,7 +111,9 @@ class ProcessFacebookWebhookPostbackTest extends TestCase
         Queue::fake();
 
         $aiService = Mockery::mock(AIService::class);
-        $aiService->shouldReceive('generateAndSaveResponse')->once()->andReturn(null);
+        $aiService->shouldReceive('generateAndSaveResponse')->once()->andReturnUsing(
+            fn ($bot, $conversation) => Message::factory()->fromBot()->create(['conversation_id' => $conversation->id, 'content' => 'สวัสดีครับ'])
+        );
 
         $job = new ProcessFacebookWebhook($this->bot, $this->payload);
         $job->handle($aiService);

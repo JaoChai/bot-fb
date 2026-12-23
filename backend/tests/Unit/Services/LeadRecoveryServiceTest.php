@@ -247,7 +247,8 @@ class LeadRecoveryServiceTest extends TestCase
 
     public function test_static_follow_up_rejects_unsupported_channel(): void
     {
-        $conversation = $this->eligibleLookingRoom($this->bot->forceFill(['channel_type' => 'web']));
+        $conversation = $this->eligibleLookingRoom($this->bot);
+        $conversation->forceFill(['channel_type' => 'web']);
 
         $this->lineService->shouldNotReceive('push');
         $this->telegramService->shouldNotReceive('sendMessage');

@@ -43,6 +43,57 @@ jobs:
         working-directory: backend
         run: vendor/bin/pint --test
 
+  backend-postgres-tests:
+    name: Backend Tests (PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_DB: botfb_test
+          POSTGRES_USER: botfb_test
+          POSTGRES_PASSWORD: botfb_test_password
+        options: >-
+          --health-cmd "pg_isready -U botfb_test -d botfb_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: mbstring, pdo, pdo_pgsql, pgsql, pdo_sqlite, sqlite3
+          coverage: none
+      - name: Get Composer cache directory
+        id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: composer-${{ hashFiles('backend/composer.lock') }}
+          restore-keys: composer-
+      - name: Install dependencies
+        working-directory: backend
+        run: composer install --no-interaction --prefer-dist
+      # Excludes only #[Group('sqlite-only')] tests (HealthConstantGateOnTest and
+      # HealthConstantRetryParityTest), which swap the default PDO for an in-memory
+      # SQLite spy and enforce InMemorySqliteGuard; they run in backend-tests.
+      - name: Run tests on PostgreSQL
+        working-directory: backend
+        env:
+          DB_CONNECTION: pgsql
+          DB_HOST: 127.0.0.1
+          DB_PORT: 5432
+          DB_DATABASE: botfb_test
+          DB_USERNAME: botfb_test
+          DB_PASSWORD: botfb_test_password
+          DB_EMULATE_PREPARES: "true"
+        run: php artisan test --exclude-group=sqlite-only
+
   frontend-checks:
     name: Frontend Checks
     runs-on: ubuntu-latest

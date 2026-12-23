@@ -18,7 +18,6 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Facades\Schema;
 use Mockery\MockInterface;
 use Tests\Support\InteractsWithStockPool;
 use Tests\TestCase;
@@ -471,10 +470,19 @@ class AccountDeliveryDeliverTest extends TestCase
     {
         // push ถึงลูกค้าแล้ว แต่บันทึกสถานะ item พัง (DB ล่ม) — ห้ามย้อนเป็น reserved
         // (reserved = ปุ่มยกเลิกคืน stock ได้ → บัญชีที่ลูกค้าได้ไปแล้วถูกขายซ้ำ) ต้องค้าง delivering ให้ reconcile เตือน
-        $this->mock(LINEService::class, function (MockInterface $mock) {
+        $failBookkeeping = false;
+        $bookkeepingAttempted = false;
+        DB::connection()->beforeExecuting(function (string $query) use (&$failBookkeeping, &$bookkeepingAttempted): void {
+            if ($failBookkeeping && str_starts_with(strtolower(ltrim($query)), 'update') && str_contains($query, 'account_delivery_items')) {
+                $bookkeepingAttempted = true;
+                throw new \RuntimeException('Simulated account_delivery_items bookkeeping failure');
+            }
+        });
+
+        $this->mock(LINEService::class, function (MockInterface $mock) use (&$failBookkeeping) {
             $mock->shouldReceive('generateRetryKey')->andReturn('rk');
-            $mock->shouldReceive('replyWithFallback')->once()->andReturnUsing(function () {
-                Schema::rename('account_delivery_items', 'account_delivery_items_gone');
+            $mock->shouldReceive('replyWithFallback')->once()->andReturnUsing(function () use (&$failBookkeeping) {
+                $failBookkeeping = true;
 
                 return ['method' => 'push', 'success' => true];
             });
@@ -485,8 +493,11 @@ class AccountDeliveryDeliverTest extends TestCase
             app(AccountDeliveryService::class)->deliver($this->delivery, 'บูม');
         } catch (\Throwable) {
             $threw = true;
+        } finally {
+            $failBookkeeping = false;
         }
 
+        $this->assertTrue($bookkeepingAttempted);
         $this->assertTrue($threw);
         $this->assertSame(AccountDelivery::STATUS_DELIVERING, $this->delivery->fresh()->status);
     }

@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use PDO;
 use PDOException;
+use PHPUnit\Framework\Attributes\Group;
 use Tests\Concerns\InteractsWithInMemorySqlite;
 use Tests\TestCase;
 
@@ -23,6 +24,7 @@ use Tests\TestCase;
  * spy must not sit across the framework's per-test transaction lifecycle.
  * Tables are created directly on the in-memory connection instead.
  */
+#[Group('sqlite-only')]
 class HealthConstantGateOnTest extends TestCase
 {
     use InteractsWithInMemorySqlite;

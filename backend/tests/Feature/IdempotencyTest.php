@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Services\Chat\IdempotencyService;
 use App\Services\Chat\MessageService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Str;
 use Mockery;
 use Tests\TestCase;
 
@@ -27,13 +28,13 @@ class IdempotencyTest extends TestCase
 
     public function test_first_request_returns_null(): void
     {
-        $result = $this->service->check('test-uuid-1', '/api/test', ['content' => 'hello']);
+        $result = $this->service->check((string) Str::uuid(), '/api/test', ['content' => 'hello']);
         $this->assertNull($result);
     }
 
     public function test_stores_and_retrieves_response(): void
     {
-        $key = 'test-uuid-2';
+        $key = (string) Str::uuid();
         $endpoint = '/api/test';
         $body = ['content' => 'hello'];
         $response = ['id' => 1, 'content' => 'hello'];
@@ -47,7 +48,7 @@ class IdempotencyTest extends TestCase
 
     public function test_same_key_different_body_returns_conflict(): void
     {
-        $key = 'test-uuid-3';
+        $key = (string) Str::uuid();
         $endpoint = '/api/test';
 
         $this->service->store($key, $endpoint, ['content' => 'hello'], ['id' => 1]);
@@ -69,7 +70,7 @@ class IdempotencyTest extends TestCase
             ->andReturn(['message' => $message, 'delivery_error' => null]);
         $this->app->instance(MessageService::class, $mockMessageService);
 
-        $idempotencyKey = 'test-idempotency-key-123';
+        $idempotencyKey = (string) Str::uuid();
         $payload = ['content' => 'Hello from agent'];
 
         // First request should succeed (201)
