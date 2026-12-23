@@ -14,6 +14,7 @@ use App\Services\Payment\ManualPaymentConfirmService;
 use App\Services\Payment\SlipVerificationService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
@@ -158,8 +159,9 @@ class CarriedOverPaymentTest extends TestCase
         $this->assertSame('no_pending_order', $result->failReason);
 
         // แบบ 2: จ่ายแล้วมีแค่แถว slip passed (ไม่มีข้อความ)
+        // (scoped delete — PG truncate cascade โยนตาราง conversations หาย)
         SlipVerification::query()->delete();
-        $this->conversation->messages()->truncate();
+        DB::table('messages')->where('conversation_id', $this->conversation->id)->delete();
         $this->seedSummary('Item A 1', 1100, now()->subHours(2));
         SlipVerification::create([
             'bot_id' => $this->bot->id,

@@ -269,14 +269,19 @@ class LineWebhookContextService
                 $summaryId = app(SlipVerificationService::class)
                     ->findCarriedOverPayment($ctx->bot, $conversation, null, false)['message_id'] ?? null;
                 if ($summaryId !== null && ($ctx->bot->settings?->slip_verification_enabled ?? false)) {
+                    // เก็บเป็น string — JSON text ทั้ง PostgreSQL และ SQLite เทียบกันได้ข้ามดรายเวอร์
                     $alreadyAlerted = Message::where('conversation_id', $conversation->id)
-                        ->where('metadata->payment_claim->summary_id', $summaryId)
+                        ->where('metadata->payment_claim->summary_id', (string) $summaryId)
                         ->where('metadata->payment_claim->alert', true)
                         ->where('id', '!=', $userMessage->id)
                         ->exists();
                     if (! $alreadyAlerted) {
                         $claimMetadata = $userMessage->metadata ?? [];
-                        $claimMetadata['payment_claim'] = ['summary_id' => $summaryId, 'alert' => true, 'sent' => false];
+                        $claimMetadata['payment_claim'] = [
+                            'summary_id' => (string) $summaryId,
+                            'alert' => true,
+                            'sent' => false,
+                        ];
                         $userMessage->update(['metadata' => $claimMetadata]);
                     }
                 }
