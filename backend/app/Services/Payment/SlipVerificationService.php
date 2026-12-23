@@ -527,9 +527,12 @@ class SlipVerificationService
     }
 
     /**
-     * แจ้งแอดมินผ่าน Telegram เมื่อตรวจสลิปไม่ผ่าน (ไม่ throw — ไม่มี plugin ก็แค่ log warning)
+     * หาช่องทางแจ้งทีม (plugin telegram ที่เปิดใช้บน flow ปัจจุบัน/flow เริ่มต้น)
+     * ใช้ร่วมกันทั้ง notifyAdmin และ notifyPaymentClaim; คืน null เมื่อไม่มีช่องทาง
+     *
+     * @return array{token: string, chatId: string}|null
      */
-    public function notifyAdmin(Bot $bot, ?Conversation $conversation, SlipVerificationResult $result): void
+    private function alertChannel(Bot $bot, ?Conversation $conversation): ?array
     {
         $flow = $conversation?->currentFlow ?? $bot->defaultFlow;
         $plugin = $flow?->plugins()
@@ -540,7 +543,7 @@ class SlipVerificationService
         if (! $plugin) {
             Log::warning('Slip alert: no enabled telegram plugin', ['bot_id' => $bot->id]);
 
-            return;
+            return null;
         }
 
         $token = $plugin->config['access_token'] ?? '';
@@ -548,9 +551,65 @@ class SlipVerificationService
         if (empty($token) || empty($chatId)) {
             Log::warning('Slip alert: telegram plugin missing config', ['plugin_id' => $plugin->id]);
 
+            return null;
+        }
+
+        return ['token' => $token, 'chatId' => $chatId];
+    }
+
+    /**
+     * การ์ดแจ้งทีม "ลูกค้าแจ้งว่าโอนแล้วตอนร้านปิด — ยังไม่ได้ตรวจเงิน" (A6)
+     * ไม่มีปุ่มยืนยัน — ทีมต้องเปิดแชทตรวจเอง คืน false เมื่อไม่มี plugin/ส่งไม่สำเร็จ
+     * เพื่อให้ข้อความถัดไปของลูกค้าลองแจ้งใหม่ได้
+     */
+    public function notifyPaymentClaim(Bot $bot, ?Conversation $conversation, float $amount, string $quote): bool
+    {
+        $channel = $this->alertChannel($bot, $conversation);
+
+        if ($channel === null) {
+            return false;
+        }
+
+        $botName = TelegramAlertBotService::esc($bot->name);
+        $lines = ["⚠️ <b>ลูกค้าแจ้งว่าโอนแล้วตอนร้านปิด — ยังไม่ได้ตรวจเงิน</b> ({$botName})"];
+        if ($conversation !== null) {
+            $displayName = $conversation->customerProfile?->display_name;
+            $lines[] = $displayName !== null
+                ? '👤 '.TelegramAlertBotService::esc($displayName)." · แชท #{$conversation->id}"
+                : "👤 แชท #{$conversation->id}";
+        }
+        $lines[] = 'ยอดใบสรุปที่ค้าง: <code>'.self::formatBaht($amount).'</code> บาท';
+        $lines[] = '💬 ลูกค้า: '.TelegramAlertBotService::esc(mb_substr($quote, 0, 120));
+        $lines[] = 'กรุณาเช็คในแชทและยอดเงินเข้า';
+
+        try {
+            // call() ไม่ throw — ส่งไม่สำเร็จคืน null ต้องเช็คค่าคืนเพื่อให้ข้อความถัดไปลองใหม่
+            $sent = $this->alertBot->sendMessage($channel['token'], $channel['chatId'], implode("\n", $lines));
+
+            return $sent !== null;
+        } catch (\Throwable $e) {
+            Log::warning('Payment claim alert failed', [
+                'conversation_id' => $conversation?->id,
+                'error' => $e->getMessage(),
+            ]);
+
+            return false;
+        }
+    }
+
+    /**
+     * แจ้งแอดมินผ่าน Telegram เมื่อตรวจสลิปไม่ผ่าน (ไม่ throw — ไม่มี plugin ก็แค่ log warning)
+     */
+    public function notifyAdmin(Bot $bot, ?Conversation $conversation, SlipVerificationResult $result): void
+    {
+        $channel = $this->alertChannel($bot, $conversation);
+
+        if ($channel === null) {
             return;
         }
 
+        $token = $channel['token'];
+        $chatId = $channel['chatId'];
         $reason = self::FAIL_REASON_LABELS[$result->failReason] ?? ($result->failReason ?? 'unknown');
         $botName = TelegramAlertBotService::esc($bot->name);
 
