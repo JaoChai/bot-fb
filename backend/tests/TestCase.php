@@ -2,11 +2,22 @@
 
 namespace Tests;
 
+use Closure;
+use Illuminate\Database\DatabaseManager;
+use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Testing\TestCase as BaseTestCase;
 use Illuminate\Support\ConfigurationUrlParser;
 use RuntimeException;
+use Tests\Support\SafeTestConnectionFactory;
 use Throwable;
 
+/**
+ * Base test case with database safety guards preventing tests from opening
+ * non-SQLite PDO connections to any host outside 127.0.0.1, localhost, or ::1.
+ *
+ * Scope note: These guards apply only to tests extending Tests\TestCase and do
+ * not cover test classes extending PHPUnit\Framework\TestCase directly.
+ */
 abstract class TestCase extends BaseTestCase
 {
     /**
@@ -19,6 +30,42 @@ abstract class TestCase extends BaseTestCase
         'localhost',
         '::1',
     ];
+
+    /**
+     * Boot the application and install SafeTestConnectionFactory so every
+     * database connection (default, non-default, read/write split, or
+     * reconfigured/purged mid-test) is checked before opening a real PDO.
+     *
+     * @return Application
+     */
+    public function createApplication()
+    {
+        $app = parent::createApplication();
+
+        $factory = new SafeTestConnectionFactory($app);
+        $app->instance('db.factory', $factory);
+
+        // DatabaseServiceProvider::boot() resolves `db` during bootstrap and
+        // injects the original ConnectionFactory into DatabaseManager::$factory.
+        // Rebind that property on the live DatabaseManager instance so already-
+        // wired resolvers (including Model::$resolver and DB facade) use the
+        // guarded factory without opening any connection during bootstrap.
+        if ($app->resolved('db')) {
+            $manager = $app->make('db');
+
+            if ($manager instanceof DatabaseManager) {
+                Closure::bind(
+                    function () use ($factory): void {
+                        $this->factory = $factory;
+                    },
+                    $manager,
+                    DatabaseManager::class
+                )();
+            }
+        }
+
+        return $app;
+    }
 
     protected function setUpTraits()
     {
