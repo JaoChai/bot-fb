@@ -24,7 +24,7 @@ class BotAutoDeliveryToggleTest extends TestCase
         $user = User::factory()->owner()->create();
         $bot = Bot::factory()->create(['user_id' => $user->id]);
 
-        $bot->update(['auto_delivery_enabled' => 1]);
+        $bot->update(['auto_delivery_enabled' => true]);
 
         $this->assertTrue($bot->fresh()->auto_delivery_enabled);
     }

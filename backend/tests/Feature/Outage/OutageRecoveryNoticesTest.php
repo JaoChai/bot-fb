@@ -359,9 +359,17 @@ class OutageRecoveryNoticesTest extends TestCase
             DB::connection()->flushQueryLog();
         }
         $this->assertCount(1, $claims);
-        $sqlite = $claims->first();
-        $this->assertStringContainsString('set "metadata" = ?', $sqlite['query']);
-        $this->assertStringContainsString('not json_type("metadata", \'$."recovery_notice"\') is not null', $sqlite['query']);
+        $claim = $claims->first();
+        $this->assertStringContainsString('set "metadata" = ?', $claim['query']);
+        if (DB::getDriverName() === 'pgsql') {
+            $this->assertStringContainsString('not coalesce(("metadata")::jsonb ?? \'recovery_notice\', false)', $claim['query']);
+            $this->assertSame('sent', $tagged->refresh()->metadata['recovery_notice']);
+            $this->assertCount(1, $this->noticeRows());
+
+            return;
+        }
+
+        $this->assertStringContainsString('not json_type("metadata", \'$."recovery_notice"\') is not null', $claim['query']);
         $this->assertSame('sent', $tagged->refresh()->metadata['recovery_notice']);
         $this->assertCount(1, $this->noticeRows());
 
@@ -376,7 +384,7 @@ class OutageRecoveryNoticesTest extends TestCase
         $this->assertStringContainsString('not coalesce(("metadata")::jsonb ? \'recovery_notice\', false)', $postgres[0]['query']);
         $this->assertSame('{"model_error":"auth","recovery_notice":"sending"}', $postgres[0]['bindings'][0]);
         if (getenv('OUTAGE_CLAIM_EVIDENCE')) {
-            fwrite(STDOUT, "\nSQLite claim: ".json_encode($sqlite)."\nPostgres claim (pretend): ".json_encode($postgres[0])."\n");
+            fwrite(STDOUT, "\nSQLite claim: ".json_encode($claim)."\nPostgres claim (pretend): ".json_encode($postgres[0])."\n");
         }
     }
 

@@ -90,6 +90,7 @@ class PostgresPersistentConnectionTest extends TestCase
 
     public function test_inject_persistent_option_preserves_existing_integer_option_keys(): void
     {
+        $originalEmulate = config('database.connections.pgsql.options')[PDO::ATTR_EMULATE_PREPARES];
         config(['database.connections.pgsql.persistent' => true]);
 
         $this->assertTrue(PostgresPersistentConnection::injectPersistentOption());
@@ -99,7 +100,7 @@ class PostgresPersistentConnectionTest extends TestCase
         // The pre-existing integer key must survive untouched (an
         // array_merge() here would renumber the keys and silently drop it).
         $this->assertSame(
-            false,
+            $originalEmulate,
             $options[PDO::ATTR_EMULATE_PREPARES],
             'ATTR_EMULATE_PREPARES must keep its original value'
         );

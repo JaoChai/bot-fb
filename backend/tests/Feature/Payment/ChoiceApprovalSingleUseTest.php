@@ -144,16 +144,28 @@ class ChoiceApprovalSingleUseTest extends TestCase
         [$bot, $conv, $slip] = $this->seedChoiceCard();
         $this->mock(ManualPaymentConfirmService::class,
             fn ($mock) => $mock->shouldReceive('confirm')->once()->andThrow(new \RuntimeException('Confirmation unavailable')));
-        // The local SQLite test DB rejects only the recovery UPDATE, not consumption.
-        DB::unprepared("CREATE TRIGGER reject_choice_restore BEFORE UPDATE OF status ON slip_verifications
-            WHEN NEW.status = 'needs_choice' BEGIN SELECT RAISE(ABORT, 'Restore unavailable'); END");
+        // Reject only the recovery UPDATE (back to needs_choice), not consumption.
+        $failRestore = true;
+        $restoreAttempted = false;
+        DB::connection()->beforeExecuting(function (string $query, array $bindings) use (&$failRestore, &$restoreAttempted): void {
+            if (
+                $failRestore
+                && str_starts_with(strtolower(ltrim($query)), 'update')
+                && str_contains($query, 'slip_verifications')
+                && (($bindings[0] ?? null) === 'needs_choice')
+            ) {
+                $restoreAttempted = true;
+                throw new \RuntimeException('Restore unavailable');
+            }
+        });
 
         try {
             $this->pressPick($slip->id)->assertOk();
+            $this->assertTrue($restoreAttempted);
             $this->assertSame('choice_confirmed', $slip->fresh()->status);
             Http::assertSent(fn ($request) => str_contains($request->url(), 'answerCallbackQuery'));
         } finally {
-            DB::unprepared('DROP TRIGGER reject_choice_restore');
+            $failRestore = false;
         }
     }
 

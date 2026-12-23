@@ -23,7 +23,6 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
-use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
 /**
@@ -534,10 +533,23 @@ class ReplyPhaseTimingTest extends TestCase
     public function test_db_failure_writing_row_does_not_change_reply(): void
     {
         $bot = $this->makeBot(28);
-        Schema::drop('reply_phase_timings');
+        $failTimingInsert = true;
+        $timingInsertAttempted = false;
+        DB::connection()->beforeExecuting(function (string $query) use (&$failTimingInsert, &$timingInsertAttempted): void {
+            if ($failTimingInsert && str_starts_with(strtolower(ltrim($query)), 'insert') && str_contains($query, 'reply_phase_timings')) {
+                $timingInsertAttempted = true;
+                throw new \RuntimeException('Simulated reply_phase_timings write failure');
+            }
+        });
         $this->fakeHttp(genMs: 1000, model: 'test/primary-model', lineMs: 100);
 
-        $this->runLineJob($bot, $this->lineEvent('สวัสดีครับ'));
+        try {
+            $this->runLineJob($bot, $this->lineEvent('สวัสดีครับ'));
+        } finally {
+            $failTimingInsert = false;
+        }
+
+        $this->assertTrue($timingInsertAttempted);
 
         // No exception escaped the job, and the customer still got the reply.
         Http::assertSent(fn ($request) => str_contains($request->url(), 'api.line.me'));

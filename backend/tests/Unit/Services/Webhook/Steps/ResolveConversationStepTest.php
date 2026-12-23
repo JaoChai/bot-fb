@@ -201,7 +201,7 @@ class ResolveConversationStepTest extends TestCase
             'external_customer_id' => 'chat_9',
             'channel_type' => 'telegram',
             'status' => 'active',
-            'is_handover' => 0,
+            'is_handover' => false,
             'message_count' => 0,
             'created_at' => now(),
             'updated_at' => now(),
