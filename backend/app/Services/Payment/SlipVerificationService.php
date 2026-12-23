@@ -143,6 +143,70 @@ class SlipVerificationService
     }
 
     /**
+     * อายุสูงสุดของใบสรุปยอดค้าง — ครอบวันหยุดยาว (ปีใหม่ 4 วัน) และคืนห้องเงียบยาว
+     */
+    private const UNPAID_SUMMARY_MAX_DAYS = 7;
+
+    /**
+     * หาใบสรุปยอดที่ยังไม่จ่ายข้ามการล้างบริบทและเพดาน 15 ข้อความ (A7) —
+     * อ่านจากตาราง messages ตรง ไม่สน context_cleared_at ไล่จากใหม่ไปเก่า (สูงสุด 200 แถว)
+     * หยุดทันทีที่เจอข้อความ "เงินเข้าแล้ว" หรือก่อนหน้านั้นมีแถวสลิป passed/manual_confirmed
+     * ล่าสุด (A8 — ใบที่จ่ายแล้วห้ามจับคู่ซ้ำ) เมื่อระบุ matchAmount จับเฉพาะยอดตรง (± tolerance)
+     *
+     * @param  bool  $extractItems  false = ไม่เรียก LLM fallback (ใช้ตัดสิน "มีใบค้างไหม" เท่านั้น)
+     * @return array{total: float, summary: string, items: array, items_unreliable: bool, message_id: int}|null
+     */
+    public function findCarriedOverPayment(
+        Bot $bot,
+        Conversation $conversation,
+        ?float $matchAmount = null,
+        bool $extractItems = true,
+    ): ?array {
+        $lastPaidAt = SlipVerification::where('conversation_id', $conversation->id)
+            ->whereIn('status', ['passed', 'manual_confirmed'])
+            ->max('created_at');
+
+        $receiver = $bot->settings?->slip_receiver_account ?: null;
+        $tolerance = (float) ($bot->settings?->slip_amount_tolerance ?? 0);
+        $since = now()->subDays(self::UNPAID_SUMMARY_MAX_DAYS)->format('Y-m-d H:i:s');
+
+        $rows = $conversation->messages()
+            ->where('sender', 'bot')
+            ->where('type', 'text')
+            ->where('created_at', '>=', $since)
+            ->when($lastPaidAt !== null, fn ($query) => $query->where('created_at', '>', $lastPaidAt))
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->limit(200)
+            ->get(['id', 'content']);
+
+        foreach ($rows as $row) {
+            $content = (string) $row->content;
+
+            // ไล่จากใหม่ไปเก่า: เจอข้อความจ่ายสำเร็จก่อน = ใบที่เก่ากว่านี้จ่ายไปแล้วทั้งหมด
+            if ($this->detector->isVerifySuccessMessage($content)) {
+                return null;
+            }
+
+            $expected = $this->findExpectedPayment(
+                [['sender' => 'bot', 'content' => $content, 'metadata' => null]],
+                $receiver,
+                $extractItems ? $bot : null,
+                $matchAmount,
+                $tolerance,
+            );
+
+            if ($expected !== null) {
+                $expected['message_id'] = $row->id;
+
+                return $expected;
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * แปลงผล parse (จาก parsePaymentData/parseConfirmData) เป็น expected shape:
      * normalize ชื่อ → LLM fallback ชั้น 2 (ใต้ flag) → ตัดของแถมราคา 0 ออกจาก summary.
      * $requireItems: confirm-path ต้องได้ items จริงเท่านั้น (คืน null ถ้าว่าง) —
@@ -298,7 +362,9 @@ class SlipVerificationService
             //   true/null (ไม่แน่ใจ/เรียกไม่ได้) = ถือเป็นสลิปอ่านไม่ได้ → alert แอดมิน (fail-safe)
             // ไม่มีออเดอร์ค้าง → เป็นรูปทั่วไป → พฤติกรรมเดิม (ไป vision, ไม่บันทึก)
             $configured = (string) ($bot->settings?->slip_receiver_account ?? '');
-            if ($this->findExpectedPayment($conversationHistory, $configured) !== null
+            if (($this->findExpectedPayment($conversationHistory, $configured) !== null
+                    || ($conversation !== null
+                        && $this->findCarriedOverPayment($bot, $conversation, null, false) !== null))
                 && ! $this->visionSaysNotSlip($isSlipCheck)) {
                 return $this->record($bot, $conversation, $message, $response->json(), new SlipVerificationResult(
                     isSlip: true, passed: false, failReason: 'unreadable',
@@ -357,11 +423,14 @@ class SlipVerificationService
 
         // เช็ค 3: ต้องมีออเดอร์ค้างชำระใน history
         // ด่าน 1 ข้อความสรุปยอด+เลขบัญชี (ใบที่ยอดตรงสลิปก่อน → ไม่เจอค่อยใบล่าสุด
-        // เพื่อให้ mismatch ยังรายงานยอดออเดอร์ล่าสุดได้) → ด่าน 2 ข้อความยืนยันขั้น 2
-        // (ยอดต้องตรง) → ด่าน 3 ให้ระบบสรุปออเดอร์เองจากบทสนทนา (เรียก LLM เฉพาะตอนสองด่านแรกพลาด)
+        // เพื่อให้ mismatch ยังรายงานยอดออเดอร์ล่าสุดได้) → ด่าน 2 ใบสรุปค้างข้ามคืน
+        // (หาจากตาราง messages ตรง ไม่สนการล้างบริบท/เพดานประวัติ — A7) → ด่าน 3
+        // ข้อความยืนยันขั้น 2 (ยอดต้องตรง) → ด่าน 4 ให้ระบบสรุปออเดอร์เองจากบทสนทนา
+        // (เรียก LLM เฉพาะตอนด่านก่อนหน้าพลาดหมด)
         $orderSource = 'summary';
         $tolerance = (float) ($bot->settings?->slip_amount_tolerance ?? 0);
         $expected = $this->findExpectedPayment($conversationHistory, $configured, $bot, $slipAmount, $tolerance)
+            ?? ($conversation !== null ? $this->findCarriedOverPayment($bot, $conversation, $slipAmount) : null)
             ?? $this->findExpectedPayment($conversationHistory, $configured, $bot);
         if ($expected === null) {
             $orderSource = 'confirm';
