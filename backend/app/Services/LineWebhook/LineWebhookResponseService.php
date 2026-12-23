@@ -12,6 +12,7 @@ use App\Services\Chat\ConversationContextService;
 use App\Services\LINEService;
 use App\Services\ModelCapabilityService;
 use App\Services\OpenRouterService;
+use App\Services\Payment\SlipReplyText;
 use App\Services\Payment\SlipVerificationResult;
 use App\Services\Payment\SlipVerificationService;
 use App\Services\Payment\TelegramAlertBotService;
@@ -589,12 +590,7 @@ class LineWebhookResponseService
             }
 
             if ($result->passed) {
-                $template = $settings->slip_success_message ?: self::SLIP_SUCCESS_TEMPLATE;
-                $text = str_replace(
-                    ['{amount}', '{order_summary}'],
-                    [number_format($result->amount ?? 0), $result->orderSummary ?? '-'],
-                    $template,
-                );
+                $text = app(SlipReplyText::class)->success($ctx->bot, $result->amount ?? 0, $result->orderSummary);
                 // ระบบสรุปออเดอร์เองจากบทสนทนา → แจ้งเจ้าของแบบเงียบ (ไม่มีปุ่ม) ให้รู้ว่าเกิดอะไรขึ้น
                 // (กฎ "เมื่อไหร่แจ้งเงียบ" อยู่ใน SlipVerificationService::notifyIfAutoReconstructed)
                 $this->slipVerification->notifyIfAutoReconstructed($ctx->bot, $ctx->conversation, $result);
@@ -609,7 +605,7 @@ class LineWebhookResponseService
                     )->delay(now()->addSeconds((int) ($delays[0] ?? 90)));
                 }
             } else {
-                $text = $settings->slip_fail_message ?: self::SLIP_FAIL_TEMPLATE;
+                $text = app(SlipReplyText::class)->fail($ctx->bot);
                 $this->slipVerification->notifyAdmin($ctx->bot, $ctx->conversation, $result);
             }
 

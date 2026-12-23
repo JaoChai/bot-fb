@@ -14,7 +14,6 @@ use App\Models\Order;
 use App\Models\SlipVerification;
 use App\Services\FlowPluginService;
 use App\Services\LINEService;
-use App\Services\LineWebhook\LineWebhookResponseService;
 use App\Services\PaymentFlexService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -33,6 +32,7 @@ class ManualPaymentConfirmService
         private readonly PaymentFlexService $paymentFlex,
         private readonly FlowPluginService $flowPlugin,
         private readonly SlipVerificationService $slipVerification,
+        private readonly SlipReplyText $replyText,
     ) {}
 
     /**
@@ -87,12 +87,7 @@ class ManualPaymentConfirmService
         }
 
         $summary = $expected['summary'] ?? '-';
-        $template = $bot->settings?->slip_success_message ?: LineWebhookResponseService::SLIP_SUCCESS_TEMPLATE;
-        $text = str_replace(
-            ['{amount}', '{order_summary}'],
-            [number_format($amount), $summary],
-            $template,
-        );
+        $text = $this->replyText->success($bot, $amount, $summary);
 
         // Atomic idempotency reservation: take a row lock on the conversation, re-run the
         // double-confirm guard, and insert the manual_confirmed slip row inside ONE
