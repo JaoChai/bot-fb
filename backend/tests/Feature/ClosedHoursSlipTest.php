@@ -25,8 +25,8 @@ use App\Services\Payment\ManualPaymentConfirmService;
 use App\Services\Payment\SlipRetryService;
 use App\Services\Payment\SlipVerificationService;
 use Carbon\CarbonImmutable;
-use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
@@ -733,40 +733,6 @@ class ClosedHoursSlipTest extends TestCase
         ]);
     }
 
-    public function test_failed_claim_alert_is_retried_by_next_message(): void
-    {
-        $this->applyScenario('outside_hours', $this->closedSlotsSettings());
-
-        // Telegram ล่มก่อน แล้วหาย — fake เดียวสลับผลตามสวิตช์ (fake ทับกันแล้วตัวแรกชนะ)
-        $telegramOk = false;
-        Http::fake([
-            'api.line.me/*' => Http::response(['ok' => true]),
-            'api.telegram.org/*' => function () use (&$telegramOk) {
-                return $telegramOk
-                    ? Http::response(['ok' => true])
-                    : Http::response(['ok' => false], 500);
-            },
-            'api.easyslip.com/*' => Http::response([], 500),
-            'openrouter.ai/*' => Http::response([], 500),
-        ]);
-
-        $this->runJob($this->textEvent('โอนแล้วครับ', 'U_closed_user', 'txt_f1', 'wh_txt_f1'));
-        $this->assertSame(0, $this->telegramClaimCardCount());
-        $first = Message::where('conversation_id', $this->conversation->id)
-            ->where('external_message_id', 'txt_f1')->first();
-        $this->assertFalse((bool) ($first->metadata['payment_claim']['sent'] ?? false),
-            'a failed alert must not be marked sent');
-
-        // Telegram หาย → ข้อความใหม่แจ้งได้อีก
-        $telegramOk = true;
-        $this->runJob($this->textEvent('โอนแล้วครับ', 'U_closed_user', 'txt_f2', 'wh_txt_f2'));
-        $this->assertSame(1, $this->telegramClaimCardCount(),
-            'the next message must retry the claim alert');
-        $second = Message::where('conversation_id', $this->conversation->id)
-            ->where('external_message_id', 'txt_f2')->first();
-        $this->assertTrue((bool) ($second->metadata['payment_claim']['sent'] ?? false));
-    }
-
     /**
      * @dataProvider handover_or_inactive_provider
      */
@@ -1038,6 +1004,188 @@ class ClosedHoursSlipTest extends TestCase
         Bus::assertNotDispatched(RetrySlipVerification::class);
         Http::assertSent(fn ($req) => str_contains($req->url(), 'api.telegram.org')
             && str_contains($req->url(), 'sendMessage'));
+    }
+
+    // -------------------------------------------------------------------------
+    // R1-2 — Telegram ล้มตอนแจ้ง "โอนแล้ว": คง alert=true แล้วให้คำสั่งตั้งเวลา
+    // ส่งการ์ดซ้ำทุก 5 นาทีจนสำเร็จ (ไม่ส่งข้อความปิดร้านซ้ำ ไม่เรียกโมเดล)
+    // -------------------------------------------------------------------------
+
+    public function test_failed_claim_alert_is_resent_by_scheduler_without_a_new_message(): void
+    {
+        $this->applyScenario('outside_hours', $this->closedSlotsSettings());
+
+        // รอบแรก Telegram ล้ม → การ์ด 0 แต่ claim ต้องยังค้าง (alert=true, sent=false)
+        $telegramOk = false;
+        Http::fake([
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.telegram.org/*' => function () use (&$telegramOk) {
+                return $telegramOk
+                    ? Http::response(['ok' => true])
+                    : Http::response(['ok' => false], 500);
+            },
+        ]);
+        $this->runJob($this->textEvent('โอนแล้วครับ', 'U_closed_user', 'txt_r1', 'wh_txt_r1'));
+
+        $first = Message::where('conversation_id', $this->conversation->id)
+            ->where('external_message_id', 'txt_r1')->first();
+        $this->assertTrue((bool) ($first->metadata['payment_claim']['alert'] ?? false),
+            'a failed send must keep the claim pending (alert=true)');
+        $this->assertFalse((bool) ($first->metadata['payment_claim']['sent'] ?? true));
+
+        $lineCountBefore = collect(Http::recorded())
+            ->filter(fn ($pair) => str_contains($pair[0]->url(), 'api.line.me'))->count();
+
+        // Telegram หาย → คำสั่งตั้งเวลาส่งซ้ำ 2 รอบ: การ์ด 1 ใบ ไม่เพิ่ม ไม่แตะ LINE
+        $telegramOk = true;
+        $this->artisan('payment:resend-claim-alerts')->assertExitCode(0);
+        $this->artisan('payment:resend-claim-alerts')->assertExitCode(0);
+
+        $this->assertSame(1, $this->telegramClaimCardCount(), 'the scheduler must resend the claim card once');
+        $this->assertTrue((bool) ($first->fresh()->metadata['payment_claim']['sent'] ?? false));
+        $lineCountAfter = collect(Http::recorded())
+            ->filter(fn ($pair) => str_contains($pair[0]->url(), 'api.line.me'))->count();
+        $this->assertSame($lineCountBefore, $lineCountAfter,
+            'the claim resend must not send any LINE message');
+    }
+
+    public function test_second_claim_adds_no_card_while_first_alert_is_pending(): void
+    {
+        $this->applyScenario('outside_hours', $this->closedSlotsSettings());
+
+        $telegramOk = false;
+        Http::fake([
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.telegram.org/*' => function () use (&$telegramOk) {
+                return $telegramOk
+                    ? Http::response(['ok' => true])
+                    : Http::response(['ok' => false], 500);
+            },
+        ]);
+
+        $this->runJob($this->textEvent('โอนแล้วครับพี่', 'U_closed_user', 'txt_p1', 'wh_txt_p1'));
+        $this->runJob($this->textEvent('โอนเงินแล้วนะครับ', 'U_closed_user', 'txt_p2', 'wh_txt_p2'));
+
+        $this->assertSame(0, $this->telegramClaimCardCount(),
+            'the second claim must add no card while the first alert is pending');
+
+        $telegramOk = true;
+        $this->artisan('payment:resend-claim-alerts')->assertExitCode(0);
+
+        $claimCards = collect(Http::recorded())
+            ->filter(fn ($pair) => str_contains($pair[0]->url(), 'api.telegram.org'))
+            ->filter(fn ($pair) => $pair[1]->successful())
+            ->filter(fn ($pair) => str_contains(
+                (string) json_encode($pair[0]->data(), JSON_UNESCAPED_UNICODE), 'ยังไม่ได้ตรวจเงิน'))
+            ->values();
+        $this->assertSame(1, $claimCards->count(), 'the scheduler must send exactly one card');
+        $this->assertStringContainsString(
+            'โอนแล้วครับพี่',
+            (string) json_encode($claimCards[0][0]->data(), JSON_UNESCAPED_UNICODE),
+            'the card must quote the first pending claim',
+        );
+    }
+
+    public function test_pending_claim_is_dropped_after_payment_is_confirmed(): void
+    {
+        $this->applyScenario('outside_hours', $this->closedSlotsSettings());
+
+        $telegramOk = false;
+        Http::fake([
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.telegram.org/*' => function () use (&$telegramOk) {
+                return $telegramOk
+                    ? Http::response(['ok' => true])
+                    : Http::response(['ok' => false], 500);
+            },
+        ]);
+        $this->runJob($this->textEvent('โอนแล้วครับ', 'U_closed_user', 'txt_d1', 'wh_txt_d1'));
+
+        $first = Message::where('conversation_id', $this->conversation->id)
+            ->where('external_message_id', 'txt_d1')->first();
+        $this->assertTrue((bool) ($first->metadata['payment_claim']['alert'] ?? false),
+            'the claim must stay pending while the alert keeps failing');
+
+        // เจ้าของยืนยันมือ = เงินเข้าจริง → คำสั่งต้องปล่อย claim ไม่ส่งการ์ด
+        Http::fake([
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.telegram.org/*' => Http::response(['ok' => true]),
+        ]);
+        app(ManualPaymentConfirmService::class)->confirm($this->bot->fresh(), $this->conversation->fresh(), null, 1);
+        $this->artisan('payment:resend-claim-alerts')->assertExitCode(0);
+
+        $this->assertSame(0, $this->telegramClaimCardCount(),
+            'a confirmed payment must drop the pending claim without sending');
+        $this->assertFalse((bool) ($first->fresh()->metadata['payment_claim']['alert'] ?? true));
+    }
+
+    public function test_claim_resend_is_scheduled_every_five_minutes(): void
+    {
+        $events = collect(app(Schedule::class)->events())
+            ->filter(fn ($event) => str_contains($event->command ?? '', 'payment:resend-claim-alerts'));
+
+        $this->assertSame(1, $events->count(), 'the resend command must be scheduled exactly once');
+        $event = $events->first();
+        $this->assertSame('*/5 * * * *', $event->expression);
+        $this->assertTrue($event->withoutOverlapping);
+        $this->assertTrue($event->runInBackground);
+    }
+
+    public function test_pending_claim_lock_blocks_concurrent_send(): void
+    {
+        $this->applyScenario('outside_hours', $this->closedSlotsSettings());
+        Http::fake([
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.telegram.org/*' => Http::response(['ok' => true]),
+        ]);
+        $this->runJob($this->textEvent('โอนแล้วครับ', 'U_closed_user', 'txt_l1', 'wh_txt_l1'));
+
+        $message = Message::where('conversation_id', $this->conversation->id)
+            ->where('external_message_id', 'txt_l1')->first();
+        $cardsAfterWebhook = $this->telegramClaimCardCount();
+        $this->assertSame(1, $cardsAfterWebhook, 'webhook sends the card once');
+
+        // ถือ lock ของข้อความนี้ไว้ (จำลอง webhook/scheduler กำลังส่ง) → คำสั่งต้องข้าม
+        $lock = Cache::store('database')->lock("payment-claim-alert:{$message->id}", 180);
+        $lock->acquire();
+
+        $this->artisan('payment:resend-claim-alerts')->assertExitCode(0);
+        $this->assertSame($cardsAfterWebhook, $this->telegramClaimCardCount(),
+            'a message held by another process must be skipped by the scheduler');
+
+        $lock->release();
+    }
+
+    public function test_pending_claim_lock_blocks_concurrent_send_before_card(): void
+    {
+        $this->applyScenario('outside_hours', $this->closedSlotsSettings());
+        $telegramOk = false;
+        Http::fake([
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.telegram.org/*' => function () use (&$telegramOk) {
+                return $telegramOk
+                    ? Http::response(['ok' => true])
+                    : Http::response(['ok' => false], 500);
+            },
+        ]);
+        $this->runJob($this->textEvent('โอนแล้วครับ', 'U_closed_user', 'txt_l2', 'wh_txt_l2'));
+
+        // alert ค้าง (ส่งไม่สำเร็จ) → จำลองคำสั่งถือ lock กำลังส่งการ์ด
+        $telegramOk = true;
+        $message = Message::where('conversation_id', $this->conversation->id)
+            ->where('external_message_id', 'txt_l2')->first();
+        $lock = Cache::store('database')->lock("payment-claim-alert:{$message->id}", 180);
+        $this->assertTrue($lock->get());
+
+        // webhook ส่ง event ซ้ำระหว่าง lock ถูกถือ → ต้องข้าม ไม่ส่งการ์ดซ้ำ
+        $this->runJob($this->textEvent('โอนแล้วครับ', 'U_closed_user', 'txt_l2', 'wh_txt_l2'));
+        $this->assertSame(0, $this->telegramClaimCardCount(),
+            'a redelivered event must not send a second card while the lock is held');
+
+        $lock->release();
+        $this->artisan('payment:resend-claim-alerts')->assertExitCode(0);
+        $this->assertSame(1, $this->telegramClaimCardCount(),
+            'after the lock releases, the scheduler sends exactly one card');
     }
 
     private function textEvent(string $text, string $userId = 'U_closed_user', string $messageId = 'txt_001', string $webhookId = 'wh_txt_001'): array

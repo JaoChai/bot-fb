@@ -12,6 +12,7 @@ use App\Services\AutoAssignmentService;
 use App\Services\LeadRecoveryService;
 use App\Services\LINEService;
 use App\Services\MessageAggregationService;
+use App\Services\Payment\PaymentClaimAlertService;
 use App\Services\Payment\PaymentClaimDetector;
 use App\Services\Payment\SlipVerificationService;
 use App\Services\ProfilePictureService;
@@ -439,8 +440,10 @@ class LineWebhookContextService
     }
 
     /**
-     * แจ้งทีม "ลูกค้าแจ้งว่าโอนแล้วตอนร้านปิด" หลัง commit — สำเร็จจด sent,
-     * ไม่สำเร็จปล่อย alert ให้ข้อความถัดไปลองใหม่ (A6)
+     * แจ้งทีม "ลูกค้าแจ้งว่าโอนแล้วตอนร้านปิด" หลัง commit — ส่งผ่าน
+     * PaymentClaimAlertService (ล็อกต่อข้อความ); ส่งไม่สำเร็จ = คง alert=true
+     * ให้คำสั่งตั้งเวลา payment:resend-claim-alerts ส่งซ้ำทุก 5 นาที (A6 รอบแก้ QA 1)
+     * การส่งการ์ดพังห้ามทำให้ข้อความปิดร้านไม่ออก — ห่อ try/catch ไว้
      */
     private function processClosedTextClaim(WebhookContext $ctx, ?Message $message): void
     {
@@ -453,31 +456,14 @@ class LineWebhookContextService
             return;
         }
 
-        $service = app(SlipVerificationService::class);
-        $metadata = $message->metadata ?? [];
-        // ไม่ส่ง extractItems — ทางนี้ห้ามเรียกโมเดล (แผน Task 4)
-        $expected = $service->findCarriedOverPayment($ctx->bot, $ctx->conversation, null, false);
-
-        if ($expected === null) {
-            $metadata['payment_claim']['alert'] = false;
-            $message->update(['metadata' => $metadata]);
-
-            return;
+        try {
+            app(PaymentClaimAlertService::class)->send($message);
+        } catch (\Throwable $e) {
+            Log::warning('Payment claim alert failed', [
+                'conversation_id' => $ctx->conversation?->id,
+                'error' => $e->getMessage(),
+            ]);
         }
-
-        $sent = $service->notifyPaymentClaim(
-            $ctx->bot,
-            $ctx->conversation,
-            (float) $expected['total'],
-            (string) $message->content,
-        );
-
-        if ($sent) {
-            $metadata['payment_claim']['sent'] = true;
-        } else {
-            $metadata['payment_claim']['alert'] = false;
-        }
-        $message->update(['metadata' => $metadata]);
     }
 
     // -------------------------------------------------------------------------
