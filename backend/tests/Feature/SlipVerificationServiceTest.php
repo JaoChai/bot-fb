@@ -127,7 +127,7 @@ class SlipVerificationServiceTest extends TestCase
         $this->assertSame('duplicate', $result->failReason);
     }
 
-    public function test_easyslip_passes_after_manual_confirm_and_lets_owner_decide(): void
+    public function test_easyslip_after_unacknowledged_manual_confirm_returns_no_pending_order(): void
     {
         // เจ้าของกดยืนยันเงินเองไปแล้ว (manual_confirmed) แต่ยังไม่มีข้อความ
         // "เงินเข้าแล้ว" รองรับ (job ค้างกลางทาง) — รอบแก้ QA 1 (A8) ตัดสิน:
