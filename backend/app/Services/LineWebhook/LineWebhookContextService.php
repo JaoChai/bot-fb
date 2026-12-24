@@ -12,6 +12,7 @@ use App\Services\AutoAssignmentService;
 use App\Services\LeadRecoveryService;
 use App\Services\LINEService;
 use App\Services\MessageAggregationService;
+use App\Services\Payment\PaymentClaimDetector;
 use App\Services\Payment\SlipVerificationService;
 use App\Services\ProfilePictureService;
 use App\Services\RateLimitService;
@@ -257,7 +258,9 @@ class LineWebhookContextService
             }
 
             // --- Closed-hours text (A5/A6): save + stats, no counters/aggregation/AI reply.
-            // Payment claim stored here (room is locked); the alert fires post-commit below.
+            // payment_claim เฉพาะคำแจ้งโอนจริง (PaymentClaimDetector — ไม่เรียก AI):
+            // alert=true เมื่อเปิดตรวจสลิป + มีใบสรุปค้างที่ยังไม่เคยแจ้ง, อย่างอื่น alert=false
+            // (Task 5 ยังใช้งดตามลูกค้า) แจ้งทีมทำหลัง commit ด้านล่าง
             if ($outsideHours && ! $isImage) {
                 $this->updateStatsForUserMessageOnly($ctx, $conversation, $userMessage->id);
                 if ($isNewConversation) {
@@ -266,24 +269,22 @@ class LineWebhookContextService
                     ]);
                 }
 
-                $summaryId = app(SlipVerificationService::class)
-                    ->findCarriedOverPayment($ctx->bot, $conversation, null, false)['message_id'] ?? null;
-                if ($summaryId !== null && ($ctx->bot->settings?->slip_verification_enabled ?? false)) {
-                    // เก็บเป็น string — JSON text ทั้ง PostgreSQL และ SQLite เทียบกันได้ข้ามดรายเวอร์
-                    $alreadyAlerted = Message::where('conversation_id', $conversation->id)
+                if (app(PaymentClaimDetector::class)->claims((string) ($messageData['text'] ?? ''))) {
+                    $summaryId = app(SlipVerificationService::class)
+                        ->findCarriedOverPayment($ctx->bot, $conversation, null, false)['message_id'] ?? null;
+                    $slipEnabled = ($ctx->bot->settings?->slip_verification_enabled ?? false);
+                    $alreadyAlerted = $summaryId !== null && Message::where('conversation_id', $conversation->id)
                         ->where('metadata->payment_claim->summary_id', (string) $summaryId)
                         ->where('metadata->payment_claim->alert', true)
                         ->where('id', '!=', $userMessage->id)
                         ->exists();
-                    if (! $alreadyAlerted) {
-                        $claimMetadata = $userMessage->metadata ?? [];
-                        $claimMetadata['payment_claim'] = [
-                            'summary_id' => (string) $summaryId,
-                            'alert' => true,
-                            'sent' => false,
-                        ];
-                        $userMessage->update(['metadata' => $claimMetadata]);
-                    }
+                    $claimMetadata = $userMessage->metadata ?? [];
+                    $claimMetadata['payment_claim'] = [
+                        'summary_id' => $summaryId !== null ? (string) $summaryId : null,
+                        'alert' => $summaryId !== null && $slipEnabled && ! $alreadyAlerted,
+                        'sent' => false,
+                    ];
+                    $userMessage->update(['metadata' => $claimMetadata]);
                 }
 
                 return;
@@ -454,7 +455,8 @@ class LineWebhookContextService
 
         $service = app(SlipVerificationService::class);
         $metadata = $message->metadata ?? [];
-        $expected = $service->findCarriedOverPayment($ctx->bot, $ctx->conversation);
+        // ไม่ส่ง extractItems — ทางนี้ห้ามเรียกโมเดล (แผน Task 4)
+        $expected = $service->findCarriedOverPayment($ctx->bot, $ctx->conversation, null, false);
 
         if ($expected === null) {
             $metadata['payment_claim']['alert'] = false;

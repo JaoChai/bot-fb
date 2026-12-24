@@ -19,10 +19,14 @@ use App\Models\Order;
 use App\Models\ProductStock;
 use App\Models\SlipVerification;
 use App\Models\User;
+use App\Services\FollowUp\FollowUpEligibility;
+use App\Services\FollowUp\FollowUpSalesProjector;
 use App\Services\Payment\SlipVerificationService;
+use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
@@ -138,6 +142,13 @@ class ClosedHoursSlipTest extends TestCase
         $this->assertSame(0, Message::where('conversation_id', $this->conversation->id)
             ->where('sender', 'bot')
             ->where('content', 'like', '%ส่งบัญชี%')->count(), 'goods must not leave on their own');
+
+        // มีผลสลิปแล้ว: ข้อความปิดร้าน/วันหยุดต่อท้ายด้วย push (reply token ใช้ไปกับผลสลิปแล้ว)
+        // needle ตามซีนาริโอ: วันหยุด = ข้อความวันหยุด, นอกเวลา/วันปิด = offline_message
+        $noticeNeedle = trim(json_encode($scenario === 'holiday' ? 'ทีมงานพักผ่อนครับ' : 'ปิดทำการ'), '"');
+        Http::assertSent(fn ($req) => str_contains($req->url(), 'api.line.me')
+            && str_contains($req->url(), '/bot/message/push')
+            && str_contains($req->body(), $noticeNeedle));
     }
 
     public function test_same_slip_twice_while_closed_creates_one_order(): void
@@ -553,6 +564,247 @@ class ClosedHoursSlipTest extends TestCase
             ->where('external_message_id', 'txt_g1')->first();
         $this->assertArrayNotHasKey('payment_claim', $message->metadata ?? [],
             'handover/inactive rooms must not raise payment claims');
+    }
+
+    // -------------------------------------------------------------------------
+    // รีวิว PM 24 ธ.ค. — detector ต้องถูกเรียกจริงทางข้อความ, ไม่เรียก AI,
+    // ข้อความปิดร้านใช้ reply (ฟรี) เมื่อยังไม่มีคำตอบ, catch ติด payment_claim (A10)
+    // -------------------------------------------------------------------------
+
+    /**
+     * มีใบสรุปค้างแต่พิมพ์ข้อความทั่วไป/คำถาม/คำปฏิเสธ → ไม่มีการ์ด ไม่มี payment_claim
+     *
+     * @dataProvider non_claim_texts_provider
+     */
+    #[DataProvider('non_claim_texts_provider')]
+    public function test_non_claim_texts_get_no_card_and_no_claim(string $text): void
+    {
+        $this->applyScenario('outside_hours', $this->closedSlotsSettings());
+        Http::fake([
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.telegram.org/*' => Http::response(['ok' => true]),
+        ]);
+
+        $this->runJob($this->textEvent($text, 'U_closed_user', 'txt_nc1', 'wh_txt_nc1'));
+
+        $this->assertSame(0, $this->telegramClaimCardCount(), "no claim card for [{$text}]");
+        $message = Message::where('conversation_id', $this->conversation->id)
+            ->where('external_message_id', 'txt_nc1')->first();
+        $this->assertArrayNotHasKey('payment_claim', $message->metadata ?? [],
+            "no payment_claim for [{$text}]");
+    }
+
+    public static function non_claim_texts_provider(): array
+    {
+        return [
+            'question' => ['ราคาเท่าไหร่ครับ'],
+            'denial' => ['ยังไม่ได้โอนครับ'],
+            'thanks' => ['ขอบคุณครับ'],
+        ];
+    }
+
+    public function test_ordinary_text_first_then_claim_quotes_the_claim(): void
+    {
+        $this->applyScenario('outside_hours', $this->closedSlotsSettings());
+        Http::fake([
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.telegram.org/*' => Http::response(['ok' => true]),
+        ]);
+
+        $this->runJob($this->textEvent('ขอบคุณครับ', 'U_closed_user', 'txt_o1', 'wh_txt_o1'));
+        $this->runJob($this->textEvent('โอนแล้วครับ', 'U_closed_user', 'txt_o2', 'wh_txt_o2'));
+
+        $claimCards = collect(Http::recorded())
+            ->filter(fn ($pair) => str_contains($pair[0]->url(), 'api.telegram.org'))
+            ->filter(fn ($pair) => $pair[1]->successful())
+            ->filter(fn ($pair) => str_contains(
+                (string) json_encode($pair[0]->data(), JSON_UNESCAPED_UNICODE), 'ยังไม่ได้ตรวจเงิน'))
+            ->values();
+        $this->assertSame(1, $claimCards->count(), 'exactly one claim card');
+        $this->assertStringContainsString(
+            'โอนแล้วครับ',
+            (string) json_encode($claimCards[0][0]->data(), JSON_UNESCAPED_UNICODE),
+            'the card must quote the actual claim message',
+        );
+    }
+
+    public function test_claim_without_summary_stores_silent_claim(): void
+    {
+        $this->applyScenario('outside_hours', $this->closedSlotsSettings());
+        Http::fake([
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.telegram.org/*' => Http::response(['ok' => true]),
+        ]);
+
+        // ลูกค้าใหม่ ไม่มีใบสรุปค้าง → ไม่มีการ์ด แต่เก็บ payment_claim alert=false
+        // (Task 5 ยังใช้งดตามลูกค้าคนนี้)
+        $this->runJob($this->textEvent('โอนแล้วครับ', 'U_silent_claim', 'txt_ns1', 'wh_txt_ns1'));
+
+        $this->assertSame(0, $this->telegramClaimCardCount());
+        $message = Message::where('external_message_id', 'txt_ns1')->first();
+        $this->assertArrayHasKey('payment_claim', $message->metadata ?? [],
+            'a real claim must be recorded even without a pending summary');
+        $this->assertFalse((bool) ($message->metadata['payment_claim']['alert'] ?? true));
+    }
+
+    public function test_follow_up_skips_claimer_but_keeps_ordinary_texter(): void
+    {
+        $this->applyScenario('outside_hours', $this->closedSlotsSettings());
+        config([
+            'customer_follow_up.bot_ids' => [$this->bot->id],
+            'customer_follow_up.admin_web_url' => 'https://admin.example.test',
+            'services.telegram_alert.secret' => 'webhook-secret-test',
+        ]);
+        DB::table('bot_settings')->where('bot_id', $this->bot->id)->update([
+            'follow_up_enabled' => true,
+            'follow_up_mode' => 'approve',
+            'follow_up_activation_message_id' => 1,
+            'follow_up_activated_at' => '2026-12-01 10:00:00',
+        ]);
+        Http::fake([
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.telegram.org/*' => Http::response(['ok' => true]),
+            'api.easyslip.com/*' => Http::response([], 500),
+            'openrouter.ai/*' => Http::response([], 500),
+        ]);
+
+        // สองห้อง ต่างลูกค้า มีใบสรุปค้างเหมือนกัน + ≥2 ข้อความลูกค้า
+        $rooms = [];
+        foreach (['U_follow_claim', 'U_follow_normal'] as $userId) {
+            $profile = CustomerProfile::factory()->create(['external_id' => $userId, 'channel_type' => 'line']);
+            $room = Conversation::factory()->create([
+                'bot_id' => $this->bot->id,
+                'customer_profile_id' => $profile->id,
+                'external_customer_id' => $userId,
+                'channel_type' => 'line',
+                'status' => 'active',
+                'is_handover' => false,
+                'last_message_at' => '2026-12-22 21:00:00',
+            ]);
+            $summary = $room->messages()->create([
+                'sender' => 'bot', 'type' => 'text',
+                'content' => "สรุปรายการ\n1. Nolimit ส่วนตัว = 1,500 บาท\nรวมยอดโอน: 1,500 บาท\nโอนเข้าบัญชี 223-3-24880-3",
+            ]);
+            $summary->forceFill(['created_at' => '2026-12-22 20:30:00'])->save();
+            $greeting = $room->messages()->create(['sender' => 'user', 'type' => 'text', 'content' => 'สนใจครับ']);
+            $greeting->forceFill(['created_at' => '2026-12-22 21:00:00'])->save();
+            $rooms[$userId] = $room->fresh();
+        }
+
+        // กลางคืน (ปิดร้าน 23:30): ห้อง A แจ้งโอน / ห้อง B ถามราคา — ผ่าน job จริง
+        Carbon::setTestNow('2026-12-22 23:30:00');
+        $this->runJob($this->textEvent('โอนแล้วครับ', 'U_follow_claim', 'txt_fc', 'wh_txt_fc'));
+        $this->runJob($this->textEvent('ราคาเท่าไหร่ครับ', 'U_follow_normal', 'txt_fn', 'wh_txt_fn'));
+
+        // เช้าถัดมา (เวลาส่งตามลูกค้า): ประตู step 1 อ่านผลจาก job จริง
+        $now = CarbonImmutable::parse('2026-12-23 09:00:00', 'Asia/Bangkok');
+        $claimRoomExcluded = null;
+        $normalRoomKept = null;
+        foreach ($rooms as $userId => $room) {
+            $room->refresh();
+            FollowUpSalesProjector::refresh($room, $now);
+            $passes = FollowUpEligibility::query($this->bot->fresh(), $now)
+                ->where('conversations.id', $room->id)
+                ->exists();
+            if ($userId === 'U_follow_claim') {
+                $claimRoomExcluded = ! $passes;
+            } else {
+                $normalRoomKept = $passes;
+            }
+        }
+
+        $this->assertTrue($claimRoomExcluded, 'the claiming customer must not be followed up');
+        $this->assertTrue($normalRoomKept,
+            'the ordinary texter with a pending summary must still be follow-up-able');
+    }
+
+    public function test_claim_path_never_calls_openrouter(): void
+    {
+        $this->applyScenario('outside_hours', $this->closedSlotsSettings());
+        config(['delivery.llm_item_fallback_enabled' => true, 'services.openrouter.api_key' => 'dummy-key']);
+        Http::fake([
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.telegram.org/*' => Http::response(['ok' => true]),
+            'openrouter.ai/*' => Http::response([], 500),
+        ]);
+
+        $this->runJob($this->textEvent('โอนแล้วครับ', 'U_closed_user', 'txt_or1', 'wh_txt_or1'));
+
+        Http::assertNotSent(fn ($req) => str_contains($req->url(), 'openrouter.ai'),
+            'the claim path must never call the model even with the LLM fallback switch on');
+    }
+
+    public function test_ordinary_closed_image_notice_uses_reply_not_push(): void
+    {
+        $this->applyScenario('outside_hours', $this->closedSlotsSettings());
+        config(['services.openrouter.api_key' => 'dummy-key', 'rag.vip.enabled' => false]);
+        Http::fake([
+            'api-data.line.me/*' => Http::response('fake-image-bytes', 200),
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.easyslip.com/*' => Http::response(
+                ['success' => false, 'error' => ['code' => 'INVALID_SLIP_IMAGE', 'message' => 'unreadable']], 400
+            ),
+            'openrouter.ai/*' => Http::response([
+                'choices' => [['message' => ['content' => '{"is_slip": false, "reply": ""}']]],
+            ]),
+        ]);
+
+        $this->runJob($this->imageEvent());
+
+        $offlineNeedle = trim(json_encode('ปิดทำการ'), '"');
+        Http::assertSent(fn ($req) => str_contains($req->url(), 'api.line.me')
+            && str_contains($req->url(), '/bot/message/reply')
+            && str_contains($req->body(), $offlineNeedle));
+        Http::assertNotSent(fn ($req) => str_contains($req->url(), '/bot/message/push'),
+            'the notice with an unused reply token must use the free reply endpoint');
+    }
+
+    public function test_verification_crash_gets_notice_and_payment_claim(): void
+    {
+        $this->applyScenario('outside_hours', $this->closedSlotsSettings());
+        $mock = Mockery::mock(SlipVerificationService::class);
+        $mock->shouldReceive('verify')->andThrow(new RuntimeException('verification crashed'));
+        $mock->shouldReceive('notifyAdmin')->once();
+        $this->app->instance(SlipVerificationService::class, $mock);
+        Http::fake([
+            'api-data.line.me/*' => Http::response('fake-image-bytes', 200),
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.easyslip.com/*' => Http::response([], 500),
+            'api.telegram.org/*' => Http::response(['ok' => true]),
+            'openrouter.ai/*' => Http::response([], 500),
+        ]);
+
+        $this->runJob($this->imageEvent());
+
+        $lineBodies = $this->lineBodies();
+        $this->assertTrue(collect($lineBodies)->contains(fn ($b) => str_contains($b, 'ปิดทำการ')),
+            'customer still gets the closed-hours notice');
+        $image = Message::where('conversation_id', $this->conversation->id)
+            ->where('external_message_id', 'img_closed_001')->first();
+        $this->assertArrayHasKey('payment_claim', $image->metadata ?? [],
+            'a crashed-verification slip image must carry payment_claim (A10: no follow-up)');
+    }
+
+    public function test_closed_pending_without_retry_alerts_once(): void
+    {
+        Bus::fake([RetrySlipVerification::class]);
+        $this->applyScenario('outside_hours', $this->closedSlotsSettings());
+        config(['delivery.pending_retry.enabled' => false]);
+        Http::fake([
+            'api-data.line.me/*' => Http::response('fake-image-bytes', 200),
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.easyslip.com/*' => Http::response(
+                ['success' => false, 'error' => ['code' => 'SLIP_PENDING', 'message' => 'pending']], 404
+            ),
+            'api.telegram.org/*' => Http::response(['ok' => true]),
+            'openrouter.ai/*' => Http::response([], 500),
+        ]);
+
+        $this->runJob($this->imageEvent());
+
+        Bus::assertNotDispatched(RetrySlipVerification::class);
+        Http::assertSent(fn ($req) => str_contains($req->url(), 'api.telegram.org')
+            && str_contains($req->url(), 'sendMessage'));
     }
 
     private function textEvent(string $text, string $userId = 'U_closed_user', string $messageId = 'txt_001', string $webhookId = 'wh_txt_001'): array

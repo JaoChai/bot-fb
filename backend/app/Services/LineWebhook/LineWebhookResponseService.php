@@ -767,6 +767,8 @@ class LineWebhookResponseService
                 $this->slipVerification->notifyAdmin($ctx->bot, $ctx->conversation, new SlipVerificationResult(
                     isSlip: true, passed: false, failReason: 'interrupted',
                 ));
+                // ติด payment_claim ให้รูป — ระบบตามลูกค้าต้องไม่ถาม "ยังสนใจไหม" (A10)
+                $this->markClosedPaymentClaim($ctx);
 
                 return true; // ไม่ตอบลูกค้า ลูกค้าได้ข้อความปิดร้านจาก Stage 4
             }

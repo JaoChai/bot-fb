@@ -55,8 +55,9 @@ class LineWebhookOutputService
             }
 
             // ร้านปิด: ไม่มีคำตอบสลิป (รูปธรรมดา / ตรวจพัง / ปิดตรวจ) — ข้อความปิดร้านยังต้องไปหาลูกค้า
+            // ยังไม่ได้ตอบอะไร → ใช้ reply (ฟรี) ตามแผน
             if ($closedHours !== null && $conv) {
-                $this->sendClosedNotice($ctx, $closedHours);
+                $this->sendClosedNotice($ctx, $closedHours, $ctx->replyToken());
             }
 
             return;
