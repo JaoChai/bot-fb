@@ -494,6 +494,60 @@ class ClosedHoursSlipTest extends TestCase
             'customer must receive the fail text');
     }
 
+    /**
+     * R3-2: ปลั๊กอินตั้ง keyword แบบจริง (trigger_keywords = คำยืนยันชำระเงิน) — สลิปใหม่
+     * ที่ไม่ผ่านจับคู่ (ใบจ่ายแล้วไม่มีข้อความสำเร็จ) ส่งคำตอบไม่มีคำใน keywords
+     * → ตัดที่ keyword filter ก่อนเรียก AI → ไม่มีคำขอ AI, Order/จองคงเดิม ไม่ซ้ำ
+     *
+     * @dataProvider orphan_webhook_provider
+     *
+     * @param  array<string, mixed>  $settings
+     */
+    #[DataProvider('orphan_webhook_provider')]
+    public function test_real_keyword_plugin_cuts_ai_for_failed_slip_and_keeps_one_order(string $scenario, array $settings): void
+    {
+        $this->applyScenario($scenario, $settings);
+
+        // ปลั๊กอินแบบจริง: telegram + AI evaluator + trigger_keywords (Task 0b)
+        $plugin = FlowPlugin::query()->firstOrFail();
+        $config = $plugin->config;
+        $config['trigger_keywords'] = ['[ยืนยันชำระเงิน]'];
+        $plugin->update(['config' => $config]);
+
+        // ใบจ่ายแล้วแต่ไม่มีข้อความสำเร็จ (A8) + Order 1 + จอง 1 อยู่ก่อนแล้ว
+        $orphanRowId = $this->addOrphanPaidRow(now()->subMinutes(5)->format('Y-m-d H:i:s'));
+        Order::factory()->create([
+            'bot_id' => $this->bot->id,
+            'conversation_id' => $this->conversation->id,
+            'total_amount' => 1500,
+        ]);
+        AccountDelivery::create([
+            'bot_id' => $this->bot->id, 'conversation_id' => $this->conversation->id,
+            'slip_verification_id' => $orphanRowId,
+            'status' => AccountDelivery::STATUS_RESERVED, 'amount' => 1500,
+        ]);
+
+        // AI จำลองตอบ triggered=true — ถ้าเส้นทางถึง AI จริงต้องสร้างออเดอร์ซ้ำทันที
+        config(['services.openrouter.api_key' => 'dummy-key', 'rag.vip.enabled' => false]);
+        $this->bot->update(['utility_model' => 'dummy/model']);
+        $this->fakeOrphanEasySlipSuccess('TR-R3-KEYWORD');
+
+        $this->runJob($this->imageEvent());
+
+        $this->assertSame(1, SlipVerification::where('conversation_id', $this->conversation->id)
+            ->where('status', 'no_pending_order')->count(), 'new slip must end no_pending_order');
+        $this->assertSame(1, Order::where('conversation_id', $this->conversation->id)->count(),
+            'failed slip must not create a second order');
+        $this->assertSame(1, AccountDelivery::where('conversation_id', $this->conversation->id)
+            ->where('status', AccountDelivery::STATUS_RESERVED)->count(),
+            'failed slip must not reserve again');
+        // "ไม่มีคำขอ AI" = ไม่มีคำขอ chat (evaluator) — GET /v1/models เป็นการแก้ชื่อโมเดลปกติ ไม่ใช่คำขอ LLM
+        $aiCalls = collect(Http::recorded())
+            ->filter(fn ($pair) => str_contains($pair[0]->url(), 'chat/completions'))->count();
+        $this->assertSame(0, $aiCalls,
+            'keyword filter must cut before the AI call for a reply without the keyword');
+    }
+
     public function test_manual_confirm_recovers_orphan_payment_after_context_clear(): void
     {
         $this->applyScenario('outside_hours', $this->closedSlotsSettings());
