@@ -72,7 +72,7 @@ class ManualPaymentConfirmService
             $tolerance = (float) ($bot->settings?->slip_amount_tolerance ?? 0);
             $expected = $this->slipVerification->findExpectedPayment(
                 $history, $receiverAccount, $bot, $amountOverride, $tolerance,
-            ) ?? $this->slipVerification->findCarriedOverPayment($bot, $conversation, $amountOverride);
+            ) ?? $this->slipVerification->findCarriedOverPayment($bot, $conversation, $amountOverride, stopAtPaidRows: false);
         }
 
         $amount = $amountOverride ?? ($expected['total'] ?? null);

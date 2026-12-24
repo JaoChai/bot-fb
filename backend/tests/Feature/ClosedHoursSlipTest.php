@@ -21,11 +21,15 @@ use App\Models\SlipVerification;
 use App\Models\User;
 use App\Services\FollowUp\FollowUpEligibility;
 use App\Services\FollowUp\FollowUpSalesProjector;
+use App\Services\Payment\ManualPaymentConfirmService;
+use App\Services\Payment\SlipRetryService;
 use App\Services\Payment\SlipVerificationService;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
@@ -378,6 +382,235 @@ class ClosedHoursSlipTest extends TestCase
     public static function handover_or_inactive_provider(): array
     {
         return [['handover'], ['inactive']];
+    }
+
+    // -------------------------------------------------------------------------
+    // R1-1 — ใบที่จ่ายแล้วแต่ job ค้างกลางทาง (แถว passed/manual_confirmed ไม่มี
+    // ข้อความ "เงินเข้าแล้ว" รองรับ) ต้องไม่ถูกจับซ้ำจากประวัติ (A8)
+    // -------------------------------------------------------------------------
+
+    private function addOrphanPaidRow(string $createdAt, float $amount = 1500): int
+    {
+        $row = SlipVerification::create([
+            'bot_id' => $this->bot->id,
+            'conversation_id' => $this->conversation->id,
+            'message_id' => null,
+            'trans_ref' => null,
+            'amount' => $amount,
+            'receiver_account' => '223-3-24880-3',
+            'status' => 'passed',
+        ]);
+
+        // created_at ไม่อยู่ใน fillable — forceFill เพื่อย้อนเวลา
+        $row->forceFill(['created_at' => $createdAt, 'updated_at' => $createdAt])->save();
+        $row->refresh();
+
+        return $row->id;
+    }
+
+    private function fakeOrphanEasySlipSuccess(string $transRef, float $amount = 1500): void
+    {
+        Http::fake([
+            'api-data.line.me/*' => Http::response('fake-image-bytes', 200),
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.telegram.org/*' => Http::response(['ok' => true]),
+            'openrouter.ai/*' => Http::response([
+                'choices' => [['message' => ['content' => '{"triggered": true, "variables": {"amount": "1,500"}}']]],
+            ]),
+            'api.easyslip.com/*' => Http::response([
+                'success' => true,
+                'data' => [
+                    'amountInSlip' => $amount,
+                    'rawSlip' => [
+                        'transRef' => $transRef,
+                        'amount' => ['amount' => $amount],
+                        'receiver' => ['bank' => ['id' => '004'], 'account' => ['bank' => ['account' => 'xxx-x-x4880-x']]],
+                    ],
+                ],
+                'message' => 'success',
+            ]),
+        ]);
+    }
+
+    /**
+     * ใบสรุป + แถว passed ไม่มีข้อความ "เงินเข้าแล้ว" รองรับ → สลิปใบที่สอง (ธุรกรรมใหม่)
+     * ยอดเท่ากันต้องไม่ผ่านซ้ำ: แถวใหม่ no_pending_order, Order 0, จอง 0, มีการ์ดทีม
+     *
+     * @dataProvider orphan_webhook_provider
+     *
+     * @param  array<string, mixed>  $settings
+     */
+    #[DataProvider('orphan_webhook_provider')]
+    public function test_orphan_paid_summary_is_not_rematched_by_webhook(string $scenario, array $settings): void
+    {
+        $this->applyScenario($scenario, $settings);
+        $this->addOrphanPaidRow(now()->subMinutes(5)->format('Y-m-d H:i:s'));
+        $this->fakeOrphanEasySlipSuccess('TR-ORPHAN-WEB');
+
+        $this->runJob($this->imageEvent());
+
+        $this->assertSame(1, $this->easyslipRequestCount(), 'exactly one EasySlip call');
+        $this->assertSame(1, SlipVerification::where('conversation_id', $this->conversation->id)
+            ->where('status', 'passed')->count(), 'only the orphan passed row remains');
+        $this->assertSame(1, SlipVerification::where('conversation_id', $this->conversation->id)
+            ->where('status', 'no_pending_order')->count(), 'second slip must end no_pending_order');
+        $this->assertSame(0, Order::where('conversation_id', $this->conversation->id)->count(),
+            'orphan paid summary must not create a second order');
+        $this->assertSame(0, AccountDelivery::where('conversation_id', $this->conversation->id)->count(),
+            'orphan paid summary must not reserve stock again');
+        Http::assertSent(fn ($req) => str_contains($req->url(), 'api.telegram.org'));
+    }
+
+    public static function orphan_webhook_provider(): array
+    {
+        return [
+            'open_hours' => ['open_hours', []],
+            'closed' => ['outside_hours', []],
+        ];
+    }
+
+    public function test_orphan_paid_summary_is_not_rematched_by_retry(): void
+    {
+        $this->applyScenario('outside_hours', $this->closedSlotsSettings());
+        $image = $this->conversation->messages()->create([
+            'sender' => 'user', 'type' => 'image', 'content' => '[รูปภาพ]',
+            'media_url' => 'https://pub-xxx.r2.dev/line/26/retry-slip.jpg',
+        ]);
+        $this->addOrphanPaidRow(now()->subMinutes(5)->format('Y-m-d H:i:s'));
+        $this->fakeOrphanEasySlipSuccess('TR-ORPHAN-RETRY');
+
+        app(SlipRetryService::class)->retry($this->bot->fresh(), $this->conversation->fresh(), $image, $image->media_url, 1);
+
+        $this->assertSame(1, SlipVerification::where('conversation_id', $this->conversation->id)
+            ->where('status', 'passed')->count(), 'only the orphan passed row remains');
+        $this->assertSame(1, SlipVerification::where('conversation_id', $this->conversation->id)
+            ->where('status', 'no_pending_order')->count(), 'retry must end no_pending_order');
+        $this->assertSame(0, Order::where('conversation_id', $this->conversation->id)->count());
+        $this->assertSame(0, AccountDelivery::where('conversation_id', $this->conversation->id)->count());
+        $lineBodies = $this->lineBodies();
+        $this->assertTrue(collect($lineBodies)->contains(fn ($b) => str_contains($b, 'ร้านปิดทำการ')),
+            'customer must receive the fail text');
+    }
+
+    public function test_manual_confirm_recovers_orphan_payment_after_context_clear(): void
+    {
+        $this->applyScenario('outside_hours', $this->closedSlotsSettings());
+        $this->addOrphanPaidRow(now()->subSeconds(180)->format('Y-m-d H:i:s'));
+        $this->conversation->update(['context_cleared_at' => now()]);
+        $this->conversation->refresh();
+
+        // เจ้าของกดยืนยันมือ = ด่านคน → กู้ใบค้างกลางทางได้ (evaluator ยังทำงานตามปกติ)
+        config(['services.openrouter.api_key' => 'dummy-key', 'rag.vip.enabled' => false]);
+        $this->bot->update(['utility_model' => 'dummy/model']);
+        Http::fake([
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.telegram.org/*' => Http::response(['ok' => true]),
+            'openrouter.ai/*' => Http::response([
+                'choices' => [['message' => ['content' => '{"triggered": true, "variables": {"amount": "1,100"}}']]],
+            ]),
+        ]);
+
+        app(ManualPaymentConfirmService::class)->confirm($this->bot->fresh(), $this->conversation->fresh(), null, 1);
+
+        $this->assertSame(1, Order::where('conversation_id', $this->conversation->id)->count(),
+            'manual confirm must recover the orphan payment');
+        $this->assertSame(1, AccountDelivery::where('conversation_id', $this->conversation->id)
+            ->where('status', AccountDelivery::STATUS_RESERVED)->count());
+
+        // รูปใบที่สอง (ธุรกรรมใหม่ ยอดเท่ากัน): no_pending_order + evaluator ตัดสินไม่ trigger
+        $this->fakeOrphanEasySlipSuccess('TR-ORPHAN-AFTER-CONFIRM');
+        Http::fake([
+            'api-data.line.me/*' => Http::response('fake-image-bytes', 200),
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.telegram.org/*' => Http::response(['ok' => true]),
+            'api.easyslip.com/*' => Http::response([
+                'success' => true,
+                'data' => [
+                    'amountInSlip' => 1500,
+                    'rawSlip' => [
+                        'transRef' => 'TR-ORPHAN-AFTER-CONFIRM',
+                        'amount' => ['amount' => 1500],
+                        'receiver' => ['bank' => ['id' => '004'], 'account' => ['bank' => ['account' => 'xxx-x-x4880-x']]],
+                    ],
+                ],
+                'message' => 'success',
+            ]),
+            'openrouter.ai/*' => Http::response([
+                'choices' => [['message' => ['content' => '{"triggered": false, "variables": {}}']]],
+            ]),
+        ]);
+        $this->runJob($this->imageEvent());
+
+        $this->assertSame(1, Order::where('conversation_id', $this->conversation->id)->count(),
+            'second image must not create another order');
+        $this->assertSame(1, AccountDelivery::where('conversation_id', $this->conversation->id)
+            ->where('status', AccountDelivery::STATUS_RESERVED)->count(),
+            'second image must not reserve again');
+    }
+
+    public function test_manual_confirm_recovers_orphan_payment_once(): void
+    {
+        $this->applyScenario('open_hours', []);
+        $this->addOrphanPaidRow(now()->subSeconds(180)->format('Y-m-d H:i:s'));
+        config(['services.openrouter.api_key' => 'dummy-key', 'rag.vip.enabled' => false]);
+        $this->bot->update(['utility_model' => 'dummy/model']);
+        Http::fake([
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.telegram.org/*' => Http::response(['ok' => true]),
+            'openrouter.ai/*' => Http::response([
+                'choices' => [['message' => ['content' => '{"triggered": true, "variables": {"amount": "1,100"}}']]],
+            ]),
+        ]);
+
+        app(ManualPaymentConfirmService::class)->confirm($this->bot->fresh(), $this->conversation->fresh(), null, 1);
+        $this->fakeOrphanEasySlipSuccess('TR-ORPHAN-ONCE');
+        Http::fake([
+            'api-data.line.me/*' => Http::response('fake-image-bytes', 200),
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.telegram.org/*' => Http::response(['ok' => true]),
+            'api.easyslip.com/*' => Http::response([
+                'success' => true,
+                'data' => [
+                    'amountInSlip' => 1500,
+                    'rawSlip' => [
+                        'transRef' => 'TR-ORPHAN-ONCE',
+                        'amount' => ['amount' => 1500],
+                        'receiver' => ['bank' => ['id' => '004'], 'account' => ['bank' => ['account' => 'xxx-x-x4880-x']]],
+                    ],
+                ],
+                'message' => 'success',
+            ]),
+            'openrouter.ai/*' => Http::response([
+                'choices' => [['message' => ['content' => '{"triggered": false, "variables": {}}']]],
+            ]),
+        ]);
+        $this->runJob($this->imageEvent());
+
+        $this->assertSame(1, Order::where('conversation_id', $this->conversation->id)->count());
+        $this->assertSame(1, AccountDelivery::where('conversation_id', $this->conversation->id)->count());
+    }
+
+    public function test_unreadable_second_image_after_orphan_payment_still_alerts(): void
+    {
+        $this->applyScenario('outside_hours', $this->closedSlotsSettings());
+        $this->addOrphanPaidRow(now()->subMinutes(5)->format('Y-m-d H:i:s'));
+        Http::fake([
+            'api-data.line.me/*' => Http::response('fake-image-bytes', 200),
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.easyslip.com/*' => Http::response(
+                ['success' => false, 'error' => ['code' => 'INVALID_SLIP_IMAGE', 'message' => 'unreadable']], 400
+            ),
+            // ตัวคัดยืนยันว่าเป็นสลิป (อ่านไม่ออก) → ต้องแจ้งทีมตามเดิม สาขา 400 ห้ามตัดประวัติ
+            'openrouter.ai/*' => Http::response([
+                'choices' => [['message' => ['content' => '{"is_slip": true, "reply": ""}']]],
+            ]),
+        ]);
+
+        $this->runJob($this->imageEvent());
+
+        $this->assertSame(1, SlipVerification::where('conversation_id', $this->conversation->id)
+            ->where('status', 'unreadable')->count(), 'unreadable second image must still be recorded');
+        Http::assertSent(fn ($req) => str_contains($req->url(), 'api.telegram.org'));
     }
 
     // -------------------------------------------------------------------------
@@ -847,6 +1080,18 @@ class ClosedHoursSlipTest extends TestCase
 
     private function applyScenario(string $scenario, array $settings): void
     {
+        if ($scenario === 'open_hours') {
+            // เวลาทำการปกติ (ไม่ freeze เวลา) — ใช้กับเทสต์ orphan ทางประวัติ
+            BotSetting::create([
+                'bot_id' => $this->bot->id,
+                'slip_verification_enabled' => true,
+                'slip_receiver_account' => '223-3-24880-3',
+                'response_hours_enabled' => false,
+            ]);
+
+            return;
+        }
+
         if ($scenario === 'outside_hours') {
             // อังคาร 23:30 — นอกช่วง 08:00-23:00 ทุกวันทำการ
             Carbon::setTestNow('2026-12-22 23:30:00');

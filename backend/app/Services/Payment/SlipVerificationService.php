@@ -6,6 +6,7 @@ use App\Models\Bot;
 use App\Models\Conversation;
 use App\Models\Message;
 use App\Models\SlipVerification;
+use Carbon\CarbonInterface;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
@@ -162,10 +163,12 @@ class SlipVerificationService
         Conversation $conversation,
         ?float $matchAmount = null,
         bool $extractItems = true,
+        bool $stopAtPaidRows = true,
     ): ?array {
-        $lastPaidAt = SlipVerification::where('conversation_id', $conversation->id)
-            ->whereIn('status', ['passed', 'manual_confirmed'])
-            ->max('created_at');
+        // stopAtPaidRows=true = ตัดที่แถวจ่ายล่าสุด "ที่ไม่มีข้อความเงินเข้าแล้ว รองรับ"
+        // (job ค้างกลางทาง) — กันใบที่จ่ายแล้วถูกจับซ้ำ (A8); false = ไม่ตัดด้วยแถวเลย
+        // (ยืนยันมือ: เจ้าของเป็นด่าน กู้ใบค้างกลางทางได้)
+        $paidAt = $stopAtPaidRows ? $this->unacknowledgedPaidAt($conversation) : null;
 
         $receiver = $bot->settings?->slip_receiver_account ?: null;
         $tolerance = (float) ($bot->settings?->slip_amount_tolerance ?? 0);
@@ -175,7 +178,7 @@ class SlipVerificationService
             ->where('sender', 'bot')
             ->where('type', 'text')
             ->where('created_at', '>=', $since)
-            ->when($lastPaidAt !== null, fn ($query) => $query->where('created_at', '>', $lastPaidAt))
+            ->when($paidAt !== null, fn ($query) => $query->where('created_at', '>', $paidAt))
             ->orderByDesc('created_at')
             ->orderByDesc('id')
             ->limit(200)
@@ -205,6 +208,51 @@ class SlipVerificationService
         }
 
         return null;
+    }
+
+    /**
+     * เวลาของแถวเงินเข้าล่าสุดที่ไม่มีข้อความ "เงินเข้าแล้ว" รองรับ (job ค้างกลางทาง);
+     * null = ไม่มีแถว หรือแถวล่าสุดถูกข้อความสำเร็จรองรับแล้ว (ปกติ)
+     */
+    private function unacknowledgedPaidAt(Conversation $conversation): ?CarbonInterface
+    {
+        $paidAt = SlipVerification::where('conversation_id', $conversation->id)
+            ->whereIn('status', ['passed', 'manual_confirmed'])
+            ->latest('created_at')->first()?->created_at;
+        if ($paidAt === null) {
+            return null;
+        }
+
+        $acknowledged = Message::where('conversation_id', $conversation->id)
+            ->where('sender', 'bot')->where('type', 'text')->where('created_at', '>=', $paidAt)
+            ->orderBy('created_at')->orderBy('id')->limit(20)->pluck('content')
+            ->contains(fn ($c) => $this->detector->isVerifySuccessMessage((string) $c));
+
+        return $acknowledged ? null : $paidAt;
+    }
+
+    /**
+     * ประวัติสำหรับจับคู่เงิน: ปกติคืนตัวเดิม; ค้างกลางทาง = อ่านใหม่เฉพาะหลังแถวที่จ่าย
+     * (กันใบสรุปก่อนหน้าที่จ่ายแล้วถูกหยิบขึ้นมาจับซ้ำ — A8, ครอบ confirm-message และ LLM)
+     *
+     * @param  array<int, array{sender: string, content: string, metadata: mixed}>  $history
+     * @return list<array{sender: string, content: string, metadata: mixed}>
+     */
+    private function matchingHistory(Conversation $conversation, array $history): array
+    {
+        $paidAt = $this->unacknowledgedPaidAt($conversation);
+        if ($paidAt === null) {
+            return $history;
+        }
+
+        return Message::where('conversation_id', $conversation->id)
+            ->whereIn('sender', ['user', 'bot'])->where('type', 'text')
+            ->where('created_at', '>', $paidAt)
+            ->when($conversation->context_cleared_at, fn ($q, $at) => $q->where('created_at', '>', $at))
+            ->orderByDesc('created_at')->orderByDesc('id')->limit(15)->get()->reverse()
+            ->filter(fn (Message $m) => (string) $m->content !== '')
+            ->map(fn (Message $m) => ['sender' => $m->sender, 'content' => $m->content, 'metadata' => $m->metadata])
+            ->values()->all();
     }
 
     /**
@@ -428,6 +476,12 @@ class SlipVerificationService
         // (หาจากตาราง messages ตรง ไม่สนการล้างบริบท/เพดานประวัติ — A7) → ด่าน 3
         // ข้อความยืนยันขั้น 2 (ยอดต้องตรง) → ด่าน 4 ให้ระบบสรุปออเดอร์เองจากบทสนทนา
         // (เรียก LLM เฉพาะตอนด่านก่อนหน้าพลาดหมด)
+        // ถ้ามีแถวจ่ายล่าสุดที่ไม่มีข้อความสำเร็จรองรับ (job ค้างกลางทาง) → ตัดประวัติ
+        // เหลือเฉพาะหลังแถวนั้น (A8 — กันใบที่จ่ายแล้วถูกจับซ้ำ ครอบทุกด่านรวม LLM)
+        if ($conversation !== null) {
+            $conversationHistory = $this->matchingHistory($conversation, $conversationHistory);
+        }
+
         $orderSource = 'summary';
         $tolerance = (float) ($bot->settings?->slip_amount_tolerance ?? 0);
         $expected = $this->findExpectedPayment($conversationHistory, $configured, $bot, $slipAmount, $tolerance)

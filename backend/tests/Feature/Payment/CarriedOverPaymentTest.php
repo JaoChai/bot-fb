@@ -8,6 +8,7 @@ use App\Models\BotSetting;
 use App\Models\Conversation;
 use App\Models\CustomerProfile;
 use App\Models\Message;
+use App\Models\ProductStock;
 use App\Models\SlipVerification;
 use App\Models\User;
 use App\Services\Payment\ManualPaymentConfirmService;
@@ -258,8 +259,35 @@ class CarriedOverPaymentTest extends TestCase
         return $message;
     }
 
-    private function verifySlip(float $amount, string $transRef)
+    private function addMessage(int $conversationId, string $sender, string $at, string $content): int
     {
+        return DB::table('messages')->insertGetId([
+            'conversation_id' => $conversationId,
+            'sender' => $sender,
+            'content' => $content,
+            'type' => 'text',
+            'created_at' => $at,
+            'updated_at' => $at,
+        ]);
+    }
+
+    private function addSlip(int $botId, int $conversationId, string $status, string $at): int
+    {
+        return DB::table('slip_verifications')->insertGetId([
+            'bot_id' => $botId,
+            'conversation_id' => $conversationId,
+            'status' => $status,
+            'created_at' => $at,
+            'updated_at' => $at,
+        ]);
+    }
+
+    private function verifySlip(float $amount, string $transRef, ?array $history = null, ?string $reconstructorJson = null)
+    {
+        $openRouterResponse = $reconstructorJson !== null
+            ? ['choices' => [['message' => ['content' => $reconstructorJson]]]]
+            : ['choices' => []];
+
         Http::fake([
             'api.easyslip.com/*' => Http::response([
                 'success' => true,
@@ -275,8 +303,11 @@ class CarriedOverPaymentTest extends TestCase
             ]),
             'api.line.me/*' => Http::response(['ok' => true]),
             'api.telegram.org/*' => Http::response(['ok' => true]),
-            'openrouter.ai/*' => Http::response(['choices' => []]),
+            'openrouter.ai/*' => Http::response($openRouterResponse),
         ]);
+
+        // ส่งประวัติจริงแบบที่ webhook ส่ง (ไม่ใช่ []) — ตัดประวัติตาม context_cleared_at
+        $history ??= $this->historyFromDatabase();
 
         return app(SlipVerificationService::class)->verify(
             $this->bot,
@@ -286,7 +317,136 @@ class CarriedOverPaymentTest extends TestCase
                 'media_url' => 'https://pub-xxx.r2.dev/line/1/slip.jpg',
             ]),
             'https://pub-xxx.r2.dev/line/1/slip.jpg',
-            [],
+            $history,
         );
+    }
+
+    /**
+     * ประวัติ text ล่าสุดแบบเดียวกับ webhook (recentTextHistory) — ตัดตาม context_cleared_at
+     *
+     * @return list<array{sender: string, content: string, metadata: mixed}>
+     */
+    private function historyFromDatabase(int $limit = 15): array
+    {
+        $query = $this->conversation->messages()
+            ->whereIn('sender', ['user', 'bot'])
+            ->where('type', 'text');
+
+        if ($this->conversation->context_cleared_at !== null) {
+            $query->where('created_at', '>', $this->conversation->context_cleared_at);
+        }
+
+        return $query->orderByDesc('created_at')->orderByDesc('id')
+            ->limit($limit)->get()
+            ->reverse()->values()
+            ->map(fn ($m) => ['sender' => $m->sender, 'content' => (string) $m->content, 'metadata' => $m->metadata])
+            ->all();
+    }
+
+    // -------------------------------------------------------------------------
+    // R1-1 — ใบที่จ่ายแล้วแต่ job ค้าง (แถว passed ไม่มีข้อความ "เงินเข้าแล้ว")
+    // ต้องไม่ถูกจับซ้ำจากประวัติ / confirm-message / reconstructor
+    // -------------------------------------------------------------------------
+
+    public function test_orphan_paid_summary_is_not_rematched_from_history(): void
+    {
+        $this->seedSummary('Item A 1', 1100, now()->subMinutes(10)->format('Y-m-d H:i:s'));
+        $this->addSlip($this->bot->id, $this->conversation->id, 'passed', now()->subMinutes(5)->format('Y-m-d H:i:s'));
+
+        $result = $this->verifySlip(1100, 'TR-R1-H1');
+
+        $this->assertSame('no_pending_order', $result->failReason,
+            'an orphan paid row must stop automatic matching');
+    }
+
+    public function test_orphan_paid_order_is_not_rebuilt_from_confirm_message(): void
+    {
+        $this->addMessage($this->conversation->id, 'bot', '2026-11-15 09:00:00',
+            'ยืนยันคำสั่งซื้อ'."\n".'1. G3D 2 ตัว รวม 1,100 บาท'."\n".'ถูกต้องไหมครับ พิมพ์ยืนยันได้เลย');
+        $this->addSlip($this->bot->id, $this->conversation->id, 'passed', '2026-11-15 09:05:00');
+
+        $result = $this->verifySlip(1100, 'TR-R1-H2');
+
+        $this->assertSame('no_pending_order', $result->failReason,
+            'an orphan paid row must stop the step-2 confirm rebuild');
+    }
+
+    public function test_orphan_paid_order_is_not_rebuilt_by_reconstructor(): void
+    {
+        ProductStock::create([
+            'name' => 'Nolimit ส่วนตัว', 'slug' => 'nolimit-personal', 'aliases' => [],
+            'in_stock' => true, 'display_order' => 1,
+            'stock_code' => 'NLMP', 'delivery_method' => 'stock', 'price' => 1100,
+        ]);
+        config(['services.openrouter.api_key' => 'dummy-key']);
+        $this->bot->update(['utility_model' => 'dummy/model']);
+        $this->addMessage($this->conversation->id, 'user', '2026-11-15 09:00:00', 'ขอ Nolimit ส่วนตัว 2 ตัวครับ');
+        $this->addMessage($this->conversation->id, 'bot', '2026-11-15 09:01:00', 'รับทราบครับ Nolimit ส่วนตัว 2 ตัวครับ');
+        $this->addSlip($this->bot->id, $this->conversation->id, 'passed', '2026-11-15 09:05:00');
+
+        $result = $this->verifySlip(2200, 'TR-R1-H3', null, '{"items":[{"slug":"nolimit-personal","qty":2}]}');
+
+        Http::assertNotSent(fn ($req) => str_contains($req->url(), 'openrouter.ai'),
+            'an orphan paid row must stop the reconstructor before any model call');
+        $this->assertSame('no_pending_order', $result->failReason);
+    }
+
+    public function test_new_summary_in_same_second_as_acknowledged_payment_is_found(): void
+    {
+        // ทุกอย่างเกิดวินาทีเดียวกัน (อยู่ในหน้าต่าง 7 วัน) + ล้างบริบทที่วินาทีเดียวกัน
+        $this->seedSummary('Item A 1', 1100, '2026-12-23 09:00:00');
+        $this->addSlip($this->bot->id, $this->conversation->id, 'passed', '2026-12-23 09:00:00');
+        $this->addMessage($this->conversation->id, 'bot', '2026-12-23 09:00:00',
+            'เงินเข้าแล้ว 1,100 บาท ส่งใน 5-10 นาที');
+        $this->seedSummary('Item B 2', 2500, '2026-12-23 09:00:00');
+        $this->conversation->update(['context_cleared_at' => '2026-12-23 09:00:00']);
+        $this->conversation->refresh();
+
+        $result = $this->verifySlip(2500, 'TR-R1-H4');
+
+        $this->assertTrue($result->passed,
+            'a new summary created in the same second as an acknowledged payment must still be found');
+        $this->assertSame(2500.0, $result->expectedAmount);
+    }
+
+    public function test_new_summary_after_orphan_payment_is_matched(): void
+    {
+        $this->seedSummary('Item A 1', 1100);
+        $this->addSlip($this->bot->id, $this->conversation->id, 'passed', now()->subMinutes(5)->format('Y-m-d H:i:s'));
+        // ใบสรุปใหม่หลังแถวค้าง = ออเดอร์ใหม่จริง ต้องจับได้
+        $this->seedSummary('Item B 2', 2500, now()->subMinutes(2)->format('Y-m-d H:i:s'));
+
+        $result = $this->verifySlip(2500, 'TR-R1-G1');
+
+        $this->assertTrue($result->passed, 'a newer summary after the orphan row must still be matched');
+        $this->assertSame(2500.0, $result->expectedAmount);
+    }
+
+    public function test_acknowledged_payment_keeps_earlier_chat_for_reconstructor(): void
+    {
+        ProductStock::create([
+            'name' => 'Nolimit ส่วนตัว', 'slug' => 'nolimit-personal', 'aliases' => [],
+            'in_stock' => true, 'display_order' => 1,
+            'stock_code' => 'NLMP', 'delivery_method' => 'stock', 'price' => 1100,
+        ]);
+        config(['services.openrouter.api_key' => 'dummy-key']);
+        $this->bot->update(['utility_model' => 'dummy/model']);
+        $this->addMessage($this->conversation->id, 'user', '2026-11-15 09:00:00', 'ขอ Nolimit ส่วนตัว 2 ตัวครับ');
+        $this->addSlip($this->bot->id, $this->conversation->id, 'passed', '2026-11-15 09:05:00');
+        // มีข้อความ "เงินเข้าแล้ว" รองรับ = ปกติ → ประวัติเดิมต้องยังเห็นบทสนทนาก่อนจ่าย
+        $this->addMessage($this->conversation->id, 'bot', '2026-11-15 09:06:00',
+            'เงินเข้าแล้ว 2,200 บาท ส่งใน 5-10 นาที');
+
+        $result = $this->verifySlip(2200, 'TR-R1-G2', null, '{"items":[{"slug":"nolimit-personal","qty":2}]}');
+
+        $this->assertTrue($result->passed, 'an acknowledged payment must keep the earlier chat usable');
+        Http::assertSent(function ($req) {
+            $raw = (string) $req->body();
+            $decoded = json_decode($raw, true);
+            $body = is_array($decoded) ? (string) json_encode($decoded, JSON_UNESCAPED_UNICODE) : $raw;
+
+            return str_contains($req->url(), 'openrouter.ai')
+                && str_contains($body, 'ขอ Nolimit');
+        });
     }
 }
