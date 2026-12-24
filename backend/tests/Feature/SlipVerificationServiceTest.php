@@ -129,9 +129,10 @@ class SlipVerificationServiceTest extends TestCase
 
     public function test_easyslip_passes_after_manual_confirm_and_lets_owner_decide(): void
     {
-        // เจ้าของกดยืนยันเงินเองไปแล้ว แล้วสลิปเข้ามาทีหลัง — ระบบแยกไม่ออกว่าเป็นเงินก้อนเดิม
-        // หรือลูกค้าซื้อซ้ำ. ห้ามปฏิเสธสลิปต่อหน้าลูกค้า: ปล่อยผ่านแล้วให้การ์ดงานส่งของ
-        // เตือนเจ้าของว่ายอดซ้ำ (ดู AccountDeliveryService::duplicateWarning)
+        // เจ้าของกดยืนยันเงินเองไปแล้ว (manual_confirmed) แต่ยังไม่มีข้อความ
+        // "เงินเข้าแล้ว" รองรับ (job ค้างกลางทาง) — รอบแก้ QA 1 (A8) ตัดสิน:
+        // สลิปธุรกรรมใหม่ยอดเท่ากันต้องไม่ผ่านอัตโนมัติ ให้ทีมตรวจมือ
+        // (ยืนยันมือภายหลังยังกู้รายการเดิมได้ — ManualPaymentConfirmService)
         $conversation = Conversation::factory()->create(['bot_id' => $this->bot->id]);
         config(['delivery.enabled' => true]);
         $this->bot->update(['auto_delivery_enabled' => true]);
@@ -145,7 +146,8 @@ class SlipVerificationServiceTest extends TestCase
             $this->bot, $conversation, null, 'https://example.com/slip.jpg', $this->paymentHistory
         );
 
-        $this->assertTrue($result->passed);
+        $this->assertFalse($result->passed);
+        $this->assertSame('no_pending_order', $result->failReason);
     }
 
     public function test_amount_mismatch_fails(): void
