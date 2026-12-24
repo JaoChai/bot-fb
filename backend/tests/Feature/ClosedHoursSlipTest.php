@@ -27,7 +27,9 @@ use App\Services\Payment\SlipVerificationService;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -1117,6 +1119,215 @@ class ClosedHoursSlipTest extends TestCase
         $this->assertSame(0, $this->telegramClaimCardCount(),
             'a confirmed payment must drop the pending claim without sending');
         $this->assertFalse((bool) ($first->fresh()->metadata['payment_claim']['alert'] ?? true));
+    }
+
+    // ─── R2-1: การ์ดส่งซ้ำต้องผูกกับใบที่ลูกค้าแจ้ง (payment_claim.summary_id) ───
+
+    public function test_resend_uses_the_claimed_summaries_amount_not_the_newest_summary(): void
+    {
+        $this->applyScenario('outside_hours', $this->closedSlotsSettings());
+
+        $telegramOk = false;
+        Http::fake([
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.telegram.org/*' => function () use (&$telegramOk) {
+                return $telegramOk
+                    ? Http::response(['ok' => true])
+                    : Http::response(['ok' => false], 500);
+            },
+        ]);
+        $this->runJob($this->textEvent('โอนแล้วครับ', 'U_closed_user', 'txt_s3', 'wh_txt_s3'));
+
+        $claim = Message::where('conversation_id', $this->conversation->id)
+            ->where('external_message_id', 'txt_s3')->first();
+        $this->assertSame((string) $this->summaryMessageId,
+            (string) ($claim->metadata['payment_claim']['summary_id'] ?? ''),
+            'the claim must record the summary it was created against');
+
+        // ใบ B ใหม่ (2,500) เข้ามาหลังลูกค้าแจ้ง — การ์ดส่งซ้ำต้องใช้ยอดใบ A (1,500) เท่านั้น
+        $this->addSummary(2500, '2026-12-22 23:40:00');
+
+        $telegramOk = true;
+        $this->artisan('payment:resend-claim-alerts')->assertExitCode(0);
+
+        $cards = $this->telegramClaimCards();
+        $this->assertSame(1, $cards->count(), 'the pending claim must resend exactly one card');
+        $encoded = (string) json_encode($cards[0]->data(), JSON_UNESCAPED_UNICODE);
+        $this->assertStringContainsString('1,500', $encoded,
+            'the card must show the claimed summary amount');
+        $this->assertStringNotContainsString('2,500', $encoded,
+            'the card must not use a newer summary amount');
+        $this->assertTrue((bool) ($claim->fresh()->metadata['payment_claim']['sent'] ?? false));
+    }
+
+    public function test_paid_claim_summary_stops_resend_even_when_a_newer_summary_exists(): void
+    {
+        $this->applyScenario('outside_hours', $this->closedSlotsSettings());
+
+        $telegramOk = false;
+        Http::fake([
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.telegram.org/*' => function () use (&$telegramOk) {
+                return $telegramOk
+                    ? Http::response(['ok' => true])
+                    : Http::response(['ok' => false], 500);
+            },
+        ]);
+        $this->runJob($this->textEvent('โอนแล้วครับ', 'U_closed_user', 'txt_s1', 'wh_txt_s1'));
+
+        $claim = Message::where('conversation_id', $this->conversation->id)
+            ->where('external_message_id', 'txt_s1')->first();
+        $this->assertTrue((bool) ($claim->metadata['payment_claim']['alert'] ?? false));
+
+        // ใบ A จ่ายแล้ว (แถว passed + ข้อความเงินเข้าแล้วรองรับ) และมีใบ B ใหม่ — ห้ามส่งการ์ดของ B แทน
+        $this->markSummaryPaid('2026-12-22 23:35:00');
+        $this->addSummary(2500, '2026-12-22 23:40:00');
+
+        $telegramOk = true;
+        $this->artisan('payment:resend-claim-alerts')->assertExitCode(0);
+
+        $this->assertSame(0, $this->telegramClaimCardCount(),
+            'a paid claimed summary must stop the resend even with a newer pending summary');
+        $this->assertFalse((bool) ($claim->fresh()->metadata['payment_claim']['alert'] ?? true));
+    }
+
+    public function test_paid_claim_summary_stops_resend_without_a_newer_summary(): void
+    {
+        $this->applyScenario('outside_hours', $this->closedSlotsSettings());
+
+        $telegramOk = false;
+        Http::fake([
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.telegram.org/*' => function () use (&$telegramOk) {
+                return $telegramOk
+                    ? Http::response(['ok' => true])
+                    : Http::response(['ok' => false], 500);
+            },
+        ]);
+        $this->runJob($this->textEvent('โอนแล้วครับ', 'U_closed_user', 'txt_s2', 'wh_txt_s2'));
+
+        $claim = Message::where('conversation_id', $this->conversation->id)
+            ->where('external_message_id', 'txt_s2')->first();
+        $this->assertTrue((bool) ($claim->metadata['payment_claim']['alert'] ?? false));
+
+        $this->markSummaryPaid('2026-12-22 23:35:00');
+
+        $telegramOk = true;
+        $this->artisan('payment:resend-claim-alerts')->assertExitCode(0);
+
+        $this->assertSame(0, $this->telegramClaimCardCount(),
+            'a paid claimed summary must stop the resend');
+        $this->assertFalse((bool) ($claim->fresh()->metadata['payment_claim']['alert'] ?? true));
+    }
+
+    public function test_unpaid_claim_resend_quotes_the_claimed_summaries_amount(): void
+    {
+        $this->applyScenario('outside_hours', $this->closedSlotsSettings());
+
+        $telegramOk = false;
+        Http::fake([
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.telegram.org/*' => function () use (&$telegramOk) {
+                return $telegramOk
+                    ? Http::response(['ok' => true])
+                    : Http::response(['ok' => false], 500);
+            },
+        ]);
+        $this->runJob($this->textEvent('โอนแล้วครับ', 'U_closed_user', 'txt_s4', 'wh_txt_s4'));
+
+        $telegramOk = true;
+        $this->artisan('payment:resend-claim-alerts')->assertExitCode(0);
+
+        $cards = $this->telegramClaimCards();
+        $this->assertSame(1, $cards->count(), 'the pending claim must resend exactly one card');
+        $encoded = (string) json_encode($cards[0]->data(), JSON_UNESCAPED_UNICODE);
+        $this->assertStringContainsString('1,500', $encoded,
+            'the card must show the claimed summary amount');
+    }
+
+    public function test_claim_summary_older_than_seven_days_stops_resend_even_with_a_newer_summary(): void
+    {
+        $this->applyScenario('outside_hours', $this->closedSlotsSettings());
+
+        $telegramOk = false;
+        Http::fake([
+            'api.line.me/*' => Http::response(['ok' => true]),
+            'api.telegram.org/*' => function () use (&$telegramOk) {
+                return $telegramOk
+                    ? Http::response(['ok' => true])
+                    : Http::response(['ok' => false], 500);
+            },
+        ]);
+        $this->runJob($this->textEvent('โอนแล้วครับ', 'U_closed_user', 'txt_s5', 'wh_txt_s5'));
+
+        $claim = Message::where('conversation_id', $this->conversation->id)
+            ->where('external_message_id', 'txt_s5')->first();
+        $this->assertTrue((bool) ($claim->metadata['payment_claim']['alert'] ?? false));
+
+        // เวลาเดิน: ใบ A เกิน 7 วัน (ข้อความแจ้งยังไม่เกิน) และมีใบ B ใหม่ — ห้ามส่งการ์ดของ B
+        Carbon::setTestNow('2026-12-29 22:00:00');
+        $this->addSummary(2500, '2026-12-29 21:00:00');
+
+        $telegramOk = true;
+        $this->artisan('payment:resend-claim-alerts')->assertExitCode(0);
+
+        $this->assertSame(0, $this->telegramClaimCardCount(),
+            'a claimed summary past the 7-day window must stop the resend');
+        $this->assertFalse((bool) ($claim->fresh()->metadata['payment_claim']['alert'] ?? true));
+    }
+
+    private function addSummary(float $total, string $at): Message
+    {
+        $baht = number_format($total);
+        $summary = Message::factory()->create([
+            'conversation_id' => $this->conversation->id,
+            'sender' => 'bot',
+            'type' => 'text',
+            'content' => "สรุปรายการ\n1. Nolimit ส่วนตัว = {$baht} บาท\nรวมยอดโอน: {$baht} บาท\nโอนเข้าบัญชี 223-3-24880-3",
+        ]);
+        $summary->forceFill(['created_at' => $at])->save();
+        $summary->refresh();
+
+        return $summary;
+    }
+
+    private function markSummaryPaid(string $at): void
+    {
+        DB::table('slip_verifications')->insert([
+            'bot_id' => $this->bot->id,
+            'conversation_id' => $this->conversation->id,
+            'amount' => 1500,
+            'status' => 'passed',
+            'created_at' => $at,
+            'updated_at' => $at,
+        ]);
+        $ack = Message::factory()->create([
+            'conversation_id' => $this->conversation->id,
+            'sender' => 'bot',
+            'type' => 'text',
+            'content' => 'เงินเข้าแล้ว 1,500 บาท ✅',
+        ]);
+        $ack->forceFill(['created_at' => $at])->save();
+    }
+
+    /**
+     * การ์ดแจ้งโอน (claim) ที่ส่งสำเร็จทั้งหมด
+     *
+     * @return Collection<int, Request>
+     */
+    private function telegramClaimCards(): Collection
+    {
+        return collect(Http::recorded())
+            ->filter(fn ($pair) => str_contains($pair[0]->url(), 'api.telegram.org'))
+            ->filter(function ($pair) {
+                $data = $pair[0]->data();
+                $isClaim = str_contains((string) json_encode(is_array($data) ? $data : [], JSON_UNESCAPED_UNICODE),
+                    'ยังไม่ได้ตรวจเงิน');
+
+                return $isClaim && $pair[1]->successful();
+            })
+            ->map(fn ($pair) => $pair[0])
+            ->values();
     }
 
     public function test_claim_resend_is_scheduled_every_five_minutes(): void

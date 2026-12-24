@@ -30,8 +30,10 @@ final class PaymentClaimAlertService
                 return;
             }
             $metadata = $fresh->metadata;
-            // ใบจ่ายแล้วหรือเกิน 7 วัน = เลิกส่ง
-            $expected = $this->slips->findCarriedOverPayment($bot, $conversation, null, false);
+            // R2-1: ผูกกับใบที่ลูกค้าแจ้ง (summary_id) — ใบนั้นจ่ายแล้ว/เกิน 7 วัน = เลิกส่ง,
+            // ยังไม่จ่าย = ส่งด้วยยอดใบนั้นเท่านั้น (ไม่ใช่ใบค้างล่าสุด)
+            $claimSummaryId = is_numeric($claim['summary_id'] ?? null) ? (int) $claim['summary_id'] : null;
+            $expected = $this->slips->findCarriedOverPayment($bot, $conversation, null, false, true, $claimSummaryId);
             if ($expected === null) {
                 $metadata['payment_claim']['alert'] = false;
             } elseif ($this->slips->notifyPaymentClaim($bot, $conversation, (float) $expected['total'], (string) $fresh->content)) {

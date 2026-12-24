@@ -154,6 +154,8 @@ class SlipVerificationService
      * อ่านจากตาราง messages ตรง ไม่สน context_cleared_at ไล่จากใหม่ไปเก่า (สูงสุด 200 แถว)
      * หยุดทันทีที่เจอข้อความ "เงินเข้าแล้ว" หรือก่อนหน้านั้นมีแถวสลิป passed/manual_confirmed
      * ล่าสุด (A8 — ใบที่จ่ายแล้วห้ามจับคู่ซ้ำ) เมื่อระบุ matchAmount จับเฉพาะยอดตรง (± tolerance)
+     * เมื่อระบุ onlySummaryId (R2-1) ต้องเป็นใบนั้นเท่านั้น — ใบอื่น/ใบเกิน 7 วัน/จ่ายแล้ว = null
+     * (การ์ดแจ้งโอนที่ส่งซ้ำต้องใช้ยอดใบที่ลูกค้าแจ้ง ไม่ใช่ใบค้างล่าสุด)
      *
      * @param  bool  $extractItems  false = ไม่เรียก LLM fallback (ใช้ตัดสิน "มีใบค้างไหม" เท่านั้น)
      * @return array{total: float, summary: string, items: array, items_unreliable: bool, message_id: int}|null
@@ -164,6 +166,7 @@ class SlipVerificationService
         ?float $matchAmount = null,
         bool $extractItems = true,
         bool $stopAtPaidRows = true,
+        ?int $onlySummaryId = null,
     ): ?array {
         // stopAtPaidRows=true = ตัดที่แถวจ่ายล่าสุด "ที่ไม่มีข้อความเงินเข้าแล้ว รองรับ"
         // (job ค้างกลางทาง) — กันใบที่จ่ายแล้วถูกจับซ้ำ (A8); false = ไม่ตัดด้วยแถวเลย
@@ -190,6 +193,11 @@ class SlipVerificationService
             // ไล่จากใหม่ไปเก่า: เจอข้อความจ่ายสำเร็จก่อน = ใบที่เก่ากว่านี้จ่ายไปแล้วทั้งหมด
             if ($this->detector->isVerifySuccessMessage($content)) {
                 return null;
+            }
+
+            // R2-1: โหมดผูกใบ — ข้ามใบอื่น แต่ยังเดินผ่านด่านข้อความจ่ายสำเร็จด้านบน
+            if ($onlySummaryId !== null && $row->id !== $onlySummaryId) {
+                continue;
             }
 
             $expected = $this->findExpectedPayment(
