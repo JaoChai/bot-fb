@@ -12,7 +12,6 @@ use App\Models\Message;
 use App\Models\SlipVerification;
 use App\Services\FlowPluginService;
 use App\Services\LINEService;
-use App\Services\LineWebhook\LineWebhookResponseService;
 use App\Services\PaymentFlexService;
 use Illuminate\Support\Facades\Log;
 
@@ -28,6 +27,7 @@ class SlipRetryService
         private readonly PaymentFlexService $paymentFlex,
         private readonly LINEService $line,
         private readonly FlowPluginService $flowPlugin,
+        private readonly SlipReplyText $replyText,
     ) {}
 
     /**
@@ -57,8 +57,7 @@ class SlipRetryService
 
         // fail อื่น (fake/amount_mismatch/wrong_account/duplicate/no_pending_order):
         // ตอบลูกค้าด้วย fail template + แจ้งแอดมิน (mirror webhook fail path)
-        $failText = $bot->settings?->slip_fail_message
-            ?: LineWebhookResponseService::SLIP_FAIL_TEMPLATE;
+        $failText = $this->replyText->fail($bot);
         $conversation->messages()->create([
             'sender' => 'bot', 'type' => 'text', 'content' => $failText,
             'metadata' => ['slip_verification' => true, 'slip_status' => $result->status(), 'slip_retry' => true],
@@ -74,13 +73,7 @@ class SlipRetryService
      */
     private function emitSuccess(Bot $bot, Conversation $conversation, SlipVerificationResult $result): void
     {
-        $template = $bot->settings?->slip_success_message
-            ?: LineWebhookResponseService::SLIP_SUCCESS_TEMPLATE;
-        $text = str_replace(
-            ['{amount}', '{order_summary}'],
-            [number_format($result->amount ?? 0), $result->orderSummary ?? '-'],
-            $template,
-        );
+        $text = $this->replyText->success($bot, $result->amount ?? 0, $result->orderSummary);
 
         $botMessage = $conversation->messages()->create([
             'sender' => 'bot',

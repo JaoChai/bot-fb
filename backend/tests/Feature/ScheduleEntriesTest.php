@@ -40,6 +40,7 @@ class ScheduleEntriesTest extends TestCase
             'health:check-realtime@* * * * *',
             'idempotency:clean@0 * * * *',
             'outage:send-recovery-notices@*/5 * * * *',
+            'payment:resend-claim-alerts@*/5 * * * *',
             'profiles:refresh-line-pictures@0 4 * * *',
             'queue:prune-failed --hours=168@30 3 * * *',
             'rag:cleanup-cache@0 */4 * * *',

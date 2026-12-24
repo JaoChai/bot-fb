@@ -224,10 +224,10 @@ class LineWebhookContextServiceTest extends TestCase
     }
 
     // -------------------------------------------------------------------------
-    // Test 3: Outside hours + not in handover → offline message sent, OUTSIDE_HOURS, no new message
+    // Test 3: Outside hours + not in handover → message saved, offline notice, OUTSIDE_HOURS
     // -------------------------------------------------------------------------
 
-    public function test_outside_hours_not_in_handover_sends_offline_and_gates(): void
+    public function test_outside_hours_not_in_handover_saves_message_and_gates(): void
     {
         $bot = $this->makeBot();
         $ctx = new WebhookContext($bot, $this->makeEvent());
@@ -242,15 +242,16 @@ class LineWebhookContextServiceTest extends TestCase
         $svc->resolve($ctx);
 
         $this->assertSame(GateDecision::OUTSIDE_HOURS, $ctx->gateDecision);
-        $this->assertNull($ctx->userMessage);
-        $this->assertDatabaseMissing('messages', ['sender' => 'user', 'content' => 'hello']);
+        // Closed-hours text is now persisted (A5) even though the bot does not reply.
+        $this->assertNotNull($ctx->userMessage);
+        $this->assertDatabaseHas('messages', ['sender' => 'user', 'content' => 'hello']);
     }
 
     // -------------------------------------------------------------------------
-    // Test 4: Outside hours + conversation in handover → no offline message, OUTSIDE_HOURS
+    // Test 4: Outside hours + conversation in handover → saved, no offline notice, OUTSIDE_HOURS
     // -------------------------------------------------------------------------
 
-    public function test_outside_hours_in_handover_no_offline_message(): void
+    public function test_outside_hours_in_handover_saves_message_without_offline_notice(): void
     {
         $bot = $this->makeBot();
 
@@ -280,7 +281,8 @@ class LineWebhookContextServiceTest extends TestCase
         $svc->resolve($ctx);
 
         $this->assertSame(GateDecision::OUTSIDE_HOURS, $ctx->gateDecision);
-        $this->assertNull($ctx->userMessage);
+        $this->assertNotNull($ctx->userMessage);
+        $this->assertDatabaseHas('messages', ['sender' => 'user', 'content' => 'hello']);
     }
 
     // -------------------------------------------------------------------------

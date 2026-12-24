@@ -87,6 +87,14 @@ Schedule::command('cache:prune-stale-tags')->daily()->at('02:00')
 // expiresAt 10: framework flushStaleTags is a handful of DELETEs on the cache
 // tables.
 
+// Resend closed-hours payment claim alerts whose Telegram send failed
+// (A6/A3 rework) — bounded batch (50 rows), every five minutes; per-row
+// try/catch inside handle. expiresAt 5: bounded batch, sync sends.
+Schedule::command('payment:resend-claim-alerts')
+    ->everyFiveMinutes()
+    ->withoutOverlapping(5)
+    ->runInBackground();
+
 // Clean expired database cache rows (Neon storage optimization)
 Schedule::call(function () {
     DB::table('cache')

@@ -12,6 +12,8 @@ use App\Services\LINEService;
 use App\Services\MultipleBubblesService;
 use App\Services\PaymentFlexService;
 use App\Services\ReplyPhaseTimingCollector;
+use App\Services\ResponseHoursReplyService;
+use App\Services\ResponseHoursService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -35,6 +37,7 @@ class LineWebhookOutputService
     {
         $conv = $ctx->conversation;
         $userMessage = $ctx->userMessage;
+        $closedHours = $ctx->metadata['closed_hours'] ?? null;
 
         // --- No-response path ---
         if ($ctx->response === null) {
@@ -49,6 +52,12 @@ class LineWebhookOutputService
             }
             if ($conv) {
                 broadcast(new ConversationUpdated($conv, 'message_received'))->toOthers();
+            }
+
+            // ร้านปิด: ไม่มีคำตอบสลิป (รูปธรรมดา / ตรวจพัง / ปิดตรวจ) — ข้อความปิดร้านยังต้องไปหาลูกค้า
+            // ยังไม่ได้ตอบอะไร → ใช้ reply (ฟรี) ตามแผน
+            if ($closedHours !== null && $conv) {
+                $this->sendClosedNotice($ctx, $closedHours, $ctx->replyToken());
             }
 
             return;
@@ -266,6 +275,29 @@ class LineWebhookOutputService
 
         // Lead recovery
         $this->leadRecovery->markCustomerResponded($conv);
+
+        // ร้านปิด: ข้อความปิดร้าน/วันหยุดส่งท้ายผลสลิปเป็นอีกข้อความ (push — reply token ใช้ไปแล้ว)
+        $closedHours = $ctx->metadata['closed_hours'] ?? null;
+        if ($closedHours !== null) {
+            $this->sendClosedNotice($ctx, $closedHours, null);
+        }
+    }
+
+    /**
+     * ข้อความปิดร้าน (offline_message) หรือข้อความวันหยุด (1 ครั้ง/คน/ช่วง)
+     * $replyToken ส่งได้เฉพาะเมื่อยังไม่มีการตอบอะไร; มี response แล้วส่ง null = push
+     */
+    private function sendClosedNotice(WebhookContext $ctx, array $closedHours, ?string $replyToken = null): void
+    {
+        app(ResponseHoursReplyService::class)->handleLine(
+            $ctx->bot,
+            $closedHours,
+            $ctx->conversation,
+            $replyToken,
+            $ctx->userId(),
+            $this->line,
+            app(ResponseHoursService::class)->getOfflineMessage($ctx->bot->settings),
+        );
     }
 
     // -------------------------------------------------------------------------

@@ -3,13 +3,18 @@
 namespace App\Services\LineWebhook;
 
 use App\Events\ConversationUpdated;
+use App\Events\MessageSent;
 use App\Jobs\ProcessAggregatedMessages;
 use App\Models\Conversation;
 use App\Models\CustomerProfile;
 use App\Models\Message;
 use App\Services\AutoAssignmentService;
+use App\Services\LeadRecoveryService;
 use App\Services\LINEService;
 use App\Services\MessageAggregationService;
+use App\Services\Payment\PaymentClaimAlertService;
+use App\Services\Payment\PaymentClaimDetector;
+use App\Services\Payment\SlipVerificationService;
 use App\Services\ProfilePictureService;
 use App\Services\RateLimitService;
 use App\Services\ResponseHoursReplyService;
@@ -65,34 +70,11 @@ class LineWebhookContextService
         $isRedeliveryEvent = $event['deliveryContext']['isRedelivery'] ?? false;
 
         // --- Outside-hours check (Stage 1/2 boundary) ---
-        // Text returns here before any persistence (legacy text semantics). Images must
-        // persist the slip FIRST — legacy handleNonTextMessage saves the message, then sends
-        // the offline reply — so the image path defers this early-return until after
-        // Transaction 1 below (see the post-transaction out-of-hours block).
+        // Closed-hours TEXT: persisted in Transaction 1 below (A5), the offline/holiday
+        // notice + payment-claim alert are sent post-commit and the pipeline stops here
+        // (OUTSIDE_HOURS gate). Images persist and flow to Stage 3's closed slip path.
         $responseHoursResult = $this->responseHours->checkResponseHours($ctx->bot);
         $outsideHours = ! $responseHoursResult['allowed'];
-        if ($outsideHours && ! $isImage) {
-            $existingConv = Conversation::where('bot_id', $ctx->bot->id)
-                ->where('external_customer_id', $userId)
-                ->where('channel_type', 'line')
-                ->whereIn('status', ['active', 'handover'])
-                ->first();
-
-            // วันหยุดส่งข้อความวันหยุด 1 ครั้งแม้ handover; นอกเวลาปกติข้าม handover เหมือนเดิม
-            app(ResponseHoursReplyService::class)->handleLine(
-                $ctx->bot,
-                $responseHoursResult,
-                $existingConv,
-                $replyToken,
-                $userId,
-                $this->line,
-                $this->responseHours->getOfflineMessage($ctx->bot->settings),
-            );
-
-            $ctx->gateDecision = GateDecision::OUTSIDE_HOURS;
-
-            return;
-        }
 
         // --- Image content download (before transaction; external API call) ---
         // Mirrors legacy handleNonTextMessage: fetch + store the LINE image so the saved
@@ -111,17 +93,22 @@ class LineWebhookContextService
         // --- Aggregation settings (needed for loading indicator duration) ---
         // Images are never buffered into smart aggregation (legacy never did) — they must
         // reach Stage 3 immediately for slip verification / vision.
-        $useAggregation = ! $isImage && $this->aggregation->isEnabled($ctx->bot);
+        // Closed-hours texts are never aggregated either (A5) — saved + gated in Stage 2.
+        $useAggregation = ! $isImage && ! $outsideHours && $this->aggregation->isEnabled($ctx->bot);
         $waitTimeMs = $useAggregation ? $this->aggregation->getWaitTimeMs($ctx->bot) : 0;
 
         // --- Loading indicator (before DB transaction) ---
+        // ข้อความปิดร้านไม่มีการตอบ จึงไม่โชว์ loading
         $loadingDuration = $useAggregation ? max(60, (int) ceil($waitTimeMs / 1000) + 30) : 30;
-        $this->line->showLoadingIndicator($ctx->bot, $userId, $loadingDuration);
+        if (! ($outsideHours && ! $isImage)) {
+            $this->line->showLoadingIndicator($ctx->bot, $userId, $loadingDuration);
+        }
 
         // --- State collected inside transaction and used after ---
         $dispatchAggregation = false;
         $aggregationGroupId = null;
         $adaptiveWaitMs = null;
+        $closedClaimMessage = null;
 
         // --- Transaction 1: Fast validation, dedup, save user message (~50ms) ---
         DB::transaction(function () use (
@@ -135,10 +122,12 @@ class LineWebhookContextService
             $eventTimestamp,
             $isRedeliveryEvent,
             $useAggregation,
+            $outsideHours,
             &$waitTimeMs,
             &$dispatchAggregation,
             &$aggregationGroupId,
             &$adaptiveWaitMs,
+            &$closedClaimMessage,
         ) {
             // Find or create conversation (lockForUpdate prevents race condition)
             $existingConversation = Conversation::where('bot_id', $ctx->bot->id)
@@ -178,6 +167,11 @@ class LineWebhookContextService
                     ]);
                 }
 
+                // ข้อความปิดร้านที่ dedup เจอ — ยังต้องแจ้งทีมซ้ำถ้าการ์ดก่อนหน้าส่งไม่สำเร็จ (A6)
+                if ($outsideHours && ! $isImage) {
+                    $closedClaimMessage = $existingMsg;
+                }
+
                 return;
             }
 
@@ -205,6 +199,11 @@ class LineWebhookContextService
                     ]);
                 }
 
+                // ข้อความปิดร้านที่ dedup เจอ — ยังต้องแจ้งทีมซ้ำถ้าการ์ดก่อนหน้าส่งไม่สำเร็จ (A6)
+                if ($outsideHours && ! $isImage) {
+                    $closedClaimMessage = $existingMsg;
+                }
+
                 return;
             }
 
@@ -219,12 +218,16 @@ class LineWebhookContextService
                 'webhook_event_id' => $webhookEventId,
                 'is_redelivery' => $isRedeliveryEvent,
                 'event_timestamp' => $eventTimestamp,
+                'metadata' => $outsideHours ? ['closed_hours' => true] : null,
             ]);
 
             $ctx->userMessage = $userMessage;
 
             // --- Increment rate limit counters after successful message save ---
-            $this->rateLimit->incrementCounters($ctx->bot, $userId);
+            // ข้อความปิดร้านไม่นับ rate limit (รูปนับเหมือนเดิม)
+            if (! ($outsideHours && ! $isImage)) {
+                $this->rateLimit->incrementCounters($ctx->bot, $userId);
+            }
 
             // --- Bot inactive check ---
             if ($ctx->bot->status !== 'active') {
@@ -251,6 +254,39 @@ class LineWebhookContextService
                 ]);
                 $this->updateStatsForUserMessageOnly($ctx, $conversation, $userMessage->id);
                 $ctx->metadata['handover'] = true;
+
+                return;
+            }
+
+            // --- Closed-hours text (A5/A6): save + stats, no counters/aggregation/AI reply.
+            // payment_claim เฉพาะคำแจ้งโอนจริง (PaymentClaimDetector — ไม่เรียก AI):
+            // alert=true เมื่อเปิดตรวจสลิป + มีใบสรุปค้างที่ยังไม่เคยแจ้ง, อย่างอื่น alert=false
+            // (Task 5 ยังใช้งดตามลูกค้า) แจ้งทีมทำหลัง commit ด้านล่าง
+            if ($outsideHours && ! $isImage) {
+                $this->updateStatsForUserMessageOnly($ctx, $conversation, $userMessage->id);
+                if ($isNewConversation) {
+                    $ctx->bot->update([
+                        'total_conversations' => DB::raw('total_conversations + 1'),
+                    ]);
+                }
+
+                if (app(PaymentClaimDetector::class)->claims((string) ($messageData['text'] ?? ''))) {
+                    $summaryId = app(SlipVerificationService::class)
+                        ->findCarriedOverPayment($ctx->bot, $conversation, null, false)['message_id'] ?? null;
+                    $slipEnabled = ($ctx->bot->settings?->slip_verification_enabled ?? false);
+                    $alreadyAlerted = $summaryId !== null && Message::where('conversation_id', $conversation->id)
+                        ->where('metadata->payment_claim->summary_id', (string) $summaryId)
+                        ->where('metadata->payment_claim->alert', true)
+                        ->where('id', '!=', $userMessage->id)
+                        ->exists();
+                    $claimMetadata = $userMessage->metadata ?? [];
+                    $claimMetadata['payment_claim'] = [
+                        'summary_id' => $summaryId !== null ? (string) $summaryId : null,
+                        'alert' => $summaryId !== null && $slipEnabled && ! $alreadyAlerted,
+                        'sent' => false,
+                    ];
+                    $userMessage->update(['metadata' => $claimMetadata]);
+                }
 
                 return;
             }
@@ -353,16 +389,21 @@ class LineWebhookContextService
             )->onConnection(QueueRouter::connection())->onQueue(QueueRouter::llmQueue())->delay(now()->addMilliseconds($adaptiveWaitMs ?? $waitTimeMs));
         }
 
-        // --- Image out-of-hours: slip persisted above; send offline reply and stop ---
-        // Mirrors legacy handleNonTextMessage, which saves the image message first and THEN
-        // sends the offline reply / skips the AI response. Setting OUTSIDE_HOURS halts the
-        // pipeline before Stage 3, so no vision / EasySlip call runs.
-        if ($isImage && $outsideHours) {
-            // วันหยุดส่งข้อความวันหยุด 1 ครั้งแม้ handover; นอกเวลาปกติข้าม handover เหมือนเดิม
+        // --- Closed-hours text post-commit (A5/A6): claim alert, offline/holiday notice,
+        // mark customer responded, broadcast — then stop the pipeline (OUTSIDE_HOURS).
+        // Everything lives in Stage 2 because no AI reply runs for closed-hours texts.
+        if ($outsideHours && ! $isImage) {
+            $claimTarget = $closedClaimMessage ?? $ctx->userMessage;
+            $this->processClosedTextClaim($ctx, $claimTarget);
+
+            // ห้องที่เพิ่งสร้างส่ง null ให้ handleLine (ข้อความปิดร้านต้องออกแม้ห้อง auto-handover)
+            $conversationForNotice = ($ctx->conversation !== null && $ctx->conversation->wasRecentlyCreated)
+                ? null
+                : $ctx->conversation;
             app(ResponseHoursReplyService::class)->handleLine(
                 $ctx->bot,
                 $responseHoursResult,
-                $ctx->conversation,
+                $conversationForNotice,
                 $replyToken,
                 $userId,
                 $this->line,
@@ -371,7 +412,57 @@ class LineWebhookContextService
 
             $ctx->gateDecision = GateDecision::OUTSIDE_HOURS;
 
+            if ($ctx->conversation) {
+                app(LeadRecoveryService::class)->markCustomerResponded($ctx->conversation);
+            }
+
+            $isNewMessage = $claimTarget !== null && $claimTarget->wasRecentlyCreated;
+            if ($isNewMessage && $ctx->conversation) {
+                $ctx->conversation->refresh();
+                broadcast(new MessageSent($claimTarget, [
+                    'id' => $ctx->conversation->id,
+                    'message_count' => $ctx->conversation->message_count,
+                    'last_message_at' => $ctx->conversation->last_message_at?->toISOString(),
+                    'unread_count' => $ctx->conversation->unread_count,
+                ]))->toOthers();
+                broadcast(new ConversationUpdated($ctx->conversation, 'message_received'))->toOthers();
+            }
+
             return;
+        }
+
+        // --- Image out-of-hours: slip persisted above — Stage 3 runs slip verification
+        // only (closed-hours slip path) and Stage 4 appends the offline/holiday notice.
+        // No gateDecision here so the pipeline keeps flowing (A1/A3/A4).
+        if ($isImage && $outsideHours) {
+            $ctx->metadata['closed_hours'] = $responseHoursResult;
+        }
+    }
+
+    /**
+     * แจ้งทีม "ลูกค้าแจ้งว่าโอนแล้วตอนร้านปิด" หลัง commit — ส่งผ่าน
+     * PaymentClaimAlertService (ล็อกต่อข้อความ); ส่งไม่สำเร็จ = คง alert=true
+     * ให้คำสั่งตั้งเวลา payment:resend-claim-alerts ส่งซ้ำทุก 5 นาที (A6 รอบแก้ QA 1)
+     * การส่งการ์ดพังห้ามทำให้ข้อความปิดร้านไม่ออก — ห่อ try/catch ไว้
+     */
+    private function processClosedTextClaim(WebhookContext $ctx, ?Message $message): void
+    {
+        if (! $message) {
+            return;
+        }
+
+        $claim = $message->metadata['payment_claim'] ?? null;
+        if (! is_array($claim) || empty($claim['alert']) || ! empty($claim['sent'])) {
+            return;
+        }
+
+        try {
+            app(PaymentClaimAlertService::class)->send($message);
+        } catch (\Throwable $e) {
+            Log::warning('Payment claim alert failed', [
+                'conversation_id' => $ctx->conversation?->id,
+                'error' => $e->getMessage(),
+            ]);
         }
     }
 

@@ -6,6 +6,7 @@ use App\Models\Bot;
 use App\Models\Conversation;
 use App\Models\Message;
 use App\Models\SlipVerification;
+use Carbon\CarbonInterface;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
@@ -31,6 +32,7 @@ class SlipVerificationService
         'api_error' => 'ระบบตรวจสลิป (EasySlip) ใช้งานไม่ได้ชั่วคราว',
         'config_error' => 'ตั้งค่าไม่ครบ — EasySlip token หายไป กรุณาใส่ที่หน้า Settings (ระบบจะไม่ตรวจสลิปจนกว่าจะแก้)',
         'image_download_failed' => 'โหลดรูปจากลูกค้าไม่สำเร็จ — ระบบตรวจสลิปไม่ได้ กรุณาเปิดแชทดูรูป/ยอดเอง',
+        'interrupted' => 'ระบบตรวจสลิปค้างกลางทาง — เช็คแชทและยอดเงินเข้าก่อนยืนยัน',
     ];
 
     // ห้ามประกาศ dependency พวกนี้เป็น optional (`?Type $x = null`) — Laravel เจอ parameter
@@ -140,6 +142,125 @@ class SlipVerificationService
         }
 
         return null;
+    }
+
+    /**
+     * อายุสูงสุดของใบสรุปยอดค้าง — ครอบวันหยุดยาว (ปีใหม่ 4 วัน) และคืนห้องเงียบยาว
+     */
+    private const UNPAID_SUMMARY_MAX_DAYS = 7;
+
+    /**
+     * หาใบสรุปยอดที่ยังไม่จ่ายข้ามการล้างบริบทและเพดาน 15 ข้อความ (A7) —
+     * อ่านจากตาราง messages ตรง ไม่สน context_cleared_at ไล่จากใหม่ไปเก่า (สูงสุด 200 แถว)
+     * หยุดทันทีที่เจอข้อความ "เงินเข้าแล้ว" หรือก่อนหน้านั้นมีแถวสลิป passed/manual_confirmed
+     * ล่าสุด (A8 — ใบที่จ่ายแล้วห้ามจับคู่ซ้ำ) เมื่อระบุ matchAmount จับเฉพาะยอดตรง (± tolerance)
+     * เมื่อระบุ onlySummaryId (R2-1) ต้องเป็นใบนั้นเท่านั้น — ใบอื่น/ใบเกิน 7 วัน/จ่ายแล้ว = null
+     * (การ์ดแจ้งโอนที่ส่งซ้ำต้องใช้ยอดใบที่ลูกค้าแจ้ง ไม่ใช่ใบค้างล่าสุด)
+     *
+     * @param  bool  $extractItems  false = ไม่เรียก LLM fallback (ใช้ตัดสิน "มีใบค้างไหม" เท่านั้น)
+     * @return array{total: float, summary: string, items: array, items_unreliable: bool, message_id: int}|null
+     */
+    public function findCarriedOverPayment(
+        Bot $bot,
+        Conversation $conversation,
+        ?float $matchAmount = null,
+        bool $extractItems = true,
+        bool $stopAtPaidRows = true,
+        ?int $onlySummaryId = null,
+    ): ?array {
+        // stopAtPaidRows=true = ตัดที่แถวจ่ายล่าสุด "ที่ไม่มีข้อความเงินเข้าแล้ว รองรับ"
+        // (job ค้างกลางทาง) — กันใบที่จ่ายแล้วถูกจับซ้ำ (A8); false = ไม่ตัดด้วยแถวเลย
+        // (ยืนยันมือ: เจ้าของเป็นด่าน กู้ใบค้างกลางทางได้)
+        $paidAt = $stopAtPaidRows ? $this->unacknowledgedPaidAt($conversation) : null;
+
+        $receiver = $bot->settings?->slip_receiver_account ?: null;
+        $tolerance = (float) ($bot->settings?->slip_amount_tolerance ?? 0);
+        $since = now()->subDays(self::UNPAID_SUMMARY_MAX_DAYS)->format('Y-m-d H:i:s');
+
+        $rows = $conversation->messages()
+            ->where('sender', 'bot')
+            ->where('type', 'text')
+            ->where('created_at', '>=', $since)
+            ->when($paidAt !== null, fn ($query) => $query->where('created_at', '>', $paidAt))
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->limit(200)
+            ->get(['id', 'content']);
+
+        foreach ($rows as $row) {
+            $content = (string) $row->content;
+
+            // ไล่จากใหม่ไปเก่า: เจอข้อความจ่ายสำเร็จก่อน = ใบที่เก่ากว่านี้จ่ายไปแล้วทั้งหมด
+            if ($this->detector->isVerifySuccessMessage($content)) {
+                return null;
+            }
+
+            // R2-1: โหมดผูกใบ — ข้ามใบอื่น แต่ยังเดินผ่านด่านข้อความจ่ายสำเร็จด้านบน
+            if ($onlySummaryId !== null && $row->id !== $onlySummaryId) {
+                continue;
+            }
+
+            $expected = $this->findExpectedPayment(
+                [['sender' => 'bot', 'content' => $content, 'metadata' => null]],
+                $receiver,
+                $extractItems ? $bot : null,
+                $matchAmount,
+                $tolerance,
+            );
+
+            if ($expected !== null) {
+                $expected['message_id'] = $row->id;
+
+                return $expected;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * เวลาของแถวเงินเข้าล่าสุดที่ไม่มีข้อความ "เงินเข้าแล้ว" รองรับ (job ค้างกลางทาง);
+     * null = ไม่มีแถว หรือแถวล่าสุดถูกข้อความสำเร็จรองรับแล้ว (ปกติ)
+     */
+    private function unacknowledgedPaidAt(Conversation $conversation): ?CarbonInterface
+    {
+        $paidAt = SlipVerification::where('conversation_id', $conversation->id)
+            ->whereIn('status', ['passed', 'manual_confirmed'])
+            ->latest('created_at')->first()?->created_at;
+        if ($paidAt === null) {
+            return null;
+        }
+
+        $acknowledged = Message::where('conversation_id', $conversation->id)
+            ->where('sender', 'bot')->where('type', 'text')->where('created_at', '>=', $paidAt)
+            ->orderBy('created_at')->orderBy('id')->limit(20)->pluck('content')
+            ->contains(fn ($c) => $this->detector->isVerifySuccessMessage((string) $c));
+
+        return $acknowledged ? null : $paidAt;
+    }
+
+    /**
+     * ประวัติสำหรับจับคู่เงิน: ปกติคืนตัวเดิม; ค้างกลางทาง = อ่านใหม่เฉพาะหลังแถวที่จ่าย
+     * (กันใบสรุปก่อนหน้าที่จ่ายแล้วถูกหยิบขึ้นมาจับซ้ำ — A8, ครอบ confirm-message และ LLM)
+     *
+     * @param  array<int, array{sender: string, content: string, metadata: mixed}>  $history
+     * @return list<array{sender: string, content: string, metadata: mixed}>
+     */
+    private function matchingHistory(Conversation $conversation, array $history): array
+    {
+        $paidAt = $this->unacknowledgedPaidAt($conversation);
+        if ($paidAt === null) {
+            return $history;
+        }
+
+        return Message::where('conversation_id', $conversation->id)
+            ->whereIn('sender', ['user', 'bot'])->where('type', 'text')
+            ->where('created_at', '>', $paidAt)
+            ->when($conversation->context_cleared_at, fn ($q, $at) => $q->where('created_at', '>', $at))
+            ->orderByDesc('created_at')->orderByDesc('id')->limit(15)->get()->reverse()
+            ->filter(fn (Message $m) => (string) $m->content !== '')
+            ->map(fn (Message $m) => ['sender' => $m->sender, 'content' => $m->content, 'metadata' => $m->metadata])
+            ->values()->all();
     }
 
     /**
@@ -298,7 +419,9 @@ class SlipVerificationService
             //   true/null (ไม่แน่ใจ/เรียกไม่ได้) = ถือเป็นสลิปอ่านไม่ได้ → alert แอดมิน (fail-safe)
             // ไม่มีออเดอร์ค้าง → เป็นรูปทั่วไป → พฤติกรรมเดิม (ไป vision, ไม่บันทึก)
             $configured = (string) ($bot->settings?->slip_receiver_account ?? '');
-            if ($this->findExpectedPayment($conversationHistory, $configured) !== null
+            if (($this->findExpectedPayment($conversationHistory, $configured) !== null
+                    || ($conversation !== null
+                        && $this->findCarriedOverPayment($bot, $conversation, null, false) !== null))
                 && ! $this->visionSaysNotSlip($isSlipCheck)) {
                 return $this->record($bot, $conversation, $message, $response->json(), new SlipVerificationResult(
                     isSlip: true, passed: false, failReason: 'unreadable',
@@ -357,11 +480,20 @@ class SlipVerificationService
 
         // เช็ค 3: ต้องมีออเดอร์ค้างชำระใน history
         // ด่าน 1 ข้อความสรุปยอด+เลขบัญชี (ใบที่ยอดตรงสลิปก่อน → ไม่เจอค่อยใบล่าสุด
-        // เพื่อให้ mismatch ยังรายงานยอดออเดอร์ล่าสุดได้) → ด่าน 2 ข้อความยืนยันขั้น 2
-        // (ยอดต้องตรง) → ด่าน 3 ให้ระบบสรุปออเดอร์เองจากบทสนทนา (เรียก LLM เฉพาะตอนสองด่านแรกพลาด)
+        // เพื่อให้ mismatch ยังรายงานยอดออเดอร์ล่าสุดได้) → ด่าน 2 ใบสรุปค้างข้ามคืน
+        // (หาจากตาราง messages ตรง ไม่สนการล้างบริบท/เพดานประวัติ — A7) → ด่าน 3
+        // ข้อความยืนยันขั้น 2 (ยอดต้องตรง) → ด่าน 4 ให้ระบบสรุปออเดอร์เองจากบทสนทนา
+        // (เรียก LLM เฉพาะตอนด่านก่อนหน้าพลาดหมด)
+        // ถ้ามีแถวจ่ายล่าสุดที่ไม่มีข้อความสำเร็จรองรับ (job ค้างกลางทาง) → ตัดประวัติ
+        // เหลือเฉพาะหลังแถวนั้น (A8 — กันใบที่จ่ายแล้วถูกจับซ้ำ ครอบทุกด่านรวม LLM)
+        if ($conversation !== null) {
+            $conversationHistory = $this->matchingHistory($conversation, $conversationHistory);
+        }
+
         $orderSource = 'summary';
         $tolerance = (float) ($bot->settings?->slip_amount_tolerance ?? 0);
         $expected = $this->findExpectedPayment($conversationHistory, $configured, $bot, $slipAmount, $tolerance)
+            ?? ($conversation !== null ? $this->findCarriedOverPayment($bot, $conversation, $slipAmount) : null)
             ?? $this->findExpectedPayment($conversationHistory, $configured, $bot);
         if ($expected === null) {
             $orderSource = 'confirm';
@@ -457,9 +589,12 @@ class SlipVerificationService
     }
 
     /**
-     * แจ้งแอดมินผ่าน Telegram เมื่อตรวจสลิปไม่ผ่าน (ไม่ throw — ไม่มี plugin ก็แค่ log warning)
+     * หาช่องทางแจ้งทีม (plugin telegram ที่เปิดใช้บน flow ปัจจุบัน/flow เริ่มต้น)
+     * ใช้ร่วมกันทั้ง notifyAdmin และ notifyPaymentClaim; คืน null เมื่อไม่มีช่องทาง
+     *
+     * @return array{token: string, chatId: string}|null
      */
-    public function notifyAdmin(Bot $bot, ?Conversation $conversation, SlipVerificationResult $result): void
+    private function alertChannel(Bot $bot, ?Conversation $conversation): ?array
     {
         $flow = $conversation?->currentFlow ?? $bot->defaultFlow;
         $plugin = $flow?->plugins()
@@ -470,7 +605,7 @@ class SlipVerificationService
         if (! $plugin) {
             Log::warning('Slip alert: no enabled telegram plugin', ['bot_id' => $bot->id]);
 
-            return;
+            return null;
         }
 
         $token = $plugin->config['access_token'] ?? '';
@@ -478,9 +613,65 @@ class SlipVerificationService
         if (empty($token) || empty($chatId)) {
             Log::warning('Slip alert: telegram plugin missing config', ['plugin_id' => $plugin->id]);
 
+            return null;
+        }
+
+        return ['token' => $token, 'chatId' => $chatId];
+    }
+
+    /**
+     * การ์ดแจ้งทีม "ลูกค้าแจ้งว่าโอนแล้วตอนร้านปิด — ยังไม่ได้ตรวจเงิน" (A6)
+     * ไม่มีปุ่มยืนยัน — ทีมต้องเปิดแชทตรวจเอง คืน false เมื่อไม่มี plugin/ส่งไม่สำเร็จ
+     * เพื่อให้ข้อความถัดไปของลูกค้าลองแจ้งใหม่ได้
+     */
+    public function notifyPaymentClaim(Bot $bot, ?Conversation $conversation, float $amount, string $quote): bool
+    {
+        $channel = $this->alertChannel($bot, $conversation);
+
+        if ($channel === null) {
+            return false;
+        }
+
+        $botName = TelegramAlertBotService::esc($bot->name);
+        $lines = ["⚠️ <b>ลูกค้าแจ้งว่าโอนแล้วตอนร้านปิด — ยังไม่ได้ตรวจเงิน</b> ({$botName})"];
+        if ($conversation !== null) {
+            $displayName = $conversation->customerProfile?->display_name;
+            $lines[] = $displayName !== null
+                ? '👤 '.TelegramAlertBotService::esc($displayName)." · แชท #{$conversation->id}"
+                : "👤 แชท #{$conversation->id}";
+        }
+        $lines[] = 'ยอดใบสรุปที่ค้าง: <code>'.self::formatBaht($amount).'</code> บาท';
+        $lines[] = '💬 ลูกค้า: '.TelegramAlertBotService::esc(mb_substr($quote, 0, 120));
+        $lines[] = 'กรุณาเช็คในแชทและยอดเงินเข้า';
+
+        try {
+            // call() ไม่ throw — ส่งไม่สำเร็จคืน null ต้องเช็คค่าคืนเพื่อให้ข้อความถัดไปลองใหม่
+            $sent = $this->alertBot->sendMessage($channel['token'], $channel['chatId'], implode("\n", $lines));
+
+            return $sent !== null;
+        } catch (\Throwable $e) {
+            Log::warning('Payment claim alert failed', [
+                'conversation_id' => $conversation?->id,
+                'error' => $e->getMessage(),
+            ]);
+
+            return false;
+        }
+    }
+
+    /**
+     * แจ้งแอดมินผ่าน Telegram เมื่อตรวจสลิปไม่ผ่าน (ไม่ throw — ไม่มี plugin ก็แค่ log warning)
+     */
+    public function notifyAdmin(Bot $bot, ?Conversation $conversation, SlipVerificationResult $result): void
+    {
+        $channel = $this->alertChannel($bot, $conversation);
+
+        if ($channel === null) {
             return;
         }
 
+        $token = $channel['token'];
+        $chatId = $channel['chatId'];
         $reason = self::FAIL_REASON_LABELS[$result->failReason] ?? ($result->failReason ?? 'unknown');
         $botName = TelegramAlertBotService::esc($bot->name);
 
