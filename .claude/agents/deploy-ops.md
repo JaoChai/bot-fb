@@ -65,7 +65,7 @@ All commands below start from the repository root and run in subshells so blocks
 ## Rollback (After Approval or Pre-Approved Rollback Criteria)
 
 1. Confirm the issue in Cloudflare Observability (`cf o11y telemetry query`; see [cf-003-log-analysis.md](../skills/deployment/rules/cf-003-log-analysis.md)) or Sentry.
-2. Roll back Worker `bot-fb-backend` via `cf workers deployments create -m live` using `<PREV_WORKER_VERSION_ID>`.
+2. Roll back Worker `bot-fb-backend` via `cf workers deployments create -m live` using `<PREV_WORKER_VERSION_ID>` (full rollback commands for steps 2–4 are in [rollback-001-procedure.md](../skills/deployment/rules/rollback-001-procedure.md)).
 3. Verify `constraints.regions: ["ENAM"]` and `tiers: [1, 2]` before rolling back the container via `cf containers applications rollouts create <BACKEND_APP_ID> -m live` using `<PREV_IMAGE_DIGEST>`.
 4. If frontend is affected, roll back `bot-fb-frontend` via `cf workers deployments create -m live`.
 5. Re-run all post-deploy health checks and investigate root cause.

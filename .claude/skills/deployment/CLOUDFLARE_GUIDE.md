@@ -62,7 +62,7 @@ All commands below start from the repository root and run in subshells so each b
 Send secret values via `stdin` with no trailing `\r\n` (never pass secrets in CLI arguments):
 
 ```bash
-(cd cloudflare/backend && printf '%s' "$SECRET_VALUE" | npx cf workers secrets update <NAME> --worker bot-fb-backend --type secret_text)
+(cd cloudflare/backend && printf '%s' "$SECRET_VALUE" | npx cf workers secrets update <NAME> -m live --worker bot-fb-backend --type secret_text)
 ```
 
 ### Container Constraints Guard (`ENAM` + `tiers: [1, 2]`)

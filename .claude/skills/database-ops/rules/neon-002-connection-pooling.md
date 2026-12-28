@@ -77,7 +77,7 @@ public function up(): void
 **BotFacebook Connection Setup:**
 
 ```bash
-# Cloudflare Worker secret (set via `cf workers secrets update DB_URL --worker bot-fb-backend --type secret_text`)
+# Cloudflare Worker secret (set via `cf workers secrets update DB_URL -m live --worker bot-fb-backend --type secret_text`)
 DB_URL=postgresql://...@ep-xxx-pooler.../db?sslmode=require
 
 # Queue worker uses direct

@@ -111,7 +111,7 @@ Before deploying `live`, record the rollback targets in an internal note (never 
 ## Environment Variables & Secrets
 
 - **Non-secret `plain_text` vars:** Declared in `cloudflare/backend/cloudflare.config.ts` per mode (`live` / `staging` / `staging-rehearsal`). `cf` sends `keepVars: false`, so every plain-text var must stay declared in `cloudflare.config.ts` (including `CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL=https://www.botjao.com` — never remove it).
-- **Secrets (`secret_text`):** Updated only via stdin with `npx cf workers secrets update <NAME> --worker <worker> --type secret_text` (never CLI args, never committed). Changing env/secrets requires container restart/rollout and explicit approval.
+- **Secrets (`secret_text`):** Updated only via stdin with `npx cf workers secrets update <NAME> -m <mode> --worker <worker> --type secret_text` (never CLI args, never committed). Changing env/secrets requires container restart/rollout and explicit approval.
 
 ## Troubleshooting Quick Table
 

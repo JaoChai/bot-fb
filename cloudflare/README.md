@@ -15,7 +15,7 @@
 
 ## 1. Secrets และ vars ที่ต้องตั้ง (ค่าลับผ่าน `cf workers secrets update` ทาง stdin เท่านั้น ห้ามใส่ในไฟล์)
 
-ส่งค่าผ่าน `stdin` แบบไม่มี `\r\n` ท้ายบรรทัด ด้วย `npx cf workers secrets update <NAME> --worker <worker> --type secret_text` (ห้ามส่งค่าลับผ่านอาร์กิวเมนต์ CLI):
+ส่งค่าผ่าน `stdin` แบบไม่มี `\r\n` ท้ายบรรทัด ด้วย `npx cf workers secrets update <NAME> -m <mode> --worker <worker> --type secret_text` (ห้ามส่งค่าลับผ่านอาร์กิวเมนต์ CLI):
 - `APP_KEY`
 - `APP_URL` (staging เก็บเป็น `secret_text`; `live` ประกาศเป็น `plain_text` ใน `cloudflare.config.ts`)
 - `DB_URL`

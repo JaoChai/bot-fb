@@ -377,7 +377,7 @@ $results = DB::table('embeddings')
 # 1. Non-secret vars: declare every plain_text var in cloudflare/backend/cloudflare.config.ts
 #    (cf sends keepVars: false, so omitted plain_text vars are removed on deploy)
 # 2. Secrets: upload via stdin only from repository root (after owner approval):
-#    (cd cloudflare/backend && printf '%s' "$VALUE" | npx cf workers secrets update <NAME> --worker bot-fb-backend --type secret_text)
+#    (cd cloudflare/backend && printf '%s' "$VALUE" | npx cf workers secrets update <NAME> -m live --worker bot-fb-backend --type secret_text)
 # 3. Rollout/restart container from repository root: (cd cloudflare/backend && npm run deploy:live) so entrypoint.sh runs php artisan config:cache
 # 4. For Vite (frontend), use VITE_ prefix and rebuild frontend/dist before deploying
 ```
