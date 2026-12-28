@@ -5,7 +5,7 @@
 | Worker | โดเมน (`live`) | หน้าที่ | Container |
 |---|---|---|---|
 | `bot-fb-frontend` | `www.botjao.com` | Static Assets + SPA fallback + `/health` | ไม่มี |
-| `bot-fb-backend` | `api.botjao.com`, `ws.botjao.com` | HTTP API (`:8080`) + Reverb WS loopback (`:8081` ผ่าน `REVERB_WS_HOSTS`) + Cron `* * * * *` keep-warm (`staging` ไม่มี cron) | `basic` (1 GiB RAM, regions `["OC", "WNAM"]`) |
+| `bot-fb-backend` | `api.botjao.com`, `ws.botjao.com` | HTTP API (`:8080`) + Reverb WS loopback (`:8081` ผ่าน `REVERB_WS_HOSTS`) + Cron `* * * * *` keep-warm (`staging` ไม่มี cron) | `basic` (1 GiB RAM, region `["ENAM"]` — เส้นทางถึงฐานข้อมูล (AWS Oregon) เสถียรกว่า · **ห้าม APAC** เพราะ OpenRouter ตอบ 403) |
 
 - ทุก env (secrets/vars) ที่ Worker เห็น จะถูกส่งต่อเป็น process env ของ container (`src/index.ts` forward ทุกค่าที่เป็น string) — แก้ env/secret แล้วต้อง rollout/restart container
 - Safety flags ของ backend เป็น **fail-closed**: ไม่ตั้ง/ตั้งผิด = `false` เสมอ

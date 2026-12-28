@@ -123,7 +123,9 @@ export default defineConfig(({ mode }) => {
     instanceType: "basic",
     maxInstances: 1,
     schedulingPolicy: "default",
-    constraints: { regions: ["OC", "WNAM"] },
+    // ENAM: stable network path to the database region (AWS Oregon).
+    // APAC stays forbidden: an HK placement gets 403s from OpenRouter.
+    constraints: { regions: ["ENAM"] },
     observability: { logs: { enabled: true } },
   });
 

@@ -51,7 +51,9 @@ Schedule::command('rag:cleanup-cache')
 
 // Customer follow-up scan (B6d) — silent rooms get their projection refreshed,
 // candidate rows created, drafting jobs queued, and left-behind cards offered.
-// expiresAt 5: every 15 minutes, worst run is the 151-room refresh (~seconds).
+// The scheduler mutex below only guards dispatch; the in-run overlap guard lives
+// in the job's WithoutOverlapping middleware (TTL 300 s, dontRelease), which
+// also covers pre-deploy payloads still sitting in the old queue.
 Schedule::job(new ProcessCustomerFollowUps)->everyFifteenMinutes()->name('customer-follow-up-scan')->withoutOverlapping(5);
 
 // Close expired cards, obsolete pre-draft work and outcome windows (B6f).
