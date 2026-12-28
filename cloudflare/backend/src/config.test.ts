@@ -124,7 +124,7 @@ function extractTextVars(env: Record<string, unknown> | undefined): Record<strin
 
 describe("cloudflare/backend config", () => {
   it.each(["live", "staging", "staging-rehearsal"] as const)(
-    "preserves shared invariants, cron, OC/WNAM regions, and zero secrets in mode=%s",
+    "preserves shared invariants, cron, ENAM region, and zero secrets in mode=%s",
     (mode) => {
     const config = configFn({ mode, isPreview: false });
     const worker: WorkerConfig = config.worker;
@@ -173,7 +173,7 @@ describe("cloudflare/backend config", () => {
     expect(backendExport.container?.instanceType).toBe("basic");
     expect(backendExport.container?.maxInstances).toBe(1);
     expect(backendExport.container?.schedulingPolicy).toBe("default");
-    expect(backendExport.container?.constraints.regions).toEqual(["OC", "WNAM"]);
+    expect(backendExport.container?.constraints.regions).toEqual(["ENAM"]);
     expect(backendExport.container?.constraints.regions).not.toContain("APAC");
     expect(backendExport.container?.observability).toEqual({ logs: { enabled: true } });
 

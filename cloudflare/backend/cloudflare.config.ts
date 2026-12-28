@@ -123,7 +123,10 @@ export default defineConfig(({ mode }) => {
     instanceType: "basic",
     maxInstances: 1,
     schedulingPolicy: "default",
-    constraints: { regions: ["OC", "WNAM"] },
+    // DB lives in AWS us-west-2 (Oregon); the OC/WNAM placement lost its route to
+    // the DB and took the whole backend down (2026-12-28). ENAM keeps a working
+    // path. APAC stays forbidden: an HK placement gets 403s from OpenRouter.
+    constraints: { regions: ["ENAM"] },
     observability: { logs: { enabled: true } },
   });
 
