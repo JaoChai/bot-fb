@@ -74,7 +74,7 @@ $bot->save();
 
 3. **Update Environment Variable**
 ```bash
-# In Railway dashboard or .env
+# In flow plugin config (DB) or Cloudflare Worker secrets (via cf workers secrets update)
 TELEGRAM_BOT_TOKEN=123456789:ABCdefGHIjklMNOpqrsTUVwxyz
 
 # No quotes, no spaces

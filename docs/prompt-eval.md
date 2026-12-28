@@ -51,13 +51,14 @@ php artisan prompt:eval --json=/tmp/eval.json
 **เคสไหนถือว่า "ผ่าน" ต้องผ่านครบทุกรอบที่สั่งด้วย `--runs`** — ถ้ารัน `--runs=3` แล้วผ่าน 2/3 ถือว่า
 เคสนั้นตก
 
-## วิธีรันบน prod
+## วิธีรันก่อนขึ้น prod
+
+Cloudflare Containers มีคำสั่ง `cf containers ssh <id>` โดย `cloudflare/backend/cloudflare.config.ts` ไม่ได้กำหนด `ssh.enabled` (เอกสาร [Cloudflare Containers SSH](https://developers.cloudflare.com/containers/guides/ssh/) ระบุว่าค่าเริ่มต้นคือเปิด `ssh.enabled: true` และการต่อเข้าจริงขึ้นกับสิทธิ์บัญชี คีย์ SSH และ scheduling policy — ไม่ระบุสถานะ SSH บนระบบจริง) ทั้งการใช้ SSH กับระบบจริงและการเปลี่ยนค่าต้องได้รับอนุมัติจากเจ้าของก่อน จึงให้รัน `php artisan prompt:eval` บนเครื่อง dev หรือสภาพแวดล้อม staging ที่ต่อฐานข้อมูลทดสอบ/สำเนาแทน (ห้ามเขียนข้อมูลทดสอบลงฐาน prod จริงโดยไม่ได้รับอนุมัติ):
 
 ```bash
-railway ssh -- php /var/www/html/artisan prompt:eval
+# รันจาก root ของ repo
+(cd backend && php artisan prompt:eval)
 ```
-
-**หมายเหตุ:** container บน prod รากอยู่ที่ `/var/www/html` ไม่ใช่ `/app` — ต้องระบุ path เต็มแบบนี้
 
 ## ทำไมต้องรันหลายรอบ (`--runs`)
 

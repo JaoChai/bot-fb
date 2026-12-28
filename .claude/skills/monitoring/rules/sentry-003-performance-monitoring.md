@@ -70,7 +70,7 @@ mcp__sentry__search_events(
 # Specific endpoint
 mcp__sentry__search_events(
   organizationSlug='your-org',
-  naturalLanguageQuery='transactions for /api/chat endpoint'
+  naturalLanguageQuery='transactions for /api/webhook/{token} endpoint'
 )
 
 # Database queries
@@ -112,7 +112,7 @@ $span->finish();
 | Goal | Query |
 |------|-------|
 | Slow transactions | `transactions slower than 2 seconds` |
-| Specific endpoint | `transactions for /api/chat` |
+| Specific endpoint | `transactions for /api/webhook/{token}` |
 | Error transactions | `transactions with errors` |
 | Database spans | `spans with db operations` |
 | AI operations | `spans with ai.* operations` |
@@ -123,7 +123,7 @@ $span->finish();
 # Check performance improved
 mcp__sentry__search_events(
   organizationSlug='your-org',
-  naturalLanguageQuery='average response time for /api/chat last hour'
+  naturalLanguageQuery='average response time for /api/webhook/{token} last hour'
 )
 ```
 
@@ -138,7 +138,7 @@ mcp__sentry__search_events(
 ## Project-Specific Notes
 
 **BotFacebook Context:**
-- Critical transactions: /api/webhook, /api/chat
+- Critical transactions: /api/webhook/{token}, /api/bots/{botId}/flows/{flowId}/stream
 - Spans to track: AI calls, embedding, search
 - Sample rate: 20% for production
 - P95 target: < 1.5s for AI responses

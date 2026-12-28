@@ -28,7 +28,8 @@ relatedRules: [queue-001-failed-jobs, line-001-signature-validation]
 
 ```bash
 # Search for specific message in logs
-railway logs --filter "message_id:abc123"
+# Live has no correlation_id in backend/app and sets LOG_LEVEL=warning.
+# Query Cloudflare Observability (`cf o11y telemetry query`; runnable syntax in ../../deployment/rules/cf-003-log-analysis.md) for queue worker stdout (`ProcessLINEWebhook`, `ProcessAggregatedMessages`) or warning/error logs by `bot_id`/`conversation_id`, and inspect `messages` via read-only Neon SQL.
 
 # Check all stages
 grep "abc123" storage/logs/laravel.log
@@ -255,5 +256,5 @@ grep "Trace:" storage/logs/laravel.log | \
 **BotFacebook Context:**
 - Correlation ID stored in `messages.correlation_id`
 - Trace stages: webhook_received → job_dispatched → ai_started → ai_complete → reply_sent
-- Logs shipped to Railway with correlation filter
+- Logs streamed to Cloudflare Observability (`cf o11y`)
 - Debug command: `php artisan bot:trace {message_id}`

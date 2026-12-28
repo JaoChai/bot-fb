@@ -17,7 +17,7 @@
   "techStack": {
     "llm": "OpenRouter API",
     "models": ["GPT-4", "Claude", "Gemini", "Llama"],
-    "framework": "Laravel 12"
+    "framework": "Laravel 13"
   },
   "bestPractices": [
     "Always sanitize user input before including in prompts",

@@ -1,69 +1,64 @@
 ---
 name: monitoring
 description: |
-  Observability and monitoring for Sentry, Railway logs, Neon metrics.
+  Observability and monitoring for Sentry, Cloudflare Observability (cf o11y), and Neon metrics.
   Triggers: 'error tracking', 'logs', 'monitoring', 'alerts', 'health check', 'production issue'.
   Use when: debugging production issues, setting up alerts, analyzing application health.
 allowed-tools:
   - Bash(curl*)
+  - Bash(cf*)
+  - Bash(npx cf*)
   - Read
   - Grep
 context:
-  - path: config/sentry.php
-  - path: config/logging.php
-  - path: app/Exceptions/Handler.php
+  - path: backend/config/sentry.php
+  - path: backend/config/logging.php
+  - path: cloudflare/README.md
 ---
 
 # Monitoring & Observability
 
-Production monitoring for BotFacebook.
+Production monitoring for `bot-fb` on Cloudflare Workers & Containers + Neon PostgreSQL + Sentry.
+
+> **Safety Rule:** Monitoring is read-only. Never deploy, run migrations, or change env/secrets without explicit owner approval. Never run `wrangler` or `cf auth login`, and never log secrets or customer data.
 
 ## Quick Start
 
 1. **Error occurred?** → Check Sentry first
-2. **Deployment issue?** → Check Railway logs
-3. **Performance problem?** → Check metrics/slow queries
-4. **Bot not responding?** → Use `/webhook-debug` instead
+2. **Runtime / deploy / worker issue?** → Query Cloudflare Observability logs (`cf o11y telemetry query` — see [cf-003-log-analysis.md](../deployment/rules/cf-003-log-analysis.md))
+3. **Performance problem?** → Check Neon slow queries (`mcp__neon__list_slow_queries`) and container region (`ENAM`)
+4. **Bot not responding?** → Check `/api/health`, `/api/health/realtime`, and use `/webhook-debug`
 
-## MCP Tools Available
+## Tools Available
 
 | Tool | Commands | Use For |
 |------|----------|---------|
-| **sentry** | `search_issues`, `get_issue_details`, `analyze_issue_with_seer` | Error analysis |
-| **railway** | `get-logs`, `list-deployments` | Deployment logs |
-| **neon** | `list_slow_queries`, `run_sql` | Database metrics |
+| **Cloudflare (`cf` CLI)** | `cf o11y telemetry query` ([cf-003](../deployment/rules/cf-003-log-analysis.md)), `cf containers applications instances list`, `cf workers deployments list` | Runtime & container logs, deployment status |
+| **Sentry** | `search_issues`, `get_issue_details`, `analyze_issue_with_seer`, `find_releases` | Error & stack trace analysis |
+| **Neon** | `list_slow_queries`, `run_sql` (read-only) | Database metrics & slow queries |
 
-## Error Tracking (Sentry)
+## Health Endpoints
 
-### Search for Issues
+All commands below start from the repository root.
 
-```python
-mcp__sentry__search_issues(
-  organizationSlug='your-org',
-  naturalLanguageQuery='unresolved errors in production last 24 hours'
-)
+```bash
+curl -sS https://api.botjao.com/api/health
+curl -sS https://api.botjao.com/api/health/realtime
+curl -sS https://www.botjao.com/health
+
+# Authenticated detailed diagnostics (auth:sanctum): DB/cache/queue latencies + circuit_breakers
+curl -sS -H "Authorization: Bearer <token>" https://api.botjao.com/api/health/detailed
 ```
 
-### Common Sentry Queries
+## Log Analysis (Cloudflare Observability)
 
-| What to Find | Query |
-|--------------|-------|
-| Unresolved errors | `is:unresolved` |
-| Last 24 hours | `firstSeen:-24h` |
-| Specific user | `user.email:xxx@xxx.com` |
-| High frequency | `times_seen:>100` |
-| Production only | `environment:production` |
+`bot-fb-backend` writes Laravel and supervisor logs to `stderr`/`stdout` (`LOG_CHANNEL=stack`, `LOG_STACK=stderr`, `LOG_LEVEL=warning`).
 
-## Log Analysis (Railway)
-
-### Get Logs
-
-```python
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='deploy',
-  filter='@level:error',
-  lines=100
+```bash
+(
+  cd cloudflare/backend && \
+  npx cf o11y telemetry query --help && \
+  npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
 )
 ```
 
@@ -71,19 +66,17 @@ mcp__railway__get-logs(
 
 | Issue | Log Pattern |
 |-------|-------------|
-| PHP Error | `PHP Fatal error` |
-| Memory issue | `Allowed memory size exhausted` |
-| Timeout | `Maximum execution time exceeded` |
-| Queue failure | `Job failed` |
-| Auth failure | `Unauthenticated` |
+| PHP Error | `PHP Fatal error` / `production.ERROR` |
+| Memory / Timeout | `Allowed memory size exhausted` / `TimeoutExceededException` / `SIGKILL` |
+| DB Network Drop | `SQLSTATE[08006]` / `server closed the connection unexpectedly` |
+| OpenRouter Geo-Block | `403` (verify container is in `ENAM`, never `APAC`) |
+| Queue Failure | `FAIL` / `MaxAttemptsExceededException` |
 
 ## Database Metrics (Neon)
 
-### Slow Queries
-
 ```python
 mcp__neon__list_slow_queries(
-  projectId='your-project-id',
+  projectId='<neon-project-id>',
   minExecutionTime=1000  # ms
 )
 ```
@@ -94,41 +87,20 @@ mcp__neon__list_slow_queries(
 |--------|--------|-------|
 | API Response | < 500ms | > 2s |
 | Error Rate | < 1% | > 5% |
-| Queue Size | < 100 | > 500 |
+| Database Queue Depth | 0–10 | > 100 |
+| Follow-up Scan Duration | <= 120s (cap 240s) | > 180s or SIGKILL |
 | DB Query | < 100ms | > 500ms |
 
-## Application Observability Models
+## Application Observability
 
-| Model/Service | Purpose |
-|---------------|---------|
-| `AgentCostUsage` | AI cost tracking per agent/model - monitor spend and usage patterns |
-| `ResilienceMetricsService.php` | Circuit breaker metrics - track service health and failure rates |
-| `SecondAILog` | Second AI audit logging - trace secondary AI decisions and responses |
-| `InjectionAttemptLog` | Prompt injection monitoring - detect and log injection attempts |
-
-## Key Files
-
-| File | Purpose |
-|------|---------|
-| `config/sentry.php` | Sentry configuration |
-| `config/logging.php` | Log channels |
-| `app/Exceptions/Handler.php` | Exception handling |
+- **`backend/app/Services/ResilienceMetricsService.php`**: Records circuit breaker state transitions (`recordCircuitStateChange`) and fallbacks (`recordFallbackUsed`) via `Log::info` (suppressed in live Cloudflare logs because live runs `LOG_LEVEL=warning`), attaches Sentry breadcrumbs (`category: 'circuit_breaker'`), and captures a Sentry `warning` message when a circuit transitions to `open`. In production, inspect circuit breaker state via Sentry or `GET /api/health/detailed`.
+- **`GET /api/health/detailed`** (`auth:sanctum`, `backend/app/Http/Controllers/Api/HealthController.php`): Exposes per-component `checks` (`database`, `cache`, `queue` latencies/errors) alongside live `circuit_breakers` statuses.
 
 ## Detailed Guides
 
 - **Debug Workflows**: See [DEBUG_WORKFLOW.md](DEBUG_WORKFLOW.md)
+- **Log Patterns**: See [LOG_PATTERNS.md](LOG_PATTERNS.md)
 - **SQL Queries**: See [SQL_QUERIES.md](SQL_QUERIES.md)
 - **Metrics Reference**: See [METRICS.md](METRICS.md)
 - **Sentry Setup**: See [SENTRY_GUIDE.md](SENTRY_GUIDE.md)
-
-## Troubleshooting
-
-```bash
-# Check health endpoint
-curl https://api.botjao.com/health
-
-# Use MCP tools for detailed analysis
-# sentry: search_issues → get_issue_details → analyze_issue_with_seer
-# railway: get-logs with filter='error'
-# neon: list_slow_queries
-```
+- **Rule Index**: See [AGENTS.md](AGENTS.md)

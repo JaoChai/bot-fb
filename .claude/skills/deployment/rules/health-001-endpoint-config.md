@@ -2,175 +2,58 @@
 id: health-001-endpoint-config
 title: Health Endpoint Configuration
 impact: HIGH
-impactDescription: "Health checks fail, Railway thinks service is down"
+impactDescription: "Checking the wrong URL or ignoring /api/health/realtime misses silent worker/Reverb outages"
 category: health
-tags: [health, endpoint, railway, monitoring]
-relatedRules: [railway-001-deploy-failure, health-002-component-checks]
+tags: [health, endpoint, cloudflare, verification]
+relatedRules: [cf-001-deploy-failure, health-002-component-checks, cf-005-domain-setup]
 ---
 
 ## Symptom
 
-- Deployment fails health check
-- Service marked unhealthy in Railway
-- Automatic restarts triggered
-- No response from /health endpoint
+- `curl https://api.botjao.com/health` returns 404 (wrong path — backend route is `/api/health`)
+- `/api/health` is 200 while Reverb or queue workers are degraded
+- `/api/health/realtime` briefly appears stale right after a container restart
 
 ## Root Cause
 
-1. Health route not defined
-2. Endpoint returns wrong status code
-3. Response takes too long
-4. Endpoint throws exception
-5. Wrong path configured in Railway
+1. Using outdated `/health` path on `api.botjao.com` instead of `/api/health` and `/api/health/realtime`
+2. Checking `/api/health/realtime` before the first minute tick of `health:check-realtime` completes (wait `60–90s` after container boot)
 
 ## Diagnosis
 
-### Quick Check
-
 ```bash
-# Test health endpoint locally
-curl -v http://localhost:8000/health
-curl -v http://localhost:8000/api/health
+# 1. Backend API + DB health
+curl -sS -w "\nHTTP %{http_code}\n" https://api.botjao.com/api/health
 
-# Test production
-curl -v https://api.botjao.com/health
+# 2. Backend Reverb + Queue snapshot (produced every minute by scheduler)
+curl -sS -w "\nHTTP %{http_code}\n" https://api.botjao.com/api/health/realtime
 
-# Check response code (should be 200)
-curl -s -o /dev/null -w "%{http_code}" https://api.botjao.com/health
-```
+# 3. Frontend Worker health
+curl -sS -w "\nHTTP %{http_code}\n" https://www.botjao.com/health
 
-### Detailed Analysis
-
-```bash
-# Check response time
-curl -w "Time: %{time_total}s\n" -o /dev/null -s https://api.botjao.com/health
-
-# Check response body
-curl -s https://api.botjao.com/health | jq .
-
-# Check Railway logs for health check failures
-railway logs --filter "health" --lines 50
+# 4. Authenticated detailed health (requires auth:sanctum Bearer token)
+curl -sS -H "Authorization: Bearer <token>" https://api.botjao.com/api/health/detailed
 ```
 
 ## Solution
 
-### Fix Steps
-
-1. **Create health route**
-```php
-// routes/web.php or routes/api.php
-Route::get('/health', function () {
-    return response()->json([
-        'status' => 'ok',
-        'timestamp' => now()->toIso8601String(),
-    ]);
-});
-```
-
-2. **Add comprehensive health check**
-```php
-// routes/api.php
-Route::get('/health', [HealthController::class, 'check']);
-
-// app/Http/Controllers/HealthController.php
-class HealthController extends Controller
-{
-    public function check(): JsonResponse
-    {
-        $health = [
-            'status' => 'ok',
-            'timestamp' => now()->toIso8601String(),
-            'checks' => [],
-        ];
-
-        // Database check
-        try {
-            DB::connection()->getPdo();
-            $health['checks']['database'] = 'connected';
-        } catch (\Exception $e) {
-            $health['status'] = 'degraded';
-            $health['checks']['database'] = 'disconnected';
-        }
-
-        // Cache check
-        try {
-            Cache::put('health-check', true, 10);
-            $health['checks']['cache'] = Cache::get('health-check') ? 'working' : 'failed';
-        } catch (\Exception $e) {
-            $health['status'] = 'degraded';
-            $health['checks']['cache'] = 'failed';
-        }
-
-        $statusCode = $health['status'] === 'ok' ? 200 : 503;
-
-        return response()->json($health, $statusCode);
-    }
-}
-```
-
-3. **Configure Railway health check**
-```toml
-# railway.toml
-[deploy]
-healthcheckPath = "/health"
-healthcheckTimeout = 30
-```
-
-4. **Ensure fast response**
-```php
-// Health check should be fast - no heavy operations
-Route::get('/health', function () {
-    // Don't do: DB queries, external API calls, file operations
-    // Do: Simple status response
-    return response()->json(['status' => 'ok']);
-});
-```
-
-### Health Response Format
-
-```json
-{
-    "status": "ok",
-    "timestamp": "2024-01-15T10:30:00Z",
-    "checks": {
-        "database": "connected",
-        "cache": "working",
-        "queue": "connected"
-    },
-    "version": "1.0.0"
-}
-```
+Always verify the public health layers after deploy or during incident triage, and use `/api/health/detailed` for authenticated debugging:
+1. Container internal boot probe: `GET /up` (`cloudflare/backend/Dockerfile`, used by Worker `waitForReady` and keep-warm cron).
+2. Backend DB health: `GET https://api.botjao.com/api/health` → `200` (returns `status` + `timestamp`; `503` if unhealthy).
+3. Backend realtime & queue health: `GET https://api.botjao.com/api/health/realtime` → `200` with `status: "healthy"`, `checks.broadcasting.live: true`, `checks.queue.ok: true`, `age_seconds <= 90` (after waiting 60–90s post-boot).
+4. Backend detailed diagnostics (`auth:sanctum`, `backend/routes/api.php`): `GET https://api.botjao.com/api/health/detailed` → returns per-component `checks` (`database`, `cache`, `queue` with latencies and error details) plus `circuit_breakers` statuses (`200` if `healthy`, else `503`).
+5. Frontend health: `GET https://www.botjao.com/health` → `200` (`{"status":"ok"}`).
 
 ## Verification
 
-```bash
-# Test endpoint exists
-curl -sf https://api.botjao.com/health && echo "OK" || echo "FAILED"
-
-# Test response time (should be < 1s)
-time curl -s https://api.botjao.com/health > /dev/null
-
-# Test response format
-curl -s https://api.botjao.com/health | jq '.status'
-# Should return "ok"
-
-# Test with Railway
-railway status
-# Should show healthy
-```
+All live endpoints return HTTP `200`, plus `ws.botjao.com/apps/1/channels` returns `404` and `ws.botjao.com/app/probe` returns `426`.
 
 ## Prevention
 
-- Keep health endpoint simple and fast
-- Return 200 for healthy, 503 for unhealthy
-- Don't do heavy operations in health check
-- Set appropriate timeout in Railway
-- Monitor health check failures
+- Keep `.github/workflows/ci.yml` (`post-deploy-smoke`) aligned with `/api/health`, `/api/health/realtime`, and `www.botjao.com/health`
+- Never report realtime health as failed before waiting 60–90s after a fresh container boot
 
 ## Project-Specific Notes
 
 **BotFacebook Context:**
-- Health endpoints: `/health`, `/api/health`
-- Expected response time: < 500ms
-- Includes: database, cache status
-- Railway healthcheck timeout: 30s
+- `health:check-realtime` runs inline every minute (`backend/routes/console.php`) and writes snapshots to `/var/www/html/storage/framework/health`

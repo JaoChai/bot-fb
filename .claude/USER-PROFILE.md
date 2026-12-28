@@ -112,7 +112,7 @@ UX|UI|design|หน้าตา:
 ## 📊 Context ที่ต้องรู้
 
 ### โปรเจค BotFacebook
-- **Backend**: Laravel 12 + PostgreSQL (Neon) + Railway
+- **Backend**: Laravel 13 + PostgreSQL (Neon) + Cloudflare Workers & Containers
 - **Frontend**: React 19 + TypeScript + Tailwind CSS + **shadcn/ui** (new-york style)
 - **UI Components**: ใช้ shadcn/ui เป็นหลัก (24 components)
 - **Icons**: lucide-react

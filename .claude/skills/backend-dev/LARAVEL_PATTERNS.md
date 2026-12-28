@@ -1,4 +1,4 @@
-# Laravel 12 Patterns
+# Laravel 13 Patterns
 
 ## Controller Pattern
 

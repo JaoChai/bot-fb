@@ -28,8 +28,7 @@ LINE validates webhooks using HMAC-SHA256 signature. Common causes:
 ### Quick Check
 
 ```bash
-# Check Railway logs for signature errors
-railway logs --filter "signature"
+# Query Cloudflare Observability (`cf o11y telemetry query`; runnable syntax in ../../deployment/rules/cf-003-log-analysis.md) for "signature" errors
 
 # Check channel secret is set
 grep CHANNEL_SECRET .env
@@ -60,7 +59,7 @@ Log::debug('Signature debug', [
 1. **Verify Channel Secret**
    - Go to LINE Developers Console
    - Copy Channel Secret exactly (no spaces)
-   - Update `.env` and Railway env vars
+   - Update bot channel settings in DB (or Cloudflare Worker secrets via `cf workers secrets update`, with approval)
 
 2. **Ensure Raw Body Access**
 ```php

@@ -1,147 +1,54 @@
 ---
 id: env-003-config-sync
-title: Environment Configuration Sync Issues
+title: Environment Config Sync and Container Restart
 impact: MEDIUM
-impactDescription: "Local and production configs out of sync"
+impactDescription: "Updated Worker env vars or secrets do not reach a running container until it restarts"
 category: env
-tags: [environment, config, sync, local, production]
-relatedRules: [env-001-required-vars, env-004-env-mismatch]
+tags: [environment, config, sync, production]
+relatedRules: [env-001-required-vars, env-004-env-mismatch, cf-004-service-config]
 ---
 
 ## Symptom
 
-- Feature works locally but not in production
-- Different behavior between environments
-- Missing config keys in production
-- Cache issues after deployment
+- A var or secret was updated on Cloudflare, yet Laravel still behaves with the old value
+- Staging and live drift in plain-text configuration
 
 ## Root Cause
 
-1. .env.example not updated
-2. Config cache stale
-3. New vars added but not deployed
-4. Default values differ from production
-5. Laravel config caching issues
+1. `cloudflare/backend/src/index.ts` forwards Worker `env` into the container at `container.start({ env })` — updating a var/secret alone does not restart an already-running container
+2. Laravel caches config at container boot (`php artisan config:cache` in `cloudflare/backend/entrypoint.sh`)
+3. `plain_text` vars were changed manually outside `cloudflare.config.ts` and wiped on the next `cf deploy` (`keepVars: false`)
 
 ## Diagnosis
 
-### Quick Check
+All commands below start from the repository root.
 
 ```bash
-# Compare local vs production
-cat .env.example | grep -v "^#" | cut -d= -f1 | sort > local-keys.txt
-railway variables --kv | cut -d= -f1 | sort > railway-keys.txt
-diff local-keys.txt railway-keys.txt
-```
+# Compare config.ts output against live bindings via dry-run
+(cd cloudflare/backend && npx cf deploy -m live --containers-rollout immediate --durable-objects-code-update-mode immediate --dry-run)
 
-### Detailed Analysis
-
-```bash
-# Check for new config values in code
-git log --oneline -20 --name-only | grep "config/"
-
-# Find config usages
-grep -r "config\(" --include="*.php" | grep -v "^vendor" | head -20
-
-# Check cached config
-railway exec "php artisan config:show"
+# Check the boot log line emitted by entrypoint.sh after restart:
+# boot: app_env=... registration_open=... db_persistent=...
 ```
 
 ## Solution
 
-### Fix Steps
+> **Approval Required:** Deploying or restarting production containers requires explicit owner approval.
 
-1. **Update .env.example**
-```bash
-# When adding new env var
-# 1. Add to .env (local)
-# 2. Add to .env.example (template)
-# 3. Set in Railway
-
-echo "NEW_FEATURE_ENABLED=true" >> .env.example
-git add .env.example
-git commit -m "docs: add NEW_FEATURE_ENABLED to env example"
-```
-
-2. **Clear config cache**
-```bash
-# After changing configs in production
-railway exec "php artisan config:clear"
-railway exec "php artisan cache:clear"
-
-# Or redeploy (clears automatically)
-railway up
-```
-
-3. **Sync missing variables**
-```bash
-# Find missing in Railway
-comm -23 <(cat .env.example | grep -v "^#" | cut -d= -f1 | sort) \
-         <(railway variables --kv | cut -d= -f1 | sort)
-
-# Add missing
-railway variables set MISSING_VAR=value
-```
-
-4. **Use sensible defaults**
-```php
-// config/features.php
-return [
-    // Has safe default
-    'new_feature' => env('NEW_FEATURE_ENABLED', false),
-
-    // Requires explicit setting (no default)
-    'api_key' => env('REQUIRED_API_KEY'),
-];
-```
-
-### Sync Script
-
-```bash
-#!/bin/bash
-# scripts/sync-env-check.sh
-
-echo "Checking env sync..."
-
-# Get keys from .env.example
-LOCAL_KEYS=$(cat .env.example | grep -v "^#" | grep "=" | cut -d= -f1 | sort)
-
-# Get keys from Railway
-RAILWAY_KEYS=$(railway variables --kv | cut -d= -f1 | sort)
-
-echo "Missing in Railway:"
-comm -23 <(echo "$LOCAL_KEYS") <(echo "$RAILWAY_KEYS")
-
-echo ""
-echo "Extra in Railway (probably OK):"
-comm -13 <(echo "$LOCAL_KEYS") <(echo "$RAILWAY_KEYS")
-```
+1. **Treat `cloudflare/backend/cloudflare.config.ts` as the single source of truth** for all non-secret vars.
+2. **Apply changes through a PR** + `npm run deploy:live` (uses `--containers-rollout immediate --durable-objects-code-update-mode immediate` so the container restarts and re-runs `php artisan config:cache`).
+3. **Never rely on out-of-band plain-text var edits** in Cloudflare Dashboard without syncing `cloudflare.config.ts`.
 
 ## Verification
 
-```bash
-# Run sync check
-./scripts/sync-env-check.sh
-
-# Verify app works
-curl -s https://api.botjao.com/health | jq .
-
-# Check for config errors
-railway logs --filter "config" --lines 50
-```
+Confirm container `started_at` is newer than the deploy time (`cf containers applications instances list`) and `boot: app_env=production ...` appears in `cf o11y` logs.
 
 ## Prevention
 
-- Always update .env.example with new vars
-- Include env changes in PR descriptions
-- Document env vars in code comments
-- Set up CI check for .env.example sync
-- Clear caches after config changes
+- Keep `cloudflare/backend/src/config.test.ts` validating live and staging env maps
+- Run `--dry-run` before every deploy to catch unintended var diffs
 
 ## Project-Specific Notes
 
 **BotFacebook Context:**
-- .env.example maintained in Git
-- Config cache cleared on deploy
-- New features behind feature flags
-- Sync check script available
+- `entrypoint.sh` runs `config:cache`, `event:cache`, and `route:cache` on every boot (never `php artisan optimize`, because this API has no `resources/views` directory)

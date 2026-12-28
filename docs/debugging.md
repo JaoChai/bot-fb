@@ -6,7 +6,7 @@
 
 ```
 1. Reproduce ปัญหา
-2. Check Logs (Sentry, Railway, Browser)
+2. Check Logs (Sentry, Cloudflare Observability `cf o11y`, Browser)
 3. Search Memory (/mem-search)
 4. Isolate the Issue
 5. Fix & Test
@@ -41,24 +41,26 @@ sentry-cli issues list
 
 ---
 
-### Railway (Deployment & Logs)
-**URL:** [https://railway.app/...]
+### Cloudflare Workers & Containers (Deployment & Logs)
+**Runbook:** [cloudflare/README.md](../cloudflare/README.md)
 
 **ใช้เมื่อ:**
-- Deployment failures
-- Application logs
-- Service health
+- Deployment / rollout failures (`bot-fb-backend`, `bot-fb-frontend`)
+- Application, queue worker, scheduler, and Reverb logs
+- Container health and region checks (`ENAM`, `tiers: [1, 2]`)
 
-**วิธีดู:**
+**วิธีดู (รันจาก root ของ repo):**
 ```bash
-# CLI
-railway logs
+# Check running container instance & query Cloudflare Observability logs (short time windows)
+(
+  cd cloudflare/backend && \
+  npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live && \
+  npx cf o11y telemetry query --help
+)
 
-# Specific service
-railway logs --service backend
-
-# Follow logs
-railway logs --follow
+# Live health endpoints
+curl -sS https://api.botjao.com/api/health
+curl -sS https://api.botjao.com/api/health/realtime
 ```
 
 ---
@@ -282,8 +284,9 @@ broadcast(new MessageSent($message));
 
 ### Reverb Logs
 ```bash
-# Railway logs for Reverb service
-railway logs --service reverb --follow
+# Reverb listens on 0.0.0.0:8081 inside bot-fb-backend (Worker forwards ws.botjao.com to :8081; in-container app broadcasts to 127.0.0.1:8081) — check realtime health & cf o11y logs (from repo root; runnable query in .claude/skills/deployment/rules/cf-003-log-analysis.md)
+curl -sS https://api.botjao.com/api/health/realtime
+(cd cloudflare/backend && npx cf o11y telemetry query --help)
 ```
 
 ---
@@ -300,8 +303,8 @@ tail -f storage/logs/laravel.log
 # 2. Sentry
 # Go to Sentry dashboard
 
-# 3. Railway logs
-railway logs --service backend
+# 3. Cloudflare Observability logs (`cf o11y`, from repo root — full query syntax in .claude/skills/deployment/rules/cf-003-log-analysis.md)
+(cd cloudflare/backend && npx cf o11y telemetry query --help)
 ```
 
 **Common Causes:**
@@ -487,7 +490,7 @@ if (memory_get_usage(true) > 100 * 1024 * 1024) { // 100MB
 
 ### ระหว่างแก้ Bug:
 
-- [ ] Check error logs (Sentry, Railway)
+- [ ] Check error logs (Sentry, Cloudflare `cf o11y`)
 - [ ] Search memory (`/mem-search "bug description"`)
 - [ ] Isolate the issue (minimal reproduction)
 - [ ] Check recent changes (git log)
@@ -530,16 +533,21 @@ git blame file.php          # Who changed what
 
 ## Remote Debugging
 
-### SSH to Railway (if available)
+### Inspecting Production on Cloudflare Containers
+Cloudflare Containers support SSH (`cf containers ssh <id>`). `cloudflare/backend/cloudflare.config.ts` does not set `ssh.enabled`; Cloudflare's [SSH guide](https://developers.cloudflare.com/containers/guides/ssh/) documents `ssh.enabled: true` as the default, while actual access depends on account permissions, SSH keys, and scheduling policy (the live container's SSH status is not verified here). Using SSH against production or changing SSH settings requires explicit owner approval. Diagnose production with read-only tools:
 ```bash
-railway run bash
-```
+# Health & queue snapshot
+curl -sS https://api.botjao.com/api/health
+curl -sS https://api.botjao.com/api/health/realtime
 
-### Run Commands on Railway
-```bash
-railway run php artisan tinker
-railway run php artisan migrate:status
+# Worker deployments & container status (from repo root)
+(
+  cd cloudflare/backend && \
+  npx cf workers deployments list -m live --worker bot-fb-backend && \
+  npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+)
 ```
+For database inspection, use read-only SQL on Neon (never run migrations or writes without explicit owner approval).
 
 ---
 
@@ -547,7 +555,7 @@ railway run php artisan migrate:status
 
 ### 1. Always Check Logs First
 ```
-Sentry → Railway → Browser Console
+Sentry → Cloudflare (`cf o11y`) → Browser Console
 ```
 
 ### 2. Reproduce Locally

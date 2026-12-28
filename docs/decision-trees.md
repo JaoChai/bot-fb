@@ -73,7 +73,7 @@ Bug พบ → Search memory → มี pattern? → ใช้ pattern
 | "โหลดช้า", "optimize", "N+1" | `/performance` |
 | "review code", "ก่อน commit", "security" | `/code-review` |
 | "test", "unit test", "E2E" | `/testing` |
-| "deploy", "production error", "Railway" | `/deployment` |
+| "deploy", "production error", "Cloudflare" | `/deployment` |
 | "prompt", "AI response ไม่ดี" | `/prompt-eng` |
 
 ---
@@ -123,7 +123,7 @@ Bug พบ → Search memory → มี pattern? → ใช้ pattern
 | Database error | `/database-ops` + Neon |
 | WebSocket ไม่ทำงาน | `/webhook-debug` |
 | Search ไม่เจอ | `/rag-debug` |
-| Deploy failed | `/deployment` + Railway logs |
+| Deploy failed | `/deployment` + Cloudflare logs (`cf o11y`) |
 
 ---
 

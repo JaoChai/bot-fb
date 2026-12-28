@@ -1,177 +1,53 @@
 ---
 id: logs-001-error-filtering
-title: Filtering Error Logs
+title: Error Filtering in Cloudflare Observability Logs
 impact: HIGH
-impactDescription: "Unable to find relevant logs wastes time during incidents"
+impactDescription: "Targeted telemetry queries locate root causes without hitting truncation limits"
 category: logs
-tags: [logs, railway, filtering, errors]
-relatedRules: [logs-002-deploy-logs, sentry-001-unresolved-errors]
+tags: [logs, cloudflare, cf, filtering, errors]
+relatedRules: [logs-002-deploy-logs, logs-004-log-patterns]
 ---
 
 ## Symptom
 
-- Can't find relevant logs in noise
-- Scrolling through thousands of lines
-- Missing critical error context
-- Taking too long to diagnose issues
+- Need to isolate errors from normal container/Worker logs in production
+- Broad queries hit `--limit` and omit events
 
 ## Root Cause
 
-1. Logs too verbose
-2. Not using filters effectively
-3. Missing structured logging
-4. No log level separation
-5. Not knowing filter syntax
+1. Querying too wide a time window in `cf o11y telemetry query`
+2. Searching without filtering by worker/container instance or error keywords
 
 ## Diagnosis
 
-### Quick Check
+All commands below start from the repository root.
 
 ```bash
-# Get error logs only
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='deploy',
-  filter='@level:error'
-)
+# View supported query options in cf CLI
+(cd cloudflare/backend && npx cf o11y telemetry query --help)
 ```
 
-### Detailed Analysis
-
-```bash
-# Get more context with lines
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='deploy',
-  filter='@level:error',
-  lines=200
-)
-```
+Search for these high-signal strings across 5–15 minute windows:
+- `production.ERROR` / `PHP Fatal`
+- `SQLSTATE[08006]` / `server closed the connection unexpectedly`
+- `TimeoutExceededException` / `MaxAttemptsExceededException` / `SIGKILL`
+- `OpenRouter` / `403`
 
 ## Solution
 
-### Basic Error Filtering
-
-```bash
-# Errors only
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='deploy',
-  filter='@level:error',
-  lines=100
-)
-
-# Errors and warnings
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='deploy',
-  filter='@level:error OR @level:warn'
-)
-```
-
-### Filter by Text
-
-```bash
-# Specific error message
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='deploy',
-  filter='Connection refused'
-)
-
-# Multiple terms
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='deploy',
-  filter='timeout AND database'
-)
-```
-
-### Filter Syntax Reference
-
-| Filter | Purpose |
-|--------|---------|
-| `@level:error` | Error logs only |
-| `@level:warn` | Warning logs |
-| `@level:info` | Info logs |
-| `text` | Contains text |
-| `A AND B` | Both conditions |
-| `A OR B` | Either condition |
-| `@status:500` | HTTP 500 errors |
-
-### Common Filter Patterns
-
-```bash
-# PHP Fatal errors
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='deploy',
-  filter='PHP Fatal error'
-)
-
-# Database errors
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='deploy',
-  filter='SQLSTATE'
-)
-
-# Memory issues
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='deploy',
-  filter='memory exhausted'
-)
-
-# Auth failures
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='deploy',
-  filter='Unauthenticated'
-)
-
-# Webhook errors
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='deploy',
-  filter='webhook AND error'
-)
-```
-
-### Get JSON Format for Parsing
-
-```bash
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='deploy',
-  filter='@level:error',
-  json=true,
-  lines=50
-)
-```
+1. **Split queries into short time windows** (5–15 min) using the runnable `cf o11y telemetry query` command in [cf-003-log-analysis.md](../../deployment/rules/cf-003-log-analysis.md) and compare returned rows against `--limit` (if equal, narrow the window).
+2. **Cross-reference with Sentry** (`mcp__sentry__search_issues`) to obtain full stack traces.
+3. **Redact sensitive data** before sharing findings (never include customer text, tokens, or internal account IDs).
 
 ## Verification
 
-```bash
-# Verify filter returns expected results
-# Should see only error-level logs
-
-# Check specific timeframe
-# Use lines parameter to control amount
-```
+Confirmed error count across the target time range with returned row count `< --limit`.
 
 ## Prevention
 
-- Use structured logging
-- Set appropriate log levels
-- Add context to log messages
-- Document common filter patterns
-- Create saved searches
+- Keep `LOG_LEVEL=warning` in live `cloudflare/backend/cloudflare.config.ts` so normal info noise does not crowd out errors
 
 ## Project-Specific Notes
 
 **BotFacebook Context:**
-- Common errors: webhook, AI timeout, DB connection
-- Log format: JSON structured
-- Services: api, queue worker
-- Key filters: `webhook`, `ProcessLINEWebhook`, `OpenRouter`
+- Container stdout/stderr is captured by Cloudflare Observability (`observability.logs.enabled: true`)

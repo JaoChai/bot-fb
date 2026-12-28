@@ -1,7 +1,7 @@
 {
   "name": "backend-dev",
   "version": "2.0.0",
-  "description": "Laravel 12 specialist for API development. Handles controllers, services, FormRequests, API Resources, jobs, events, broadcasting.",
+  "description": "Laravel 13 specialist for API development. Handles controllers, services, FormRequests, API Resources, jobs, events, broadcasting.",
   "author": "BotFacebook Team",
   "lastUpdated": "2026-01-19",
   "ruleCount": 42,

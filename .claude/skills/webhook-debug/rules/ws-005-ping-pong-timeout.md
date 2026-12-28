@@ -216,14 +216,14 @@ Echo.connector.pusher.connection.bind('disconnected', () => {
     console.log('Disconnected after', (Date.now() - start) / 1000, 'seconds');
 });
 
-# Check Railway/load balancer timeout
-# In Railway dashboard, check service settings
+# Check Cloudflare WebSocket routing (ws.botjao.com -> Worker forwards to Reverb on container port 8081)
+# and /api/health/realtime (broadcasting.live)
 ```
 
 ## Project-Specific Notes
 
 **BotFacebook Context:**
 - Default ping interval: 25 seconds
-- Railway timeout: 60 seconds (configured in Procfile)
+- Reverb runs inside `bot-fb-backend` Cloudflare Container (`cloudflare/backend/supervisord.conf.tpl`) behind `ws.botjao.com`
 - Mobile app uses reduced heartbeat in background
 - Reconnection handled by `useConnectionStore`

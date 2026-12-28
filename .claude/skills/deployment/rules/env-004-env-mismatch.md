@@ -1,149 +1,56 @@
 ---
 id: env-004-env-mismatch
-title: Environment Mismatch Issues
+title: Environment Mode Mismatch (Live vs Staging)
 impact: MEDIUM
-impactDescription: "Production behaves differently from local development"
+impactDescription: "Deploying the wrong mode or pointing staging at production DB risks customer data"
 category: env
-tags: [environment, mismatch, local, production, debugging]
-relatedRules: [env-003-config-sync, troubleshoot-001-500-errors]
+tags: [environment, staging, production, debugging]
+relatedRules: [env-003-config-sync, cf-004-service-config]
 ---
 
 ## Symptom
 
-- "Works on my machine" syndrome
-- Tests pass locally, fail in production
-- Different data formats or responses
-- Debug info leaking in production
+- `npm run deploy` fails with `Refusing bare deploy`
+- Staging container boots with `GUARD: forcing ENABLE_SCHEDULER/ENABLE_QUEUE_WORKERS off`
+- Staging app hits production CORS/domain or wrong cache prefix
 
 ## Root Cause
 
-1. APP_ENV or APP_DEBUG wrong
-2. Different PHP/Node versions
-3. Different database state
-4. Missing production services
-5. Different file system behavior
+1. Missing explicit `-m live` or `-m staging` mode flag
+2. Staging DB branch is missing the `cloudflare_staging_guard` sentinel table (`marker = 'cf-staging'`)
+3. Wrong `CACHE_PREFIX` or `CORS_ALLOWED_ORIGINS` between modes
 
 ## Diagnosis
 
-### Quick Check
+All commands below start from the repository root.
 
 ```bash
-# Verify APP_ENV and APP_DEBUG
-railway variables | grep -E "APP_ENV|APP_DEBUG"
-# Should show: APP_ENV=production, APP_DEBUG=false
+# Check mode definitions in cloudflare.config.ts
+grep -n -E 'case "|workerName|domains|APP_ENV|CACHE_PREFIX' cloudflare/backend/cloudflare.config.ts
 
-# Compare versions
-php -v  # Local
-node -v # Local
-# Compare with Railway build logs
-```
-
-### Detailed Analysis
-
-```bash
-# Check Laravel environment
-railway exec "php artisan env"
-
-# Compare config values
-railway exec "php artisan config:show app.env"
-railway exec "php artisan config:show app.debug"
-
-# Check for debug mode issues
-railway logs --filter "debug\|stack trace" --lines 50
+# Test entrypoint fail-closed behavior locally
+bash cloudflare/backend/tests/entrypoint.test.sh
 ```
 
 ## Solution
 
-### Fix Steps
-
-1. **Ensure production settings**
-```bash
-# Critical production settings
-railway variables set APP_ENV=production
-railway variables set APP_DEBUG=false
-railway variables set LOG_LEVEL=warning
-```
-
-2. **Match PHP versions**
-```toml
-# nixpacks.toml
-[phases.setup]
-nixPkgs = ["php84"]  # Match local version
-
-# Or Dockerfile
-FROM php:8.4-fpm
-```
-
-3. **Database state sync**
-```bash
-# Run migrations
-railway exec "php artisan migrate --force"
-
-# Verify migration status
-railway exec "php artisan migrate:status"
-```
-
-4. **Handle environment-specific code**
-```php
-// Only in development
-if (app()->environment('local', 'development')) {
-    // Debug code
-}
-
-// Only in production
-if (app()->environment('production')) {
-    // Production-only code
-}
-```
-
-5. **Simulate production locally**
-```bash
-# Run with production settings
-APP_ENV=production APP_DEBUG=false php artisan serve
-
-# Or use Docker to match production
-docker-compose -f docker-compose.prod.yml up
-```
-
-### Common Mismatches
-
-| Issue | Local | Production | Fix |
-|-------|-------|------------|-----|
-| Debug mode | true | false | Set APP_DEBUG=false |
-| Error display | detailed | generic | Expected behavior |
-| Cache | disabled | enabled | Use same caching |
-| PHP version | 8.5 | 8.4 | Match versions |
-| Database | MySQL | PostgreSQL | Test with PostgreSQL |
+1. **Always specify the exact mode script:**
+   - Staging: `npm run deploy:staging` (`-m staging`)
+   - Live (only after explicit owner approval): `npm run deploy:live` (`-m live`)
+2. **For staging DB setup:** Follow section 4 of [cloudflare/README.md](../../../../cloudflare/README.md) to create `cloudflare_staging_guard` **only on the staging Neon branch** and run `cloudflare/scripts/sanitize-staging-db.sql`. **Never** create that sentinel table on production.
+3. **Verify staging never receives production secrets** such as `MHHA_ACC_DATABASE_URL`.
 
 ## Verification
 
-```bash
-# Verify production config
-railway exec "php artisan env"
-# Should show: production
-
-# Verify no debug info in response
-curl -s https://api.botjao.com/api/nonexistent | jq .
-# Should NOT show stack trace
-
-# Compare local and production response
-curl -s http://localhost:8000/api/health | jq .
-curl -s https://api.botjao.com/api/health | jq .
-# Should be identical format
-```
+- `staging` serves `cf-api.botjao.com` / `cf-ws.botjao.com` / `cf-app.botjao.com` with `APP_ENV=staging` and `CACHE_PREFIX=botfb_cf_staging_`
+- `live` serves `api.botjao.com` / `ws.botjao.com` / `www.botjao.com` with `APP_ENV=production` and `CACHE_PREFIX=botfb_cf_`
 
 ## Prevention
 
-- Always test with APP_ENV=production locally
-- Use Docker for consistent environments
-- Document version requirements
-- CI/CD should match production
-- Regular environment audits
+- Keep the bare `deploy` script failing fast in both `cloudflare/backend/package.json` and `cloudflare/frontend/package.json`
+- Keep the fail-closed staging sentinel guard in `cloudflare/backend/entrypoint.sh`
 
 ## Project-Specific Notes
 
 **BotFacebook Context:**
-- Production: APP_ENV=production, APP_DEBUG=false
-- PHP: 8.2+ required
-- Database: PostgreSQL (Neon) in all environments
-- Local development: Use .env with same structure
+- `staging` has no keep-warm cron trigger in `cloudflare/backend/cloudflare.config.ts`; `live` runs `* * * * *`

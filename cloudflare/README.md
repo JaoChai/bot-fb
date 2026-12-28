@@ -5,7 +5,7 @@
 | Worker | โดเมน (`live`) | หน้าที่ | Container |
 |---|---|---|---|
 | `bot-fb-frontend` | `www.botjao.com` | Static Assets + SPA fallback + `/health` | ไม่มี |
-| `bot-fb-backend` | `api.botjao.com`, `ws.botjao.com` | HTTP API (`:8080`) + Reverb WS loopback (`:8081` ผ่าน `REVERB_WS_HOSTS`) + Cron `* * * * *` keep-warm (`staging` ไม่มี cron) | `basic` (1 GiB RAM, region `["ENAM"]` — เส้นทางถึงฐานข้อมูล (AWS Oregon) เสถียรกว่า · **ห้าม APAC** เพราะ OpenRouter ตอบ 403) |
+| `bot-fb-backend` | `api.botjao.com`, `ws.botjao.com` | HTTP API (`:8080`) + Reverb WS (`0.0.0.0:8081` Worker ส่งต่อผ่าน `REVERB_WS_HOSTS`; แอปใน container ส่งข้อความเข้า `127.0.0.1:8081`) + Cron `* * * * *` keep-warm (`staging` ไม่มี cron) | `basic` (1 GiB RAM, region `["ENAM"]` — เส้นทางถึงฐานข้อมูล (AWS Oregon) เสถียรกว่า · **ห้าม APAC** เพราะ OpenRouter ตอบ 403) |
 
 - ทุก env (secrets/vars) ที่ Worker เห็น จะถูกส่งต่อเป็น process env ของ container (`src/index.ts` forward ทุกค่าที่เป็น string) — แก้ env/secret แล้วต้อง rollout/restart container
 - Safety flags ของ backend เป็น **fail-closed**: ไม่ตั้ง/ตั้งผิด = `false` เสมอ
@@ -15,7 +15,7 @@
 
 ## 1. Secrets และ vars ที่ต้องตั้ง (ค่าลับผ่าน `cf workers secrets update` ทาง stdin เท่านั้น ห้ามใส่ในไฟล์)
 
-ส่งค่าผ่าน `stdin` แบบไม่มี `\r\n` ท้ายบรรทัด ด้วย `npx cf workers secrets update <NAME> --worker <worker> --type secret_text` (ห้ามส่งค่าลับผ่านอาร์กิวเมนต์ CLI):
+ส่งค่าผ่าน `stdin` แบบไม่มี `\r\n` ท้ายบรรทัด ด้วย `npx cf workers secrets update <NAME> -m <mode> --worker <worker> --type secret_text` (ห้ามส่งค่าลับผ่านอาร์กิวเมนต์ CLI):
 - `APP_KEY`
 - `APP_URL` (staging เก็บเป็น `secret_text`; `live` ประกาศเป็น `plain_text` ใน `cloudflare.config.ts`)
 - `DB_URL`

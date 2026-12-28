@@ -1,166 +1,58 @@
 ---
 id: sentry-004-release-tracking
-title: Release Tracking in Sentry
+title: Sentry Release Tracking on Cloudflare
 impact: MEDIUM
-impactDescription: "Can't correlate errors with deployments without release tracking"
+impactDescription: "Linking Sentry events to git commit SHA and Cloudflare deployments speeds up regression triage"
 category: sentry
-tags: [sentry, releases, deployment, version]
-relatedRules: [sentry-001-unresolved-errors, alerts-001-error-alerts]
+tags: [sentry, releases, cloudflare, tracking]
+relatedRules: [sentry-001-unresolved-errors, sentry-002-issue-analysis]
 ---
 
 ## Symptom
 
-- Can't tell if error started with new deploy
-- No visibility into release health
-- Don't know which commit introduced bug
-- Missing deployment correlation
+- Hard to tell whether a Sentry error started before or after a Cloudflare deploy
+- Releases list in Sentry is empty or missing commit context
 
 ## Root Cause
 
-1. Release not configured in Sentry
-2. Commits not associated with release
-3. Deploy tracking not set up
-4. Source maps not uploaded
-5. Missing release metadata
+1. `SENTRY_RELEASE` not set during build/deploy or not correlated with the deployed `origin/main` SHA
+2. Worker deployment version ID not recorded alongside git SHA during release
 
 ## Diagnosis
 
-### Quick Check
-
-```bash
-# Find recent releases
+```python
+# Check recent Sentry releases
 mcp__sentry__find_releases(
-  organizationSlug='your-org'
-)
-
-# Check specific release
-mcp__sentry__find_releases(
-  organizationSlug='your-org',
-  query='v1.2.3'
+  organizationSlug='<sentry-org>',
+  query='latest'
 )
 ```
 
-### Detailed Analysis
-
+Cross-check against live Cloudflare deployments (from repository root):
 ```bash
-# Check issues in release
-mcp__sentry__search_issues(
-  organizationSlug='your-org',
-  naturalLanguageQuery='issues in release v1.2.3'
-)
-
-# Check for regressions
-mcp__sentry__search_issues(
-  organizationSlug='your-org',
-  naturalLanguageQuery='regressed issues in last release'
+(
+  cd cloudflare/backend && \
+  npx cf workers deployments list -m live --worker bot-fb-backend && \
+  npx cf workers deployments list -m live --worker bot-fb-frontend
 )
 ```
 
 ## Solution
 
-### Configure Release in Laravel
-
-```php
-// config/sentry.php
-return [
-    'release' => env('SENTRY_RELEASE', trim(exec('git rev-parse HEAD'))),
-];
-
-// Or in .env
-SENTRY_RELEASE=v1.2.3
-```
-
-### Set Release on Deploy (Railway)
-
-```bash
-# railway.json or via env
-{
-  "build": {
-    "builder": "NIXPACKS"
-  },
-  "deploy": {
-    "envVars": {
-      "SENTRY_RELEASE": "$RAILWAY_GIT_COMMIT_SHA"
-    }
-  }
-}
-```
-
-### Track Deployment
-
-```php
-// In deploy script or artisan command
-\Sentry\init([
-    'dsn' => env('SENTRY_LARAVEL_DSN'),
-]);
-
-$release = env('SENTRY_RELEASE');
-$client = \Sentry\SentrySdk::getCurrentHub()->getClient();
-
-// Mark release as deployed
-// Sentry auto-detects from release option
-```
-
-### Search by Release
-
-```bash
-# Issues in specific release
-mcp__sentry__search_issues(
-  organizationSlug='your-org',
-  naturalLanguageQuery='unresolved issues in release v1.2.3'
-)
-
-# New issues after release
-mcp__sentry__search_issues(
-  organizationSlug='your-org',
-  naturalLanguageQuery='new issues since release v1.2.3'
-)
-
-# Regressions
-mcp__sentry__search_issues(
-  organizationSlug='your-org',
-  naturalLanguageQuery='regressed issues in production'
-)
-```
-
-### Release Health Monitoring
-
-```bash
-# Check release adoption
-mcp__sentry__find_releases(
-  organizationSlug='your-org',
-  projectSlug='bot-fb-api'
-)
-
-# Compare releases
-# Look for crash rate, error rate changes
-```
+1. **Record git SHA + Cloudflare Worker version ID + Container version/digest** for every live deploy in internal release notes (never commit internal account IDs to the public repo).
+2. **If setting `SENTRY_RELEASE`:** Pass the git commit SHA via build/config (requires PR + approved deploy if changing `cloudflare.config.ts`).
+3. **After every deploy:** Search Sentry for new or regressed issues (`firstSeen:-1h`, `environment:production`) and correlate timestamps with `started_at` of the new container instance.
 
 ## Verification
 
-```bash
-# Verify release is tracked
-mcp__sentry__find_releases(
-  organizationSlug='your-org',
-  query='latest'
-)
-
-# Check release has correct metadata
-# Should show commit, deploy time, etc.
-```
+New Sentry events show `environment:production` and can be matched directly to the deployed git commit and Cloudflare Worker deployment timestamp.
 
 ## Prevention
 
-- Configure release in CI/CD
-- Use git SHA or semantic version
-- Associate commits with releases
-- Upload source maps per release
-- Monitor release health dashboard
+- Always compare Sentry `firstSeen` timestamps against the Cloudflare rollout timestamp before deciding on rollback
 
 ## Project-Specific Notes
 
 **BotFacebook Context:**
-- Release format: Git commit SHA (Railway)
-- Deploy tracking: Via RAILWAY_GIT_COMMIT_SHA
-- Source maps: Uploaded in build step
-- Monitor: New issues after each deploy
+- `SENTRY_LARAVEL_DSN` is stored as a Cloudflare Worker `secret_text` binding on `bot-fb-backend` (`SENTRY_TRACES_SAMPLE_RATE=0.1` in `cloudflare/backend/cloudflare.config.ts`)
+- Frontend uses `@sentry/react` (`frontend/package.json`)

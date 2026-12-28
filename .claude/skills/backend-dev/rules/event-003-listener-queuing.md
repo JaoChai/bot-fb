@@ -45,7 +45,7 @@ class SendWelcomeEmail implements ShouldQueue
     /**
      * Queue connection.
      */
-    public $connection = 'redis';
+    public $connection = 'database';
 
     /**
      * Queue name.

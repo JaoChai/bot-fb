@@ -33,14 +33,16 @@ if [ -n "$MESSAGE_ID" ]; then
     FILTER="$FILTER|$MESSAGE_ID"
 fi
 
-# Get logs from Railway
-echo "📜 Fetching logs..."
+# Check local Laravel log or guide to Cloudflare Observability (`cf o11y`)
+echo "📜 Checking local logs (for production, query Cloudflare Observability via cf o11y)..."
 echo ""
 
-railway logs --lines $LINES --filter "$FILTER" 2>/dev/null || {
-    echo "Note: Run this from a Railway-linked directory"
-    echo "Or check logs manually with: railway logs --filter \"webhook\""
-}
+if [ -f "backend/storage/logs/laravel.log" ]; then
+    grep -E "$FILTER" backend/storage/logs/laravel.log | tail -n "$LINES" || true
+else
+    echo "Local log not found. For production logs, run from cloudflare/backend:"
+    echo "  npx cf o11y telemetry query --help"
+fi
 
 echo ""
 echo "📊 Trace Summary:"

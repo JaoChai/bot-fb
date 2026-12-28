@@ -33,7 +33,7 @@
 ### Development
 
 #### `/backend-dev`
-Laravel 12 specialist for API development.
+Laravel 13 specialist for API development.
 
 **Use when:** Creating/modifying API endpoints, services, jobs, events
 
@@ -41,7 +41,7 @@ Laravel 12 specialist for API development.
 - Controllers, Services, FormRequests
 - API Resources, Queue Jobs
 - Events & Broadcasting (Reverb)
-- Laravel 12 + PHP 8.4 patterns
+- Laravel 13 + PHP 8.4 patterns
 
 ---
 
@@ -67,7 +67,7 @@ Code refactoring specialist.
 - Extract Method/Service patterns
 - Component decomposition
 - Query optimization refactoring
-- Laravel 12 + React 19 patterns
+- Laravel 13 + React 19 patterns
 
 ---
 
@@ -147,12 +147,12 @@ Full-stack testing specialist.
 ### Operations
 
 #### `/deployment`
-Railway deployment specialist.
+Cloudflare (`cf` CLI) deployment specialist.
 
 **Use when:** Deploying, debugging production issues
 
 **Covers:**
-- Railway deployments
+- Cloudflare Workers & Containers deployments (`cf` CLI)
 - Environment variables
 - Log analysis
 - Rollbacks & troubleshooting
@@ -179,7 +179,7 @@ Observability and monitoring specialist.
 
 **Covers:**
 - Sentry error tracking
-- Railway logs
+- Cloudflare Observability logs (`cf o11y`)
 - Health checks
 - Alerting setup
 

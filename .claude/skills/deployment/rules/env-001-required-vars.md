@@ -2,142 +2,62 @@
 id: env-001-required-vars
 title: Missing Required Environment Variables
 impact: CRITICAL
-impactDescription: "Application fails to start or function without required vars"
+impactDescription: "Application fails to start or silently blocks features without required vars/secrets"
 category: env
 tags: [environment, variables, config, production]
-relatedRules: [railway-001-deploy-failure, env-002-secrets-management]
+relatedRules: [cf-001-deploy-failure, env-002-secrets-management, env-003-config-sync]
 ---
 
 ## Symptom
 
-- Application crashes on startup
-- "Key not found" or "undefined" errors
-- Features silently failing
-- Database connection errors
+- Container refuses to boot (`FATAL: APP_ENV=production requires FILESYSTEM_DISK=r2`)
+- Follow-up scan exits silently (`admin_url_missing`)
+- Database, OpenRouter, R2, or WebSocket calls fail with missing config
 
 ## Root Cause
 
-1. Environment variable not set in Railway
-2. Variable name misspelled
-3. Variable set in wrong environment
-4. Variable contains invalid value
-5. Variable not propagated after update
+1. Non-secret var omitted from `cloudflare/backend/cloudflare.config.ts` (`cf 1.1.0` sends `keepVars: false`, so omitted `plain_text` vars are removed on deploy)
+2. Secret not uploaded via `cf workers secrets update`
+3. Typo in variable name or set on wrong Worker/mode (`live` vs `staging`)
 
 ## Diagnosis
 
-### Quick Check
+All commands below start from the repository root.
 
 ```bash
-# List all variables
-railway variables
+# Run config contract tests (asserts all required plain_text vars are declared)
+(cd cloudflare/backend && npm test)
 
-# Check specific variable
-railway variables | grep DATABASE_URL
-
-# Compare with .env.example
-diff .env.example <(railway variables --kv)
-```
-
-### Detailed Analysis
-
-```bash
-# Export and compare
-railway variables --kv > railway-vars.txt
-cat .env.example | grep -v "^#" | sort > required-vars.txt
-comm -23 required-vars.txt <(cat railway-vars.txt | cut -d= -f1 | sort)
+# Dry-run deploy to compare plain_text vars and secret bindings without deploying
+(cd cloudflare/backend && npx cf deploy -m live --containers-rollout immediate --durable-objects-code-update-mode immediate --dry-run)
 ```
 
 ## Solution
 
-### Fix Steps
+> **Approval Required:** Changing production env vars or secrets requires explicit owner approval.
 
-1. **Set missing variable**
-```bash
-# Single variable
-railway variables set APP_KEY=base64:xxxxx
-
-# Multiple variables
-railway variables set KEY1=value1 KEY2=value2
-```
-
-2. **Required variables checklist**
-```bash
-# Core Laravel
-railway variables set APP_ENV=production
-railway variables set APP_KEY=base64:xxxxx  # Generate: php artisan key:generate --show
-railway variables set APP_DEBUG=false
-railway variables set APP_URL=https://api.botjao.com
-
-# Database
-railway variables set DATABASE_URL="postgresql://user:pass@host:5432/db?sslmode=require"
-
-# AI/APIs
-railway variables set OPENROUTER_API_KEY=xxxxx
-railway variables set JINA_API_KEY=xxxxx
-
-# Messaging Platforms
-railway variables set LINE_CHANNEL_SECRET=xxxxx
-railway variables set LINE_CHANNEL_ACCESS_TOKEN=xxxxx
-railway variables set TELEGRAM_BOT_TOKEN=xxxxx
-
-# WebSocket
-railway variables set REVERB_APP_ID=xxxxx
-railway variables set REVERB_APP_KEY=xxxxx
-railway variables set REVERB_APP_SECRET=xxxxx
-
-# Monitoring
-railway variables set SENTRY_DSN=xxxxx
-```
-
-3. **Verify after setting**
-```bash
-# List to confirm
-railway variables | grep {VAR_NAME}
-
-# Redeploy to apply
-railway up
-```
-
-### MCP Tool Usage
-
-```
-# List variables
-Use list-variables with:
-- workspacePath: current directory
-
-# Set variables
-Use set-variables with:
-- workspacePath: current directory
-- variables: ["APP_DEBUG=false", "LOG_LEVEL=warning"]
-```
+1. **Non-secret vars (`plain_text`):** Declare in `cloudflare/backend/cloudflare.config.ts` under the appropriate `mode` (`live` / `staging` / `staging-rehearsal`) and update `cloudflare/backend/src/config.test.ts`.
+   - Critical live vars include: `APP_ENV=production`, `APP_DEBUG=false`, `APP_URL=https://api.botjao.com`, `DB_CONNECTION=pgsql`, `DB_PERSISTENT=false`, `DB_QUEUE_RETRY_AFTER=360`, `QUEUE_CONNECTION=database`, `QUEUE_LLM_SPLIT_ENABLED=true`, `CACHE_STORE=file`, `SESSION_DRIVER=cookie`, `FILESYSTEM_DISK=r2`, `RUN_MIGRATIONS_ON_BOOT=false`, `ENABLE_SCHEDULER=true`, `ENABLE_QUEUE_WORKERS=true`, `BROADCAST_CONNECTION=reverb`, `REVERB_WS_HOSTS=ws.botjao.com`, and **`CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL=https://www.botjao.com`** (never remove).
+2. **Secrets (`secret_text`):** Upload via `stdin` from repository root (never CLI args, never committed):
+   ```bash
+   (cd cloudflare/backend && printf '%s' "$VALUE" | npx cf workers secrets update <NAME> -m live --worker bot-fb-backend --type secret_text)
+   ```
+   Required live secret names (see [cloudflare/README.md](../../../../cloudflare/README.md)): `APP_KEY`, `DB_URL`, `MHHA_ACC_DATABASE_URL`, `OPENROUTER_API_KEY`, `JINA_API_KEY`, `SENTRY_LARAVEL_DSN`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `R2_ENDPOINT`, `R2_URL`, `REVERB_APP_ID`, `REVERB_APP_KEY`, `REVERB_APP_SECRET`, `FACEBOOK_APP_SECRET`, `TELEGRAM_ALERT_WEBHOOK_SECRET`.
+3. **Restart/rollout container** after env or secret changes (`src/index.ts` forwards env at container start).
 
 ## Verification
 
 ```bash
-# Check all required vars are set
-for var in APP_KEY DATABASE_URL OPENROUTER_API_KEY; do
-  railway variables | grep -q "^$var=" && echo "$var: OK" || echo "$var: MISSING"
-done
-
-# Test application
-curl -s https://api.botjao.com/health | jq .
-
-# Check for startup errors
-railway logs --filter "undefined|not found|missing" --lines 50
+curl -sS https://api.botjao.com/api/health
+curl -sS https://api.botjao.com/api/health/realtime
 ```
 
 ## Prevention
 
-- Maintain .env.example with all required vars
-- Use Railway secrets for sensitive data
-- Document all environment variables
-- Set up deployment checks for required vars
-- Use config validation in Laravel boot
+- Never remove `plain_text` vars from `cloudflare.config.ts` without checking every caller in `backend/`
+- Keep `cloudflare/backend/src/config.test.ts` updated with required var assertions
 
 ## Project-Specific Notes
 
 **BotFacebook Context:**
-- Required vars documented in `.env.example`
-- Sensitive vars: API keys, tokens, secrets
-- Database: Neon PostgreSQL connection string
-- All vars must be set in Railway dashboard or CLI
+- `CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL` is still required by `FollowUpCapabilities` (`admin_url_missing` gate) even though Telegram cards no longer display the room link

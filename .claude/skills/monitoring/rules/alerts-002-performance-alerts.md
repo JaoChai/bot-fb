@@ -80,7 +80,7 @@ P95 threshold: > 2s
 Alert: P1 - Slack immediately
 
 # Chat API
-Transaction: /api/chat
+Transaction: /api/bots/{botId}/flows/{flowId}/stream
 P95 threshold: > 3s
 Alert: P2 - Slack
 
@@ -155,7 +155,7 @@ class MonitoredJob implements ShouldQueue
 # Manual performance check
 mcp__sentry__search_events(
   organizationSlug='your-org',
-  naturalLanguageQuery='p50 p95 latency for /api/chat'
+  naturalLanguageQuery='p50 p95 latency for /api/webhook/{token}'
 )
 ```
 

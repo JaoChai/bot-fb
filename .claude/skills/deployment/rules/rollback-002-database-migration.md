@@ -1,201 +1,54 @@
 ---
 id: rollback-002-database-migration
-title: Database Migration Rollback
-impact: HIGH
-impactDescription: "Migration failed or caused issues, need to rollback schema"
+title: Database Migration Safety and Recovery
+impact: CRITICAL
+impactDescription: "Unchecked production migrations or rollbacks can lock tables or cause data loss"
 category: rollback
-tags: [rollback, database, migration, schema]
-relatedRules: [rollback-001-procedure, troubleshoot-001-500-errors]
+tags: [rollback, database, migration, neon, postgres]
+relatedRules: [rollback-001-procedure, env-001-required-vars]
 ---
 
 ## Symptom
 
-- Application errors after migration
-- Database schema inconsistent
-- Foreign key constraint failures
-- Missing or extra columns
-- Migration partially applied
+- A schema change broke the running application after deploy
+- A migration failed mid-way on Neon PostgreSQL
 
 ## Root Cause
 
-1. Migration failed midway
-2. Migration has bugs
-3. Data incompatible with new schema
-4. Rollback migration not defined
-5. Production data edge cases
+1. Destructive or non-backward-compatible migration deployed before code was ready
+2. Running migration without testing on PostgreSQL (`pgvector/pgvector:0.8.7-pg17`) or staging first
+3. Assuming container boot runs migrations (`RUN_MIGRATIONS_ON_BOOT=false` in live)
 
 ## Diagnosis
 
-### Quick Check
-
 ```bash
-# Check migration status
-railway exec "php artisan migrate:status"
+# Inspect migration files locally (read-only)
+ls -la backend/database/migrations/
 
-# Check for recent migration errors
-railway logs --filter "migration|SQLSTATE" --lines 50
-
-# Check current schema
-railway exec "php artisan tinker --execute=\"Schema::getColumnListing('table_name');\""
-```
-
-### Detailed Analysis
-
-```bash
-# Get detailed migration status
-railway exec "php artisan migrate:status --pending"
-
-# Check failed migrations table
-railway exec "php artisan tinker --execute=\"DB::table('migrations')->get();\""
-
-# Verify specific table structure
-railway exec "php artisan tinker --execute=\"\\DB::select('SELECT column_name, data_type FROM information_schema.columns WHERE table_name = \\\"users\\\"');\""
+# Review backend/scripts/migrate-prod.php for the controlled migration procedure
 ```
 
 ## Solution
 
-### Fix Steps
+> **Approval Required:** Every production migration, schema change, or Neon point-in-time recovery requires explicit owner approval. Never run destructive SQL without approval.
 
-1. **Rollback last migration**
-```bash
-# Rollback last batch
-railway exec "php artisan migrate:rollback"
-
-# Rollback specific number of steps
-railway exec "php artisan migrate:rollback --step=1"
-```
-
-2. **Fix migration then rerun**
-```bash
-# 1. Rollback the bad migration
-railway exec "php artisan migrate:rollback --step=1"
-
-# 2. Fix the migration file locally
-# Edit database/migrations/xxxx_migration.php
-
-# 3. Test locally
-php artisan migrate:fresh --seed
-php artisan test
-
-# 4. Deploy fix
-git add .
-git commit -m "fix: migration issue"
-railway up
-
-# 5. Run migration again
-railway exec "php artisan migrate --force"
-```
-
-3. **Emergency: Manual schema fix**
-```sql
--- If migration rollback doesn't work
--- Connect to database directly
-
--- Check current state
-SELECT column_name, data_type
-FROM information_schema.columns
-WHERE table_name = 'affected_table';
-
--- Manual rollback (example)
-ALTER TABLE affected_table DROP COLUMN new_column;
--- Or
-ALTER TABLE affected_table ADD COLUMN missing_column VARCHAR(255);
-
--- Update migrations table
-DELETE FROM migrations WHERE migration = '2024_01_15_failed_migration';
-```
-
-### Migration Best Practices
-
-```php
-// Always define down() method
-public function up(): void
-{
-    Schema::table('users', function (Blueprint $table) {
-        $table->string('new_column')->nullable();
-    });
-}
-
-public function down(): void
-{
-    Schema::table('users', function (Blueprint $table) {
-        $table->dropColumn('new_column');
-    });
-}
-
-// For data migrations, handle edge cases
-public function up(): void
-{
-    // Schema change
-    Schema::table('orders', function (Blueprint $table) {
-        $table->string('status')->default('pending');
-    });
-
-    // Data migration (handle large tables carefully)
-    DB::table('orders')
-        ->whereNull('status')
-        ->update(['status' => 'unknown']);
-}
-```
-
-### Runbook: Migration Recovery
-
-```bash
-#!/bin/bash
-# Migration Recovery Runbook
-
-echo "=== Migration Recovery ==="
-
-# 1. Check current status
-echo "1. Current migration status:"
-railway exec "php artisan migrate:status"
-
-# 2. Identify failed migration
-echo "2. Recent migration logs:"
-railway logs --filter "migration" --lines 30
-
-# 3. Rollback options
-echo "3. Rollback options:"
-echo "   a) Rollback last batch: railway exec 'php artisan migrate:rollback'"
-echo "   b) Rollback N steps: railway exec 'php artisan migrate:rollback --step=N'"
-echo "   c) Fresh migration (DANGER): railway exec 'php artisan migrate:fresh'"
-
-# 4. After rollback
-echo "4. After rollback, verify:"
-echo "   - Check migration status"
-echo "   - Test application endpoints"
-echo "   - Verify data integrity"
-```
+1. **Prefer forward-fix migrations** over `migrate:rollback` when production data may have been written to new columns/tables.
+2. **Use expand-and-contract pattern** for destructive changes (add column → deploy code → backfill → remove old column in a later PR).
+3. **If data recovery is needed:** Use Neon branching / point-in-time restore (PITR) rather than ad-hoc manual edits on live tables.
+4. **Never toggle `RUN_MIGRATIONS_ON_BOOT=true` in live `cloudflare.config.ts`.**
 
 ## Verification
 
-```bash
-# Verify migration status
-railway exec "php artisan migrate:status"
-# All should show "Ran" or specific pending
-
-# Test affected functionality
-curl -s https://api.botjao.com/api/affected-endpoint | jq .
-
-# Check for schema errors
-railway logs --filter "SQLSTATE|column|table" --lines 50
-
-# Verify data integrity
-railway exec "php artisan tinker --execute=\"User::count();\""
-```
+- Confirm schema state and application `/api/health` (`200`) + `/api/health/realtime` (`200`)
+- Confirm zero `SQLSTATE` errors in `cf o11y` logs (see [cf-003-log-analysis.md](cf-003-log-analysis.md)) and Sentry
 
 ## Prevention
 
-- Always define `down()` method
-- Test migrations on copy of prod data
-- Backup before major migrations
-- Use transactions for data migrations
-- Deploy migrations separately from code
+- Test every migration against PostgreSQL CI (`backend-postgres-tests` in `.github/workflows/ci.yml`)
+- Rehearse risky migrations on a Neon staging branch first
 
 ## Project-Specific Notes
 
 **BotFacebook Context:**
-- Database: Neon PostgreSQL
-- Backup: Via Neon dashboard before migrations
-- Rollback: `php artisan migrate:rollback`
-- Test: Fresh migration locally first
+- Production database is Neon PostgreSQL; `backend/composer.json` provides `composer run migrate:prod` (`backend/scripts/migrate-prod.php`)
+- Never run migrations automatically via container startup
