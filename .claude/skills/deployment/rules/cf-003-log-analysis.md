@@ -24,7 +24,21 @@ relatedRules: [troubleshoot-001-500-errors, cf-001-deploy-failure]
 All commands below start from the repository root.
 
 ```bash
-# Query live container/worker events from the last 15 minutes (run from repo root)
+# Error check: every returned event needs investigation (last 15 minutes, run from repo root)
+(
+  cd cloudflare/backend && NOW=$(date +%s) && \
+  FILTERS=$(printf '{"key":"$metadata.message","operation":"includes","type":"string","value":"%s"},' \
+    "SQLSTATE" "server closed the connection" "production.ERROR" "Fatal" "ExceededException" \
+    "SIGKILL" "Allowed memory size" "Permission denied" "FAIL") && \
+  npx cf o11y telemetry query -m live --query-id adhoc --view events --limit 1000 \
+    --timeframe-from "$((NOW - 900))000" --timeframe-to "${NOW}000" \
+    --parameters-filter-combination or --parameters-filters "[${FILTERS%,}]"
+)
+```
+
+```bash
+# Liveness check: confirms logs are arriving and queue workers are processing jobs
+# (NOT proof that no errors occurred — always pair with the error check above)
 (
   cd cloudflare/backend && NOW=$(date +%s) && \
   npx cf o11y telemetry query -m live --query-id adhoc --view events --limit 1000 \
@@ -41,6 +55,9 @@ All commands below start from the repository root.
 Query constraints (verified against the installed `cf` CLI):
 - `--query-id` is required when running non-interactively (omitting it fails with `--query-id is required`).
 - Provide at least one `--parameters-filters` or `--parameters-datasets` filter; omitting both passes `--dry-run` but returns HTTP `400` at runtime.
+- When passing multiple filters, include `--parameters-filter-combination or`; the default is `and`, which requires every value in the same event and can misleadingly return `0` during an outage.
+- `includes` matching is case-insensitive (for example, `"FAIL"` also matches lowercase `"failed"`).
+- On Windows (`cf.cmd`), pass `--parameters-filters` JSON as a single line without `|` characters.
 - Filtering by `$metadata.service` = `bot-fb-backend` returns Worker logs only and excludes container logs.
 - Split or filter by container instance using key `$containers.container.id` (useful during rollout swaps).
 - `--limit` defaults to `50`; `1000` succeeds in live queries and `2001` returns HTTP `400` (exact ceiling between `1000` and `2001` is unverified).
@@ -60,7 +77,9 @@ Key log signals to check:
 
 ## Verification
 
-Confirm zero `SQLSTATE[08006]`, `PHP Fatal`, `production.ERROR`, and `SIGKILL` entries across the post-deploy observation window with returned event count `< --limit`.
+Across the entire post-deploy observation window, run both queries in slices of at most 15 minutes:
+1. **Error query:** returns `0` events (and `< --limit`) in every slice. If any events appear, inspect each event (case-insensitive `"FAIL"` can also match retryable warnings).
+2. **Liveness (`DONE`) query:** returns `> 0` events and `< --limit` in the same slices to confirm logs are arriving and queue workers are running. If `DONE` returns `0`, treat the check as inconclusive (do not treat `0` errors alone as healthy). A `DONE` result `< --limit` by itself is never proof of zero errors; if either query hits `--limit`, narrow the slice and re-run.
 
 ## Prevention
 

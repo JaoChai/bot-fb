@@ -32,7 +32,7 @@ curl -sS https://api.botjao.com/api/health/realtime
 (cd cloudflare/backend && npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live)
 ```
 
-Check `cf o11y` logs for `SIGKILL`, `Allowed memory size`, or worker respawns.
+Check `cf o11y` logs (see [cf-003-log-analysis.md](../../deployment/rules/cf-003-log-analysis.md)) for `SIGKILL`, `Allowed memory size`, or worker respawns.
 
 ## Solution
 

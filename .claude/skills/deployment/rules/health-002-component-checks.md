@@ -42,7 +42,7 @@ Check these fields in `/api/health/realtime`:
 
 ## Solution
 
-1. **Queue issues:** Inspect `cf o11y` logs for `TimeoutExceededException`, `SIGKILL`, or `production.ERROR`. Remember `QUEUE_CONNECTION=database` (not Redis).
+1. **Queue issues:** Inspect `cf o11y` logs (see [cf-003-log-analysis.md](cf-003-log-analysis.md)) for `TimeoutExceededException`, `SIGKILL`, or `production.ERROR`. Remember `QUEUE_CONNECTION=database` (not Redis).
 2. **Cache/lock issues:** Remember `CACHE_STORE=file` on the singleton container (`storage/framework/cache/data`); verify all background processes run as `www-data` in `cloudflare/backend/supervisord.conf.tpl`.
 3. **Reverb issues:** Verify `reverb` program is `RUNNING` in container logs and `wss://ws.botjao.com/app/<key>` returns `101`.
 4. **DB issues:** Verify container region is `ENAM` (`tiers: [1, 2]`) and check Neon status.

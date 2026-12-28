@@ -49,7 +49,7 @@ Verify each real production dependency:
 
 ## Verification
 
-`/api/health` (`200`), `/api/health/realtime` (`status: "healthy"`), and `0` component errors in `cf o11y` logs.
+`/api/health` (`200`), `/api/health/realtime` (`status: "healthy"`), and `0` component errors in `cf o11y` logs (see [cf-003-log-analysis.md](../../deployment/rules/cf-003-log-analysis.md)).
 
 ## Prevention
 

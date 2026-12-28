@@ -40,7 +40,7 @@ ls -la backend/database/migrations/
 ## Verification
 
 - Confirm schema state and application `/api/health` (`200`) + `/api/health/realtime` (`200`)
-- Confirm zero `SQLSTATE` errors in `cf o11y` logs and Sentry
+- Confirm zero `SQLSTATE` errors in `cf o11y` logs (see [cf-003-log-analysis.md](cf-003-log-analysis.md)) and Sentry
 
 ## Prevention
 
