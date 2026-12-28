@@ -306,11 +306,14 @@ Telegram plugins auto-disable on auth errors:
 ### Common Plugin Debug Patterns
 
 ```bash
-# Query Cloudflare Observability (`cf o11y telemetry query -m live`) for plugin patterns:
-# - "PLUGIN DEBUG"
-# - "Plugin skipped: no keyword match"
-# - "PLUGIN DEBUG: AI said"
-# - "PLUGIN DEBUG: Telegram"
+# Query Cloudflare Observability (`cf o11y telemetry query -m live`) for real warning/error patterns (`FlowPluginService.php`):
+# - "Plugin execution failed" (warning)
+# - "Plugin AI returned invalid JSON" / "No API key for plugin evaluation" / "No model configured for plugin evaluation" (warning)
+# - "Plugin variables not an array" (warning)
+# - "Telegram plugin missing config" / "Telegram plugin notification failed" (warning)
+# - "Plugin auto-disabled: invalid token or chat_id" (error)
+# Note: "Plugin skipped: no keyword match" and "Plugin rate limited" are Log::debug, and
+# "Plugin unreplaced variables detected, trying regex fallback" is Log::info — filtered out on live (LOG_LEVEL=warning); reproduce in local/staging or inspect `flow_plugins` in Neon DB.
 ```
 
 ```sql

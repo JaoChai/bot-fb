@@ -390,12 +390,12 @@ When a user sends an image:
 
 | Issue | Debug Command | Fix |
 |-------|--------------|-----|
-| Plugin not firing | Search `cf o11y` logs for `"PLUGIN DEBUG: Keyword filter"` | Check keywords match bot response |
-| AI says not triggered | Search `cf o11y` logs for `"PLUGIN DEBUG: AI said NOT"` | Adjust trigger_condition wording |
-| Rate limited | Search `cf o11y` logs for `"Plugin rate limited"` | Wait 60s or check conversation_id |
-| Telegram send fails | Search `cf o11y` logs for `"PLUGIN DEBUG: Telegram FAILED"` | Check token/chat_id in config |
-| Plugin auto-disabled | Check `flow_plugins.enabled = false` | Re-enable after fixing token/chat_id |
-| Variables not extracted | Search `cf o11y` logs for `"Plugin unreplaced"` | Check template {variable} names |
+| Plugin not firing | Search `cf o11y` for `"Plugin execution failed"` (`warning`); `"Plugin skipped: no keyword match"` is `Log::debug` (filtered out at live `LOG_LEVEL=warning` — verify `flow_plugins` keywords in DB or test locally) | Check keywords match bot response |
+| AI says not triggered | Search `cf o11y` for `"Plugin AI returned invalid JSON"`, `"No API key for plugin evaluation"`, or `"No model configured for plugin evaluation"` (`warning`); non-triggering AI decisions are not logged at `warning` (test in local/staging) | Adjust trigger_condition wording |
+| Rate limited | `"Plugin rate limited"` (`FlowPluginService.php`) is `Log::debug` (filtered out at live `LOG_LEVEL=warning` — check cooldown timing or reproduce in local/staging) | Wait 60s or check conversation_id |
+| Telegram send fails | Search `cf o11y` for `"Telegram plugin notification failed"`, `"Telegram plugin missing config"` (`warning`), or `"Plugin auto-disabled: invalid token or chat_id"` (`error`) | Check token/chat_id in config |
+| Plugin auto-disabled | Check `flow_plugins.enabled = false` and `cf o11y` for `"Plugin auto-disabled: invalid token or chat_id"` (`error`) | Re-enable after fixing token/chat_id |
+| Variables not extracted | Search `cf o11y` for `"Plugin variables not an array"` (`warning`); `"Plugin unreplaced variables detected, trying regex fallback"` is `Log::info` (filtered out at live `LOG_LEVEL=warning` — test locally) | Check template {variable} names |
 
 ### Plugin Config Dialog (Frontend)
 

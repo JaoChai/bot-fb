@@ -28,7 +28,8 @@ relatedRules: [queue-001-failed-jobs, line-001-signature-validation]
 
 ```bash
 # Search for specific message in logs
-# Query Cloudflare Observability (`cf o11y telemetry query -m live`) for message_id/correlation_id
+# Live has no correlation_id in backend/app and sets LOG_LEVEL=warning.
+# Query Cloudflare Observability (`cf o11y telemetry query -m live`) for queue worker stdout (`ProcessLINEWebhook`, `ProcessAggregatedMessages`) or warning/error logs by `bot_id`/`conversation_id`, and inspect `messages` via read-only Neon SQL.
 
 # Check all stages
 grep "abc123" storage/logs/laravel.log

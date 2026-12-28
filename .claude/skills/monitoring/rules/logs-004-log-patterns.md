@@ -38,4 +38,4 @@ Confirmed expected `DONE` lines and `0` error signatures in `cf o11y` with `trun
 ## Project-Specific Notes
 
 **BotFacebook Context:**
-- `ProcessCustomerFollowUps` emits a single `Follow-up scan` info line per enabled bot when `LOG_LEVEL` permits; queue worker start/DONE lines appear in container stdout
+- `Follow-up scan` (`ProcessCustomerFollowUps.php`) is `Log::info` (filtered out on live `LOG_LEVEL=warning`); live `cf o11y` shows `Follow-up scan room failed` (`Log::warning`) plus queue worker start/`DONE` lines on stdout

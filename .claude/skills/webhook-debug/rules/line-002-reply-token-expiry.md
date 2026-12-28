@@ -27,9 +27,11 @@ LINE reply tokens expire after **30 seconds**. If processing takes longer:
 ### Quick Check
 
 ```bash
-# Query Cloudflare Observability (`cf o11y telemetry query -m live`) for:
-# - "reply token"
-# - "ProcessLINEWebhook" and "ProcessAggregatedMessages" durations
+# Query Cloudflare Observability (`cf o11y telemetry query -m live`) for queue worker stdout durations:
+# - "ProcessLINEWebhook" and "ProcessAggregatedMessages" (DONE timings)
+# Note: "LINE reply token expired, falling back to push" (LINEService.php) is Log::info and
+# "LINE replyWithFallback: used push (no reply token)" is Log::debug — filtered out on live (LOG_LEVEL=warning).
+# On live, check worker DONE durations above or measure `processed_at - created_at` in Neon SQL below.
 ```
 
 ### Detailed Analysis
