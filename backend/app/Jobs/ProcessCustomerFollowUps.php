@@ -92,6 +92,13 @@ class ProcessCustomerFollowUps implements ShouldQueue
     /** claim แจ้งที่ค้างไม่น้อยกว่านี้ถือว่า worker ตาย — ตัวเลขเดียวกับเครื่องจักรการ์ด (วินาที) */
     private const NOTICE_STALE_SECONDS = 120;
 
+    public function __construct()
+    {
+        // คิว low = มีแค่ queue-worker-fast รับ (queue-worker-llm ไม่ฟัง) — สแกน
+        // ยาว ~1-4 นาทีต่อรอบจึงไม่มีทางไปบล็อก worker ที่รับงานตอบแชทคิว llm
+        $this->onQueue('low');
+    }
+
     public function handle(FollowUpReservationService $reservations, FollowUpTelegramService $telegram): void
     {
         // นาฬิกาครั้งเดียวต่อการทำงาน — ทุกขั้นใช้วินาทีนี้ตลอด (การ์ด B6d)
