@@ -49,15 +49,14 @@ sentry-cli issues list
 - Application, queue worker, scheduler, and Reverb logs
 - Container health and region checks (`ENAM`, `tiers: [1, 2]`)
 
-**วิธีดู:**
+**วิธีดู (รันจาก root ของ repo):**
 ```bash
-cd cloudflare/backend
-
-# Check running container instance
-npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
-
-# Query Cloudflare Observability logs (short time windows)
-npx cf o11y telemetry query --help
+# Check running container instance & query Cloudflare Observability logs (short time windows)
+(
+  cd cloudflare/backend && \
+  npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live && \
+  npx cf o11y telemetry query --help
+)
 
 # Live health endpoints
 curl -sS https://api.botjao.com/api/health
@@ -285,9 +284,9 @@ broadcast(new MessageSent($message));
 
 ### Reverb Logs
 ```bash
-# Reverb runs inside bot-fb-backend (:8081 loopback) — check realtime health & cf o11y logs
+# Reverb runs inside bot-fb-backend (:8081 loopback) — check realtime health & cf o11y logs (from repo root)
 curl -sS https://api.botjao.com/api/health/realtime
-cd cloudflare/backend && npx cf o11y telemetry query --help
+(cd cloudflare/backend && npx cf o11y telemetry query --help)
 ```
 
 ---
@@ -304,8 +303,8 @@ tail -f storage/logs/laravel.log
 # 2. Sentry
 # Go to Sentry dashboard
 
-# 3. Cloudflare Observability logs (`cf o11y`)
-cd cloudflare/backend && npx cf o11y telemetry query --help
+# 3. Cloudflare Observability logs (`cf o11y`, from repo root)
+(cd cloudflare/backend && npx cf o11y telemetry query --help)
 ```
 
 **Common Causes:**
@@ -541,10 +540,12 @@ Cloudflare Containers support SSH (`cf containers ssh <id>`), but SSH is not ena
 curl -sS https://api.botjao.com/api/health
 curl -sS https://api.botjao.com/api/health/realtime
 
-# Worker deployments & container status
-cd cloudflare/backend
-npx cf workers deployments list -m live --worker bot-fb-backend
-npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+# Worker deployments & container status (from repo root)
+(
+  cd cloudflare/backend && \
+  npx cf workers deployments list -m live --worker bot-fb-backend && \
+  npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+)
 ```
 For database inspection, use read-only SQL on Neon (never run migrations or writes without explicit owner approval).
 

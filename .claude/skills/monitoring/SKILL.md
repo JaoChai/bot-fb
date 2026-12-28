@@ -93,7 +93,7 @@ mcp__neon__list_slow_queries(
 
 ## Application Observability
 
-- **`backend/app/Services/ResilienceMetricsService.php`**: Logs circuit breaker state transitions (`recordCircuitStateChange`) and fallbacks (`recordFallbackUsed`), attaches Sentry breadcrumbs (`category: 'circuit_breaker'`), and captures a Sentry warning message when a circuit transitions to `open`.
+- **`backend/app/Services/ResilienceMetricsService.php`**: Records circuit breaker state transitions (`recordCircuitStateChange`) and fallbacks (`recordFallbackUsed`) via `Log::info` (suppressed in live Cloudflare logs because live runs `LOG_LEVEL=warning`), attaches Sentry breadcrumbs (`category: 'circuit_breaker'`), and captures a Sentry `warning` message when a circuit transitions to `open`. In production, inspect circuit breaker state via Sentry or `GET /api/health/detailed`.
 - **`GET /api/health/detailed`** (`auth:sanctum`, `backend/app/Http/Controllers/Api/HealthController.php`): Exposes per-component `checks` (`database`, `cache`, `queue` latencies/errors) alongside live `circuit_breakers` statuses.
 
 ## Detailed Guides

@@ -56,8 +56,8 @@ php artisan prompt:eval --json=/tmp/eval.json
 Cloudflare Containers มีคำสั่ง `cf containers ssh <id>` แต่โปรเจกต์นี้ยังไม่ได้เปิด SSH ใน `cloudflare/backend/cloudflare.config.ts` (การเปิดต้องได้รับอนุมัติจากเจ้าของก่อน) จึงให้รัน `php artisan prompt:eval` บนเครื่อง dev หรือสภาพแวดล้อม staging ที่ต่อฐานข้อมูลทดสอบ/สำเนาแทน (ห้ามเขียนข้อมูลทดสอบลงฐาน prod จริงโดยไม่ได้รับอนุมัติ):
 
 ```bash
-cd backend
-php artisan prompt:eval
+# รันจาก root ของ repo
+(cd backend && php artisan prompt:eval)
 ```
 
 ## ทำไมต้องรันหลายรอบ (`--runs`)

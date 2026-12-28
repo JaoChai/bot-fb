@@ -56,10 +56,11 @@ axios.interceptors.response.use(
 # Deploying cloudflare/frontend without building frontend/dist or syncing _headers
 ```
 
-**Solution:**
+**Solution (รันจาก root ของ repo):**
 ```bash
-cd frontend && npm run build
-cd ../cloudflare/frontend && npm run deploy:live  # runs npm run sync:headers && cf deploy -m live
+(cd frontend && npm run build)
+# deploy:live runs npm run sync:headers && cf deploy -m live
+(cd cloudflare/frontend && npm run deploy:live)
 ```
 
 **Why:** `bot-fb-frontend` serves static SPA assets from `frontend/dist` (with `runWorkerFirst: ["/health"]` and synced `_headers`).
@@ -375,9 +376,9 @@ $results = DB::table('embeddings')
 ```bash
 # 1. Non-secret vars: declare every plain_text var in cloudflare/backend/cloudflare.config.ts
 #    (cf sends keepVars: false, so omitted plain_text vars are removed on deploy)
-# 2. Secrets: upload via stdin only (after owner approval):
-#    printf '%s' "$VALUE" | npx cf workers secrets update <NAME> --worker bot-fb-backend --type secret_text
-# 3. Rollout/restart container (npm run deploy:live) so entrypoint.sh runs php artisan config:cache
+# 2. Secrets: upload via stdin only from repository root (after owner approval):
+#    (cd cloudflare/backend && printf '%s' "$VALUE" | npx cf workers secrets update <NAME> --worker bot-fb-backend --type secret_text)
+# 3. Rollout/restart container from repository root: (cd cloudflare/backend && npm run deploy:live) so entrypoint.sh runs php artisan config:cache
 # 4. For Vite (frontend), use VITE_ prefix and rebuild frontend/dist before deploying
 ```
 
@@ -443,10 +444,12 @@ grep -r "StickerReplySection" frontend/src/
 ```bash
 # ❌ Deploy Worker สำเร็จแต่ container ยังเป็นรุ่นเดิม หรือไม่ได้ build frontend/dist ใหม่
 
-# ✅ วิธีตรวจสอบ
-cd cloudflare/backend
-npx cf workers deployments list -m live --worker bot-fb-backend
-npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+# ✅ วิธีตรวจสอบ (รันจาก root ของ repo)
+(
+  cd cloudflare/backend && \
+  npx cf workers deployments list -m live --worker bot-fb-backend && \
+  npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+)
 # ยืนยัน started_at ใหม่กว่าเวลา deploy และเช็ก boot log ใน cf o11y
 ```
 

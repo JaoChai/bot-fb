@@ -189,8 +189,8 @@ Sticker message → handleStickerReply()
 ### 1. Check Webhook Arrival
 
 ```bash
-# Check Cloudflare Observability logs for webhook hits (e.g. ProcessLINEWebhook)
-cd cloudflare/backend && npx cf o11y telemetry query --help
+# Check Cloudflare Observability logs for webhook hits (e.g. ProcessLINEWebhook, from repo root)
+(cd cloudflare/backend && npx cf o11y telemetry query --help)
 ```
 
 ```sql
