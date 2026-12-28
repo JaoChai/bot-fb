@@ -62,8 +62,7 @@ npx cf o11y telemetry query -m live --help
 
 ### Secrets Management (After Approval)
 
-Send secret values via `stdin` with no trailing `
-` (never pass secrets in CLI arguments):
+Send secret values via `stdin` with no trailing `\r\n` (never pass secrets in CLI arguments):
 
 ```bash
 printf '%s' "$SECRET_VALUE" | npx cf workers secrets update <NAME> --worker bot-fb-backend --type secret_text
@@ -74,7 +73,8 @@ printf '%s' "$SECRET_VALUE" | npx cf workers secrets update <NAME> --worker bot-
 Never run `cf containers applications edit` with only `regions` (it can drop `tiers`). Always send both `tiers` and `regions` in `--body`:
 
 ```bash
-npx cf containers applications edit <BACKEND_APP_ID> -m live   --body '{"constraints":{"tiers":[1,2],"regions":["ENAM"]}}'
+npx cf containers applications edit <BACKEND_APP_ID> -m live \
+  --body '{"constraints":{"tiers":[1,2],"regions":["ENAM"]}}'
 ```
 
 ## Rollback Runbook

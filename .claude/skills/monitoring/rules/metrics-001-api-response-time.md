@@ -24,8 +24,7 @@ relatedRules: [metrics-002-slow-queries, alerts-002-performance-alerts]
 
 ```bash
 # Measure live /api/health timing
-curl -sS -o /dev/null -w "http=%{http_code} total=%{time_total}s
-" https://api.botjao.com/api/health
+curl -sS -o /dev/null -w "http=%{http_code} total=%{time_total}s\n" https://api.botjao.com/api/health
 ```
 
 Also inspect:

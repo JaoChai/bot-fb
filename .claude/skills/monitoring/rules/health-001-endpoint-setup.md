@@ -22,19 +22,13 @@ relatedRules: [health-002-service-checks, alerts-001-error-alerts]
 
 ```bash
 # Backend API + DB health
-curl -sS -w "
-HTTP %{http_code}
-" https://api.botjao.com/api/health
+curl -sS -w "\nHTTP %{http_code}\n" https://api.botjao.com/api/health
 
 # Backend Reverb + database queue health snapshot
-curl -sS -w "
-HTTP %{http_code}
-" https://api.botjao.com/api/health/realtime
+curl -sS -w "\nHTTP %{http_code}\n" https://api.botjao.com/api/health/realtime
 
 # Frontend Worker health
-curl -sS -w "
-HTTP %{http_code}
-" https://www.botjao.com/health
+curl -sS -w "\nHTTP %{http_code}\n" https://www.botjao.com/health
 ```
 
 ## Solution

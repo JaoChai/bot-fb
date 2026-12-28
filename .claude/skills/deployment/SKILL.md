@@ -96,8 +96,7 @@ cd ../cloudflare/frontend && npm run deploy:live
    Verify `location.region == "ENAM"`, `constraints.regions == ["ENAM"]`, and `constraints.tiers == [1, 2]`.
 2. Wait `60–90` seconds for the first `health:check-realtime` scheduler tick, then verify endpoints:
    ```bash
-   curl -sS -o /dev/null -w "%{http_code}
-" https://api.botjao.com/api/health
+   curl -sS -o /dev/null -w "%{http_code}\n" https://api.botjao.com/api/health
    curl -sS https://api.botjao.com/api/health/realtime
    curl -sS https://www.botjao.com/health
    ```

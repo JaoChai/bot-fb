@@ -535,7 +535,7 @@ git blame file.php          # Who changed what
 ## Remote Debugging
 
 ### Inspecting Production on Cloudflare Containers
-Cloudflare Containers do not expose interactive SSH. Diagnose production with read-only tools:
+Cloudflare Containers support SSH (`cf containers ssh <id>`), but SSH is not enabled in this project (`cloudflare/backend/cloudflare.config.ts`) and enabling it requires explicit owner approval. Diagnose production with read-only tools:
 ```bash
 # Health & queue snapshot
 curl -sS https://api.botjao.com/api/health

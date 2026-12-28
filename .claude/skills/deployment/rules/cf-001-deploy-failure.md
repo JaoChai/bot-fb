@@ -49,8 +49,7 @@ npx cf containers applications instances list --application-id <BACKEND_APP_ID> 
 ## Verification
 
 ```bash
-curl -sS -o /dev/null -w "%{http_code}
-" https://api.botjao.com/api/health
+curl -sS -o /dev/null -w "%{http_code}\n" https://api.botjao.com/api/health
 curl -sS https://api.botjao.com/api/health/realtime
 curl -sS https://www.botjao.com/health
 ```

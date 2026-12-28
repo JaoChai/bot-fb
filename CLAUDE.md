@@ -100,7 +100,7 @@ Full deploy, rollback, and secret procedures live in [cloudflare/README.md](clou
 
 - **Backend (SQLite):** `cd backend && composer audit --ignore-severity=low --ignore-severity=medium --abandoned=report && php artisan test && vendor/bin/pint --test`
 - **Backend (PostgreSQL):** `cd backend && php artisan test --exclude-group=sqlite-only` (with `DB_CONNECTION=pgsql`, `DB_EMULATE_PREPARES=true` against local/CI Postgres)
-- **Frontend:** `cd frontend && npm run contract:check && npm run lint && npm run test && npm run build && npm run check:chunks && npx playwright test`
+- **Frontend:** `cd frontend && npm run contract:check && npm audit --omit=dev --audit-level=high && npm run lint && npm run test && npm run build && npm run check:chunks && npx playwright test`
 - **Cloudflare Workers & Entrypoint:** `cd cloudflare/backend && npm test && bash tests/entrypoint.test.sh` and `cd cloudflare/frontend && npm test`
 - **CI Workflows:** `.github/workflows/ci.yml` and `.github/workflows/security.yml` (full-history `gitleaks`). `post-deploy-smoke` only checks live health URLs on push to `main`.
 

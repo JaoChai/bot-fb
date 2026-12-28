@@ -23,19 +23,13 @@ relatedRules: [cf-001-deploy-failure, health-002-component-checks, cf-005-domain
 
 ```bash
 # 1. Backend API + DB health
-curl -sS -w "
-HTTP %{http_code}
-" https://api.botjao.com/api/health
+curl -sS -w "\nHTTP %{http_code}\n" https://api.botjao.com/api/health
 
 # 2. Backend Reverb + Queue snapshot (produced every minute by scheduler)
-curl -sS -w "
-HTTP %{http_code}
-" https://api.botjao.com/api/health/realtime
+curl -sS -w "\nHTTP %{http_code}\n" https://api.botjao.com/api/health/realtime
 
 # 3. Frontend Worker health
-curl -sS -w "
-HTTP %{http_code}
-" https://www.botjao.com/health
+curl -sS -w "\nHTTP %{http_code}\n" https://www.botjao.com/health
 ```
 
 ## Solution

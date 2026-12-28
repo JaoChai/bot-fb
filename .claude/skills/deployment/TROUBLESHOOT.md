@@ -53,10 +53,8 @@ curl -sS https://api.botjao.com/api/health/realtime
 curl -sS https://www.botjao.com/health
 
 # WS edge routing checks
-curl -sS -o /dev/null -w "%{http_code}
-" https://ws.botjao.com/apps/1/channels  # expect 404
-curl -sS -o /dev/null -w "%{http_code}
-" https://ws.botjao.com/app/probe       # expect 426
+curl -sS -o /dev/null -w "%{http_code}\n" https://ws.botjao.com/apps/1/channels  # expect 404
+curl -sS -o /dev/null -w "%{http_code}\n" https://ws.botjao.com/app/probe       # expect 426
 ```
 
 ## Common Failure Signatures

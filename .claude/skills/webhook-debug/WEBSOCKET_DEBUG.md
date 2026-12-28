@@ -288,10 +288,8 @@ echo.private(`conversation.${id}`)
 curl -sS https://api.botjao.com/api/health/realtime
 
 # Check WebSocket edge routing (expect 426 without Upgrade, 404 on invalid path)
-curl -sS -o /dev/null -w "%{http_code}
-" https://ws.botjao.com/app/probe
-curl -sS -o /dev/null -w "%{http_code}
-" https://ws.botjao.com/apps/1/channels
+curl -sS -o /dev/null -w "%{http_code}\n" https://ws.botjao.com/app/probe
+curl -sS -o /dev/null -w "%{http_code}\n" https://ws.botjao.com/apps/1/channels
 ```
 
 ### Test Broadcast Locally

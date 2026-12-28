@@ -24,16 +24,11 @@ relatedRules: [cf-004-service-config, health-001-endpoint-config]
 
 ```bash
 # Edge routing checks for live domains
-curl -sS -o /dev/null -w "%{http_code}
-" https://api.botjao.com/api/health        # expect 200
-curl -sS -o /dev/null -w "%{http_code}
-" https://www.botjao.com/health            # expect 200
-curl -sS -o /dev/null -w "%{http_code}
-" https://ws.botjao.com/apps/1/channels    # expect 404
-curl -sS -o /dev/null -w "%{http_code}
-" https://ws.botjao.com/app/probe          # expect 426
-curl -sS -o /dev/null -w "%{http_code}
-" https://api.botjao.com/app/probe         # expect 404
+curl -sS -o /dev/null -w "%{http_code}\n" https://api.botjao.com/api/health        # expect 200
+curl -sS -o /dev/null -w "%{http_code}\n" https://www.botjao.com/health            # expect 200
+curl -sS -o /dev/null -w "%{http_code}\n" https://ws.botjao.com/apps/1/channels    # expect 404
+curl -sS -o /dev/null -w "%{http_code}\n" https://ws.botjao.com/app/probe          # expect 426
+curl -sS -o /dev/null -w "%{http_code}\n" https://api.botjao.com/app/probe         # expect 404
 ```
 
 ## Solution

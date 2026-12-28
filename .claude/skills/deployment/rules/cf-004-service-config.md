@@ -38,7 +38,8 @@ Verify in repo files:
 1. **Keep `constraints.regions: ["ENAM"]`** in `cloudflare/backend/cloudflare.config.ts`. Never set `APAC`, `OC`, or `WNAM`.
 2. **If `tiers` is ever missing on live** (only after approval or pre-approved post-deploy check), pass both `tiers` and `regions` together:
    ```bash
-   npx cf containers applications edit <BACKEND_APP_ID> -m live      --body '{"constraints":{"tiers":[1,2],"regions":["ENAM"]}}'
+   npx cf containers applications edit <BACKEND_APP_ID> -m live \
+     --body '{"constraints":{"tiers":[1,2],"regions":["ENAM"]}}'
    ```
 3. **Keep `RUN_MIGRATIONS_ON_BOOT=false`** so container restarts never run unapproved migrations.
 4. **Always run background workers as `user=www-data` with `HOME="/tmp"`** so file cache permissions match `php-fpm` and `libpq` never probes `/root`.
