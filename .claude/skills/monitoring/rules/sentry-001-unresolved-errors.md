@@ -47,7 +47,7 @@ mcp__sentry__search_issues(
 # By endpoint
 mcp__sentry__search_issues(
   organizationSlug='your-org',
-  naturalLanguageQuery='errors in /api/chat endpoint'
+  naturalLanguageQuery='errors in /api/webhook/{token} endpoint'
 )
 ```
 

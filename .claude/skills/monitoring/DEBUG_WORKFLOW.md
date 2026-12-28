@@ -65,7 +65,7 @@ Alert received
 | Last 24 hours | `firstSeen:-24h` |
 | High frequency | `times_seen:>100` |
 | Production only | `environment:production` |
-| Specific endpoint | `transaction:/api/chat` |
+| Specific endpoint | `transaction:/api/webhook/{token}` |
 
 ## Quick Reference: Cloudflare Observability & Container Commands
 

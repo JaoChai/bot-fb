@@ -31,12 +31,12 @@ LINE reply tokens expire after **30 seconds**. If processing takes longer:
 # - "ProcessLINEWebhook" and "ProcessAggregatedMessages" (DONE timings)
 # Note: "LINE reply token expired, falling back to push" (LINEService.php) is Log::info and
 # "LINE replyWithFallback: used push (no reply token)" is Log::debug — filtered out on live (LOG_LEVEL=warning).
-# Note: worker DONE durations measure per-job runtime only — they exclude queue wait and dispatch delays (e.g. ProcessLINEWebhook -> ProcessAggregatedMessages). Combine them with webhook HTTP timestamps in cf o11y (and Sentry errors) before comparing against the 30s token limit.
+# Note: worker DONE durations measure per-job runtime only — they exclude queue wait and dispatch delays (e.g. ProcessLINEWebhook -> ProcessAggregatedMessages). Matching nearby HTTP and job timestamps in cf o11y is only an approximation usable when no other messages overlap and does not prove both belong to the same message (no correlation_id in backend/app); also check Sentry errors.
 ```
 
 ### Detailed Analysis
 
-The `messages` table does not store `processed_at` or `platform`. Worker `DONE` durations in Cloudflare Observability (`cf o11y telemetry query -m live`) measure **per-job execution time only** and exclude queue wait and inter-job dispatch delays (such as `ProcessLINEWebhook` dispatching `ProcessAggregatedMessages` with delay). To compare end-to-end latency against the 30-second LINE reply token window, combine the incoming webhook HTTP timestamp (`POST /index.php`) with worker job start/`DONE` timestamps in `cf o11y` (and check Sentry for LINE API errors).
+The `messages` table does not store `processed_at` or `platform`. Worker `DONE` durations in Cloudflare Observability (`cf o11y telemetry query -m live`) measure **per-job execution time only** and exclude queue wait and inter-job dispatch delays (such as `ProcessLINEWebhook` dispatching `ProcessAggregatedMessages` with delay). Pairing an incoming webhook HTTP timestamp (`POST /index.php`) with nearby worker job start/`DONE` timestamps in `cf o11y` is only an approximation usable when no other messages overlap and is **not** proof that both belong to the same message (there is no `correlation_id` in `backend/app`); also check Sentry for LINE API errors.
 
 ## Solution
 
