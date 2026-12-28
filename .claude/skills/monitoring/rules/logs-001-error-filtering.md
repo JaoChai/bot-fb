@@ -20,11 +20,11 @@ relatedRules: [logs-002-deploy-logs, logs-004-log-patterns]
 
 ## Diagnosis
 
-```bash
-cd cloudflare/backend
+All commands below start from the repository root.
 
+```bash
 # View supported query options in cf CLI
-npx cf o11y telemetry query --help
+(cd cloudflare/backend && npx cf o11y telemetry query --help)
 ```
 
 Search for these high-signal strings across 5–15 minute windows:

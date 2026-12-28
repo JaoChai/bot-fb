@@ -22,13 +22,17 @@ relatedRules: [health-001-endpoint-config, troubleshoot-003-connection-issues]
 
 ## Diagnosis
 
+All commands below start from the repository root.
+
 ```bash
 # Inspect realtime & queue health snapshot
 curl -sS https://api.botjao.com/api/health/realtime
 
+# Inspect per-component latencies (database, cache, queue) and circuit_breakers (auth:sanctum)
+curl -sS -H "Authorization: Bearer <token>" https://api.botjao.com/api/health/detailed
+
 # Check container running state and recent logs
-cd cloudflare/backend
-npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+(cd cloudflare/backend && npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live)
 ```
 
 Check these fields in `/api/health/realtime`:

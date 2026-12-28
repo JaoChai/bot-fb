@@ -69,19 +69,18 @@ Alert received
 
 ## Quick Reference: Cloudflare Observability & Container Commands
 
+All commands below start from the repository root.
+
 ```bash
-cd cloudflare/backend
-
-# Check running container instance & region (must be ENAM, tiers [1, 2])
-npx cf containers applications get <BACKEND_APP_ID> -m live
-npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
-
-# List recent Worker deployments
-npx cf workers deployments list -m live --worker bot-fb-backend
-
-# Query Worker & Container logs in short time windows (check truncated: false)
-npx cf o11y telemetry query --help
+(
+  cd cloudflare/backend && \
+  npx cf containers applications get <BACKEND_APP_ID> -m live && \
+  npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live && \
+  npx cf workers deployments list -m live --worker bot-fb-backend && \
+  npx cf o11y telemetry query --help
+)
 ```
+*(Verify region `ENAM` + `tiers: [1, 2]`, and query logs in short windows so `truncated: false`.)*
 
 ## Runbook: Health Check Failure
 

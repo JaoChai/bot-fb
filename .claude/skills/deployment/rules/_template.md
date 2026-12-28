@@ -22,11 +22,15 @@ relatedRules: [{related-rule-1}, {related-rule-2}]
 
 ### Quick Check
 
+All commands below start from the repository root.
+
 ```bash
 # Check container instances and recent observability logs (use -m live or -m staging)
-cd cloudflare/backend
-npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
-npx cf o11y telemetry query -m live --help
+(
+  cd cloudflare/backend && \
+  npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live && \
+  npx cf o11y telemetry query -m live --help
+)
 ```
 
 ## Solution

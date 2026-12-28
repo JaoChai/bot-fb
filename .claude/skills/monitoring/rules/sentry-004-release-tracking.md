@@ -28,11 +28,13 @@ mcp__sentry__find_releases(
 )
 ```
 
-Cross-check against live Cloudflare deployments:
+Cross-check against live Cloudflare deployments (from repository root):
 ```bash
-cd cloudflare/backend
-npx cf workers deployments list -m live --worker bot-fb-backend
-npx cf workers deployments list -m live --worker bot-fb-frontend
+(
+  cd cloudflare/backend && \
+  npx cf workers deployments list -m live --worker bot-fb-backend && \
+  npx cf workers deployments list -m live --worker bot-fb-frontend
+)
 ```
 
 ## Solution

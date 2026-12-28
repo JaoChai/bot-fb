@@ -22,6 +22,8 @@ relatedRules: [env-003-config-sync, cf-004-service-config]
 
 ## Diagnosis
 
+All commands below start from the repository root.
+
 ```bash
 # Check mode definitions in cloudflare.config.ts
 grep -n -E 'case "|workerName|domains|APP_ENV|CACHE_PREFIX' cloudflare/backend/cloudflare.config.ts

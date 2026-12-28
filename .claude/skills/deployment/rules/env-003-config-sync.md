@@ -21,11 +21,11 @@ relatedRules: [env-001-required-vars, env-004-env-mismatch, cf-004-service-confi
 
 ## Diagnosis
 
-```bash
-cd cloudflare/backend
+All commands below start from the repository root.
 
+```bash
 # Compare config.ts output against live bindings via dry-run
-npx cf deploy -m live --containers-rollout immediate --durable-objects-code-update-mode immediate --dry-run
+(cd cloudflare/backend && npx cf deploy -m live --containers-rollout immediate --durable-objects-code-update-mode immediate --dry-run)
 
 # Check the boot log line emitted by entrypoint.sh after restart:
 # boot: app_env=... registration_open=... db_persistent=...

@@ -20,15 +20,16 @@ relatedRules: [logs-001-error-filtering, logs-003-build-logs]
 
 ## Diagnosis
 
+All commands below start from the repository root.
+
 ```bash
-cd cloudflare/backend
-
-# 1. Confirm Worker deployment version
-npx cf workers deployments list -m live --worker bot-fb-backend
-
-# 2. Confirm Container version, constraints (ENAM, tiers [1, 2]), and instance started_at
-npx cf containers applications get <BACKEND_APP_ID> -m live
-npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+# 1. Confirm Worker deployment version and container state (constraints: ENAM, tiers [1, 2])
+(
+  cd cloudflare/backend && \
+  npx cf workers deployments list -m live --worker bot-fb-backend && \
+  npx cf containers applications get <BACKEND_APP_ID> -m live && \
+  npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+)
 ```
 
 ## Solution

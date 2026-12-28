@@ -30,15 +30,19 @@ curl -sS -w "\nHTTP %{http_code}\n" https://api.botjao.com/api/health/realtime
 
 # 3. Frontend Worker health
 curl -sS -w "\nHTTP %{http_code}\n" https://www.botjao.com/health
+
+# 4. Authenticated detailed health (requires auth:sanctum Bearer token)
+curl -sS -H "Authorization: Bearer <token>" https://api.botjao.com/api/health/detailed
 ```
 
 ## Solution
 
-Always verify all four health layers after deploy or during incident triage:
+Always verify the public health layers after deploy or during incident triage, and use `/api/health/detailed` for authenticated debugging:
 1. Container internal boot probe: `GET /up` (`cloudflare/backend/Dockerfile`, used by Worker `waitForReady` and keep-warm cron).
-2. Backend DB health: `GET https://api.botjao.com/api/health` → `200`.
+2. Backend DB health: `GET https://api.botjao.com/api/health` → `200` (returns `status` + `timestamp`; `503` if unhealthy).
 3. Backend realtime & queue health: `GET https://api.botjao.com/api/health/realtime` → `200` with `status: "healthy"`, `checks.broadcasting.live: true`, `checks.queue.ok: true`, `age_seconds <= 90` (after waiting 60–90s post-boot).
-4. Frontend health: `GET https://www.botjao.com/health` → `200` (`{"status":"ok"}`).
+4. Backend detailed diagnostics (`auth:sanctum`, `backend/routes/api.php`): `GET https://api.botjao.com/api/health/detailed` → returns per-component `checks` (`database`, `cache`, `queue` with latencies and error details) plus `circuit_breakers` statuses (`200` if `healthy`, else `503`).
+5. Frontend health: `GET https://www.botjao.com/health` → `200` (`{"status":"ok"}`).
 
 ## Verification
 

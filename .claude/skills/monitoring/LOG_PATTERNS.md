@@ -24,11 +24,11 @@ Common log patterns in `bot-fb` (`LOG_CHANNEL=stack`, `LOG_STACK=stderr`, `LOG_L
 
 ## Querying Logs in Cloudflare Observability (`cf o11y`)
 
-```bash
-cd cloudflare/backend
+All commands below start from the repository root.
 
+```bash
 # Check exact flags supported by the installed cf CLI
-npx cf o11y telemetry query --help
+(cd cloudflare/backend && npx cf o11y telemetry query --help)
 ```
 
 Best practices:

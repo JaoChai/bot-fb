@@ -15,57 +15,54 @@ Every `cf` command in `cloudflare/backend` and `cloudflare/frontend` requires `-
 
 ## Common `cf` CLI Commands
 
+All commands below start from the repository root and run in subshells so each block works standalone or sequentially in one shell.
+
 ### Authentication & Dry-Run
 
 ```bash
 # Check auth status (read-only)
-cd cloudflare/backend
-npx cf auth whoami -m live
+(cd cloudflare/backend && npx cf auth whoami -m live)
 
 # Validate build and config without deploying
-npx cf deploy -m live --containers-rollout immediate --durable-objects-code-update-mode immediate --dry-run
+(cd cloudflare/backend && npx cf deploy -m live --containers-rollout immediate --durable-objects-code-update-mode immediate --dry-run)
 ```
 
 ### Deployments
 
 ```bash
 # Backend live (after approval)
-cd cloudflare/backend
-npm run deploy:live
+(cd cloudflare/backend && npm run deploy:live)
 
 # Backend staging
-npm run deploy:staging
+(cd cloudflare/backend && npm run deploy:staging)
 
 # Frontend live (after approval; build SPA first)
-cd ../../frontend && npm run build
-cd ../cloudflare/frontend && npm run deploy:live
+(cd frontend && npm run build)
+(cd cloudflare/frontend && npm run deploy:live)
 ```
 
 ### Inspection (Workers, Containers & Logs)
 
 ```bash
-cd cloudflare/backend
-
-# List Worker deployments
-npx cf workers deployments list -m live --worker bot-fb-backend
-npx cf workers deployments list -m live --worker bot-fb-frontend
-
-# Inspect container application, versions, and running instances
-npx cf containers applications list -m live --name bot-fb-backend-backendcontainer
-npx cf containers applications get <BACKEND_APP_ID> -m live
-npx cf containers applications versions list -m live --application-id <BACKEND_APP_ID>
-npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
-
-# Query Cloudflare Observability logs (use short time windows to avoid 1,000-row truncation)
-npx cf o11y telemetry query -m live --help
+(
+  cd cloudflare/backend && \
+  npx cf workers deployments list -m live --worker bot-fb-backend && \
+  npx cf workers deployments list -m live --worker bot-fb-frontend && \
+  npx cf containers applications list -m live --name bot-fb-backend-backendcontainer && \
+  npx cf containers applications get <BACKEND_APP_ID> -m live && \
+  npx cf containers applications versions list -m live --application-id <BACKEND_APP_ID> && \
+  npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live && \
+  npx cf o11y telemetry query -m live --help
+)
 ```
+*(Use short time windows in `cf o11y telemetry query` to avoid the 1,000-row truncation cap.)*
 
 ### Secrets Management (After Approval)
 
 Send secret values via `stdin` with no trailing `\r\n` (never pass secrets in CLI arguments):
 
 ```bash
-printf '%s' "$SECRET_VALUE" | npx cf workers secrets update <NAME> --worker bot-fb-backend --type secret_text
+(cd cloudflare/backend && printf '%s' "$SECRET_VALUE" | npx cf workers secrets update <NAME> --worker bot-fb-backend --type secret_text)
 ```
 
 ### Container Constraints Guard (`ENAM` + `tiers: [1, 2]`)
@@ -73,8 +70,8 @@ printf '%s' "$SECRET_VALUE" | npx cf workers secrets update <NAME> --worker bot-
 Never run `cf containers applications edit` with only `regions` (it can drop `tiers`). Always send both `tiers` and `regions` in `--body`:
 
 ```bash
-npx cf containers applications edit <BACKEND_APP_ID> -m live \
-  --body '{"constraints":{"tiers":[1,2],"regions":["ENAM"]}}'
+(cd cloudflare/backend && npx cf containers applications edit <BACKEND_APP_ID> -m live \
+  --body '{"constraints":{"tiers":[1,2],"regions":["ENAM"]}}')
 ```
 
 ## Rollback Runbook

@@ -29,40 +29,40 @@ Before rolling back, confirm the defect via `/api/health`, `/api/health/realtime
 
 > **Region Rule:** Always preserve `regions: ["ENAM"]` and `tiers: [1, 2]` during rollback. Never revert to `OC`, `WNAM`, or `APAC`.
 
+All commands below start from the repository root and run in subshells so each step works standalone or sequentially in one shell.
+
 1. **Roll back Backend Worker (`bot-fb-backend`):**
    ```bash
-   cd cloudflare/backend
-   npx cf workers deployments create -m live \
+   (cd cloudflare/backend && npx cf workers deployments create -m live \
      --worker bot-fb-backend \
      --strategy percentage \
      --versions '[{"version_id":"<PREV_WORKER_VERSION_ID>","percentage":100}]' \
-     --durable-objects-code-update-mode immediate
+     --durable-objects-code-update-mode immediate)
    ```
    *(Add `--bypass-deployment-checks` if env/secret bindings changed between versions.)*
 
 2. **Enforce `ENAM` + `tiers: [1, 2]` on the Container App:**
    ```bash
-   npx cf containers applications edit <BACKEND_APP_ID> -m live \
-     --body '{"constraints":{"tiers":[1,2],"regions":["ENAM"]}}'
+   (cd cloudflare/backend && npx cf containers applications edit <BACKEND_APP_ID> -m live \
+     --body '{"constraints":{"tiers":[1,2],"regions":["ENAM"]}}')
    ```
 
 3. **Roll back Backend Container to `<PREV_IMAGE_DIGEST>`:**
    ```bash
-   npx cf containers applications rollouts create <BACKEND_APP_ID> -m live \
+   (cd cloudflare/backend && npx cf containers applications rollouts create <BACKEND_APP_ID> -m live \
      --description "rollback backend container" \
      --strategy rolling --kind full_auto --step-percentage 100 \
      --target-configuration-image "<PREV_IMAGE_DIGEST>" \
-     --target-configuration-instance-type basic
+     --target-configuration-instance-type basic)
    ```
    *(Do **not** pass `--target-configuration-observability-logs-enabled`; top-level observability is already enabled and Cloudflare rejects the duplicate flag.)*
 
 4. **Roll back Frontend Worker (`bot-fb-frontend`) if affected:**
    ```bash
-   cd ../frontend
-   npx cf workers deployments create -m live \
+   (cd cloudflare/frontend && npx cf workers deployments create -m live \
      --worker bot-fb-frontend \
      --strategy percentage \
-     --versions '[{"version_id":"<PREV_FRONTEND_VERSION_ID>","percentage":100}]'
+     --versions '[{"version_id":"<PREV_FRONTEND_VERSION_ID>","percentage":100}]')
    ```
 
 ## Verification

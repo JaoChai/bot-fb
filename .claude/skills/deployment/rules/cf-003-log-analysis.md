@@ -21,11 +21,11 @@ relatedRules: [troubleshoot-001-500-errors, cf-001-deploy-failure]
 
 ## Diagnosis
 
-```bash
-cd cloudflare/backend
+All commands below start from the repository root.
 
+```bash
 # Discover query options for the installed cf version
-npx cf o11y telemetry query --help
+(cd cloudflare/backend && npx cf o11y telemetry query --help)
 
 # Query recent telemetry in short time windows (avoid truncated: true)
 # Split by container instance ID when comparing old vs new versions during a rollout

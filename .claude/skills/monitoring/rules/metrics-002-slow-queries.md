@@ -34,7 +34,7 @@ Also inspect `cf o11y` logs for slow batch job durations (`ProcessCustomerFollow
 
 ## Solution
 
-1. Run `EXPLAIN (ANALYZE, BUFFERS)` on a staging/local Postgres copy (never run mutating SQL on live without approval).
+1. Run `EXPLAIN (ANALYZE, BUFFERS)` on a staging/local Postgres copy (including pgvector HNSW similarity queries on `documents`, `messages`, and `rag_cache`; never run mutating SQL on live without approval).
 2. Collapse repeated per-row queries into single statements or `upsert` (see `FollowUpSalesProjector` + `ProjectorQueryBudgetTest`).
 3. Add targeted migrations/indexes via PR + approved migration run.
 

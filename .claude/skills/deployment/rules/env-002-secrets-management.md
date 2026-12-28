@@ -21,6 +21,8 @@ relatedRules: [env-001-required-vars, env-003-config-sync]
 
 ## Diagnosis
 
+All commands below start from the repository root.
+
 ```bash
 # Verify .env files are never tracked by git
 git ls-files | grep -E '(^|/)\.env$' || echo "OK: no .env tracked"
@@ -35,7 +37,7 @@ grep -n '\.env' .gitignore cloudflare/backend/Dockerfile.dockerignore
 
 1. **Always pass secrets via `stdin` to `cf` (no trailing newline):**
    ```bash
-   printf '%s' "$SECRET_VALUE" | npx cf workers secrets update <NAME> --worker bot-fb-backend --type secret_text
+   (cd cloudflare/backend && printf '%s' "$SECRET_VALUE" | npx cf workers secrets update <NAME> --worker bot-fb-backend --type secret_text)
    ```
 2. **Never commit secrets or internal IDs** (Cloudflare account IDs, Neon project IDs, tokens, customer data) into this public repo.
 3. **Keep `cloudflare/backend/Dockerfile.dockerignore`** excluding `.env*` and `.git`.

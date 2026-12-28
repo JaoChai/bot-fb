@@ -21,17 +21,15 @@ relatedRules: [logs-002-deploy-logs]
 
 ## Diagnosis
 
+All commands below start from the repository root.
+
 ```bash
 # Backend dry-run build check
-cd cloudflare/backend
-npm test
-npx cf deploy -m live --containers-rollout immediate --durable-objects-code-update-mode immediate --dry-run
+(cd cloudflare/backend && npm test && npx cf deploy -m live --containers-rollout immediate --durable-objects-code-update-mode immediate --dry-run)
 
 # Frontend build check
-cd ../../frontend
-npm run build && npm run check:chunks
-cd ../cloudflare/frontend
-npm test && npm run sync:headers && npx cf deploy -m live --dry-run
+(cd frontend && npm run build && npm run check:chunks)
+(cd cloudflare/frontend && npm test && npm run sync:headers && npx cf deploy -m live --dry-run)
 ```
 
 ## Solution

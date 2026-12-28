@@ -23,10 +23,14 @@ relatedRules: [cf-001-deploy-failure, env-001-required-vars, cf-006-scaling]
 
 ## Diagnosis
 
+All commands below start from the repository root.
+
 ```bash
-cd cloudflare/backend
-npx cf containers applications get <BACKEND_APP_ID> -m live
-npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+(
+  cd cloudflare/backend && \
+  npx cf containers applications get <BACKEND_APP_ID> -m live && \
+  npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+)
 ```
 
 Verify in repo files:
@@ -36,10 +40,10 @@ Verify in repo files:
 ## Solution
 
 1. **Keep `constraints.regions: ["ENAM"]`** in `cloudflare/backend/cloudflare.config.ts`. Never set `APAC`, `OC`, or `WNAM`.
-2. **If `tiers` is ever missing on live** (only after approval or pre-approved post-deploy check), pass both `tiers` and `regions` together:
+2. **If `tiers` is ever missing on live** (only after approval or pre-approved post-deploy check), pass both `tiers` and `regions` together (from repository root):
    ```bash
-   npx cf containers applications edit <BACKEND_APP_ID> -m live \
-     --body '{"constraints":{"tiers":[1,2],"regions":["ENAM"]}}'
+   (cd cloudflare/backend && npx cf containers applications edit <BACKEND_APP_ID> -m live \
+     --body '{"constraints":{"tiers":[1,2],"regions":["ENAM"]}}')
    ```
 3. **Keep `RUN_MIGRATIONS_ON_BOOT=false`** so container restarts never run unapproved migrations.
 4. **Always run background workers as `user=www-data` with `HOME="/tmp"`** so file cache permissions match `php-fpm` and `libpq` never probes `/root`.
@@ -47,9 +51,12 @@ Verify in repo files:
 ## Verification
 
 ```bash
-cd cloudflare/backend
-npm test && bash tests/entrypoint.test.sh
-npx cf containers applications get <BACKEND_APP_ID> -m live
+(
+  cd cloudflare/backend && \
+  npm test && \
+  bash tests/entrypoint.test.sh && \
+  npx cf containers applications get <BACKEND_APP_ID> -m live
+)
 ```
 
 ## Prevention

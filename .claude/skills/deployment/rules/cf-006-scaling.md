@@ -22,13 +22,14 @@ relatedRules: [cf-004-service-config, troubleshoot-002-slow-response]
 
 ## Diagnosis
 
+All commands below start from the repository root.
+
 ```bash
 # Check queue depth and realtime health
 curl -sS https://api.botjao.com/api/health/realtime
 
 # Inspect container spec and instance state
-cd cloudflare/backend
-npx cf containers applications get <BACKEND_APP_ID> -m live
+(cd cloudflare/backend && npx cf containers applications get <BACKEND_APP_ID> -m live)
 ```
 
 ## Solution

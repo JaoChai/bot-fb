@@ -39,10 +39,15 @@ Production monitoring for `bot-fb` on Cloudflare Workers & Containers + Neon Pos
 
 ## Health Endpoints
 
+All commands below start from the repository root.
+
 ```bash
 curl -sS https://api.botjao.com/api/health
 curl -sS https://api.botjao.com/api/health/realtime
 curl -sS https://www.botjao.com/health
+
+# Authenticated detailed diagnostics (auth:sanctum): DB/cache/queue latencies + circuit_breakers
+curl -sS -H "Authorization: Bearer <token>" https://api.botjao.com/api/health/detailed
 ```
 
 ## Log Analysis (Cloudflare Observability)
@@ -50,9 +55,11 @@ curl -sS https://www.botjao.com/health
 `bot-fb-backend` writes Laravel and supervisor logs to `stderr`/`stdout` (`LOG_CHANNEL=stack`, `LOG_STACK=stderr`, `LOG_LEVEL=warning`).
 
 ```bash
-cd cloudflare/backend
-npx cf o11y telemetry query --help
-npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+(
+  cd cloudflare/backend && \
+  npx cf o11y telemetry query --help && \
+  npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+)
 ```
 
 ### Common Log Patterns
@@ -83,6 +90,11 @@ mcp__neon__list_slow_queries(
 | Database Queue Depth | 0–10 | > 100 |
 | Follow-up Scan Duration | <= 120s (cap 240s) | > 180s or SIGKILL |
 | DB Query | < 100ms | > 500ms |
+
+## Application Observability
+
+- **`backend/app/Services/ResilienceMetricsService.php`**: Logs circuit breaker state transitions (`recordCircuitStateChange`) and fallbacks (`recordFallbackUsed`), attaches Sentry breadcrumbs (`category: 'circuit_breaker'`), and captures a Sentry warning message when a circuit transitions to `open`.
+- **`GET /api/health/detailed`** (`auth:sanctum`, `backend/app/Http/Controllers/Api/HealthController.php`): Exposes per-component `checks` (`database`, `cache`, `queue` latencies/errors) alongside live `circuit_breakers` statuses.
 
 ## Detailed Guides
 

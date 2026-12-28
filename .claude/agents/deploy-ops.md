@@ -37,20 +37,21 @@ Full runbook: [cloudflare/README.md](../../cloudflare/README.md)
 
 ## Deploy (`cf` CLI — After Approval)
 
-1. **Pre-deploy:** Confirm CI is green on `main`, check `cf auth whoami -m live`, record current Worker version IDs and container image digest in an internal note (never in the public repo), and run dry-run:
+All commands below start from the repository root and run in subshells so blocks work standalone or sequentially in one shell.
+
+1. **Pre-deploy:** Confirm CI is green on `main`, check auth, record current Worker version IDs and container image digest in an internal note (never in the public repo), and run dry-run:
    ```bash
-   cd cloudflare/backend
-   npx cf deploy -m live --containers-rollout immediate --durable-objects-code-update-mode immediate --dry-run
+   (cd cloudflare/backend && npx cf auth whoami -m live)
+   (cd cloudflare/backend && npx cf deploy -m live --containers-rollout immediate --durable-objects-code-update-mode immediate --dry-run)
    ```
 2. **Deploy Backend:**
    ```bash
-   cd cloudflare/backend
-   npm run deploy:live
+   (cd cloudflare/backend && npm run deploy:live)
    ```
 3. **Deploy Frontend** (build SPA first):
    ```bash
-   cd frontend && npm run build
-   cd ../cloudflare/frontend && npm run deploy:live
+   (cd frontend && npm run build)
+   (cd cloudflare/frontend && npm run deploy:live)
    ```
 4. **Post-deploy Verification:**
    - Confirm `constraints.regions == ["ENAM"]` and `constraints.tiers == [1, 2]` via `cf containers applications get <BACKEND_APP_ID> -m live`.

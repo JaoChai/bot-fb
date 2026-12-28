@@ -28,20 +28,21 @@ Cloudflare deployment specialist for `bot-fb` production and staging.
 
 ## Quick Start
 
+All commands below start from the repository root and run in subshells so each block works standalone or sequentially in one shell.
+
 ```bash
 # Verify auth (read-only; never run `cf auth login` if unauthenticated — stop and report)
-cd cloudflare/backend
-npx cf auth whoami -m live
+(cd cloudflare/backend && npx cf auth whoami -m live)
 
 # Dry-run before deploying (always require -m live or -m staging)
-npx cf deploy -m live --containers-rollout immediate --durable-objects-code-update-mode immediate --dry-run
+(cd cloudflare/backend && npx cf deploy -m live --containers-rollout immediate --durable-objects-code-update-mode immediate --dry-run)
 
 # Deploy backend (only after approval)
-npm run deploy:live
+(cd cloudflare/backend && npm run deploy:live)
 
 # Deploy frontend (build SPA first, only after approval)
-cd ../../frontend && npm run build
-cd ../cloudflare/frontend && npm run deploy:live
+(cd frontend && npm run build)
+(cd cloudflare/frontend && npm run deploy:live)
 ```
 
 ## Production Stack
@@ -55,43 +56,48 @@ cd ../cloudflare/frontend && npm run deploy:live
 
 ## Deployment Workflow
 
+All workflow commands below start from the repository root.
+
 ### 1. Pre-Deploy Checks
 
 ```bash
 # Confirm CI passed on main, then test locally if needed
-cd backend && php artisan test && vendor/bin/pint --test
-cd ../frontend && npm run contract:check && npm run lint && npm run test && npm run build
-cd ../cloudflare/backend && npm test && bash tests/entrypoint.test.sh
-cd ../frontend && npm test
+(cd backend && php artisan test && vendor/bin/pint --test)
+(cd frontend && npm run contract:check && npm run lint && npm run test && npm run build)
+(cd cloudflare/backend && npm test && bash tests/entrypoint.test.sh)
+(cd cloudflare/frontend && npm test)
 ```
 
 Before deploying `live`, record the rollback targets in an internal note (never in the public repo):
 ```bash
-cd cloudflare/backend
-npx cf workers deployments list -m live --worker bot-fb-backend
-npx cf containers applications list -m live --name bot-fb-backend-backendcontainer
-npx cf containers applications versions list -m live --application-id <BACKEND_APP_ID>
+(
+  cd cloudflare/backend && \
+  npx cf workers deployments list -m live --worker bot-fb-backend && \
+  npx cf containers applications list -m live --name bot-fb-backend-backendcontainer && \
+  npx cf containers applications versions list -m live --application-id <BACKEND_APP_ID>
+)
 ```
 
 ### 2. Deploy (After Explicit Approval)
 
 ```bash
 # Backend
-cd cloudflare/backend
-npm run deploy:live
+(cd cloudflare/backend && npm run deploy:live)
 
 # Frontend (only if frontend changed)
-cd ../../frontend && npm run build
-cd ../cloudflare/frontend && npm run deploy:live
+(cd frontend && npm run build)
+(cd cloudflare/frontend && npm run deploy:live)
 ```
 
 ### 3. Post-Deploy Verification
 
 1. Confirm container placement and constraints:
    ```bash
-   cd cloudflare/backend
-   npx cf containers applications get <BACKEND_APP_ID> -m live
-   npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+   (
+     cd cloudflare/backend && \
+     npx cf containers applications get <BACKEND_APP_ID> -m live && \
+     npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+   )
    ```
    Verify `location.region == "ENAM"`, `constraints.regions == ["ENAM"]`, and `constraints.tiers == [1, 2]`.
 2. Wait `60–90` seconds for the first `health:check-realtime` scheduler tick, then verify endpoints:

@@ -21,14 +21,21 @@ relatedRules: [health-001-endpoint-setup, metrics-003-resource-usage]
 
 ## Diagnosis
 
+All commands below start from the repository root.
+
 ```bash
 # Check realtime & queue health snapshot
 curl -sS https://api.botjao.com/api/health/realtime
 
+# Check authenticated component latencies & circuit_breakers (auth:sanctum)
+curl -sS -H "Authorization: Bearer <token>" https://api.botjao.com/api/health/detailed
+
 # Check container instance state & region
-cd cloudflare/backend
-npx cf containers applications get <BACKEND_APP_ID> -m live
-npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+(
+  cd cloudflare/backend && \
+  npx cf containers applications get <BACKEND_APP_ID> -m live && \
+  npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+)
 ```
 
 ## Solution
@@ -38,7 +45,7 @@ Verify each real production dependency:
 2. **Queue (`QUEUE_CONNECTION=database`):** Check `checks.queue` in `/api/health/realtime` and inspect `jobs` / `failed_jobs` via read-only Neon SQL (never assume Redis).
 3. **Cache (`CACHE_STORE=file`):** Single-container file cache in `storage/framework/cache/data`; check logs for `Permission denied` or disk errors.
 4. **WebSocket (Reverb):** Check `checks.broadcasting.live: true` and `ws.botjao.com/app/probe` (`426`).
-5. **External APIs (OpenRouter / LINE):** Check `cf o11y` logs and Sentry for `403` (wrong region) or timeouts.
+5. **External APIs & Circuit Breakers (OpenRouter / LINE):** Inspect `circuit_breakers` in `GET /api/health/detailed` and Sentry warnings/breadcrumbs emitted by `backend/app/Services/ResilienceMetricsService.php`, plus `cf o11y` logs for `403` (wrong region) or timeouts.
 
 ## Verification
 

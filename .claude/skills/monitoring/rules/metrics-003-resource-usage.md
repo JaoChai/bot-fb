@@ -22,13 +22,14 @@ relatedRules: [health-002-service-checks, metrics-002-slow-queries]
 
 ## Diagnosis
 
+All commands below start from the repository root.
+
 ```bash
 # Check queue depth, failed_recent_5m, and realtime health
 curl -sS https://api.botjao.com/api/health/realtime
 
 # Check container status and restarts
-cd cloudflare/backend
-npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+(cd cloudflare/backend && npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live)
 ```
 
 Check `cf o11y` logs for `SIGKILL`, `Allowed memory size`, or worker respawns.

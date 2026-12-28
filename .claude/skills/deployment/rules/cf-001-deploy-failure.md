@@ -24,19 +24,22 @@ relatedRules: [cf-002-build-error, troubleshoot-001-500-errors, rollback-001-pro
 
 ## Diagnosis
 
-```bash
-cd cloudflare/backend
+All commands below start from the repository root.
 
+```bash
 # 1. Verify CLI authentication (read-only)
-npx cf auth whoami -m live
+(cd cloudflare/backend && npx cf auth whoami -m live)
 
 # 2. Validate build and spec without deploying
-npx cf deploy -m live --containers-rollout immediate --durable-objects-code-update-mode immediate --dry-run
+(cd cloudflare/backend && npx cf deploy -m live --containers-rollout immediate --durable-objects-code-update-mode immediate --dry-run)
 
 # 3. Inspect current live deployments and container state
-npx cf workers deployments list -m live --worker bot-fb-backend
-npx cf containers applications get <BACKEND_APP_ID> -m live
-npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+(
+  cd cloudflare/backend && \
+  npx cf workers deployments list -m live --worker bot-fb-backend && \
+  npx cf containers applications get <BACKEND_APP_ID> -m live && \
+  npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+)
 ```
 
 ## Solution

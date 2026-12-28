@@ -24,11 +24,15 @@ relatedRules: [health-002-component-checks, env-001-required-vars, cf-004-servic
 
 ## Diagnosis
 
+All commands below start from the repository root.
+
 ```bash
 # 1. Verify container location and constraints
-cd cloudflare/backend
-npx cf containers applications get <BACKEND_APP_ID> -m live
-npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+(
+  cd cloudflare/backend && \
+  npx cf containers applications get <BACKEND_APP_ID> -m live && \
+  npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+)
 
 # 2. Check health endpoints
 curl -sS https://api.botjao.com/api/health
@@ -57,3 +61,4 @@ Check `cf o11y telemetry query -m live` for `SQLSTATE[08006]`, `OpenRouter`, `40
 
 **BotFacebook Context:**
 - `Schedule::command('db:ping')->everyFourMinutes()` (`backend/routes/console.php`) keeps Neon warm
+- External dependencies: OpenRouter, Jina (`JinaRerankerService`), LINE, Telegram, Cloudflare R2

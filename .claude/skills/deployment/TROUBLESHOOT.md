@@ -42,9 +42,14 @@ Production Issue
 
 ## Quick Health Verification
 
+All commands below start from the repository root.
+
 ```bash
-# Backend DB health
+# Backend DB health (public)
 curl -sS -i https://api.botjao.com/api/health
+
+# Backend detailed health (authenticated via auth:sanctum: checks DB/cache/queue latencies + circuit_breakers)
+curl -sS -H "Authorization: Bearer <token>" https://api.botjao.com/api/health/detailed
 
 # Backend realtime & queue snapshot (wait 60-90s after deploy for first tick)
 curl -sS https://api.botjao.com/api/health/realtime
@@ -56,6 +61,20 @@ curl -sS https://www.botjao.com/health
 curl -sS -o /dev/null -w "%{http_code}\n" https://ws.botjao.com/apps/1/channels  # expect 404
 curl -sS -o /dev/null -w "%{http_code}\n" https://ws.botjao.com/app/probe       # expect 426
 ```
+
+## Common Build Failures
+
+### TypeScript Interface Not Matching Backend Model
+
+- **Symptom:** Frontend build (`tsc -b && vite build`) fails with `Property 'x' does not exist on type 'Y'`.
+- **Root cause:** A backend model or API response adds a field, while the frontend TypeScript types in `frontend/src/types/api.ts` (or generated contract types in `frontend/src/types/generated/auth-chat.ts` from `contracts/openapi.yaml`) have not been updated yet.
+- **Fix (from repository root):**
+  1. Check the backend model/resource or `contracts/openapi.yaml` for the added fields.
+  2. Update the matching interface in `frontend/src/types/api.ts` (and update `contracts/openapi.yaml` when the contract covers that endpoint).
+  3. Regenerate and verify types + production build:
+     ```bash
+     (cd frontend && npm run contract:generate && npm run contract:check && npm run build)
+     ```
 
 ## Common Failure Signatures
 

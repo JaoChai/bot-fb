@@ -29,13 +29,17 @@ curl -sS -w "\nHTTP %{http_code}\n" https://api.botjao.com/api/health/realtime
 
 # Frontend Worker health
 curl -sS -w "\nHTTP %{http_code}\n" https://www.botjao.com/health
+
+# Authenticated detailed diagnostics (requires auth:sanctum Bearer token)
+curl -sS -H "Authorization: Bearer <token>" https://api.botjao.com/api/health/detailed
 ```
 
 ## Solution
 
-1. **Use all three live endpoints** when checking system health:
+1. **Use all three public endpoints** for uptime/deploy checks, plus `/api/health/detailed` when authenticated debugging is needed:
    - `https://api.botjao.com/api/health` → checks Laravel + Neon PostgreSQL
    - `https://api.botjao.com/api/health/realtime` → reads snapshot written every minute by `health:check-realtime` (`backend/routes/console.php`) covering Reverb (`broadcasting.live`) and database queue (`checks.queue`)
+   - `https://api.botjao.com/api/health/detailed` (`auth:sanctum`, `HealthController::detailed`) → returns per-component `checks` (`database`, `cache`, `queue` latencies/errors) and `circuit_breakers` statuses (`200` if `healthy`, else `503`)
    - `https://www.botjao.com/health` → confirms `bot-fb-frontend` Worker responds `{"status":"ok"}`
 2. **Internal container liveness:** `GET /up` is used by the Cloudflare Worker keep-warm cron (`* * * * *`) and container `HEALTHCHECK`.
 
