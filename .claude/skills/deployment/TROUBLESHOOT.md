@@ -9,7 +9,7 @@ Production Issue
 │
 ├── 500 Internal Server Error
 │   ├── 1. Check Sentry unresolved issues
-│   ├── 2. Query Cloudflare logs (cf o11y telemetry query -m live)
+│   ├── 2. Query Cloudflare logs (cf o11y telemetry query — see rules/cf-003-log-analysis.md)
 │   ├── 3. Verify plain_text vars in cloudflare/backend/cloudflare.config.ts
 │   └── 4. Verify secrets are present (never print values)
 │

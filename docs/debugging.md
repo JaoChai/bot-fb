@@ -284,7 +284,7 @@ broadcast(new MessageSent($message));
 
 ### Reverb Logs
 ```bash
-# Reverb runs inside bot-fb-backend (:8081 loopback) — check realtime health & cf o11y logs (from repo root)
+# Reverb listens on 0.0.0.0:8081 inside bot-fb-backend (Worker forwards ws.botjao.com to :8081; in-container app broadcasts to 127.0.0.1:8081) — check realtime health & cf o11y logs (from repo root; runnable query in .claude/skills/deployment/rules/cf-003-log-analysis.md)
 curl -sS https://api.botjao.com/api/health/realtime
 (cd cloudflare/backend && npx cf o11y telemetry query --help)
 ```
@@ -303,7 +303,7 @@ tail -f storage/logs/laravel.log
 # 2. Sentry
 # Go to Sentry dashboard
 
-# 3. Cloudflare Observability logs (`cf o11y`, from repo root)
+# 3. Cloudflare Observability logs (`cf o11y`, from repo root — full query syntax in .claude/skills/deployment/rules/cf-003-log-analysis.md)
 (cd cloudflare/backend && npx cf o11y telemetry query --help)
 ```
 
@@ -534,7 +534,7 @@ git blame file.php          # Who changed what
 ## Remote Debugging
 
 ### Inspecting Production on Cloudflare Containers
-Cloudflare Containers support SSH (`cf containers ssh <id>`), but SSH is not enabled in this project (`cloudflare/backend/cloudflare.config.ts`) and enabling it requires explicit owner approval. Diagnose production with read-only tools:
+Cloudflare Containers support SSH (`cf containers ssh <id>`). `cloudflare/backend/cloudflare.config.ts` does not set `ssh.enabled`; Cloudflare's [SSH guide](https://developers.cloudflare.com/containers/guides/ssh/) documents `ssh.enabled: true` as the default, while actual access depends on account permissions, SSH keys, and scheduling policy (the live container's SSH status is not verified here). Using SSH against production or changing SSH settings requires explicit owner approval. Diagnose production with read-only tools:
 ```bash
 # Health & queue snapshot
 curl -sS https://api.botjao.com/api/health

@@ -26,7 +26,7 @@ Debug LINE, Telegram, Facebook webhooks และ real-time messaging.
 ## Quick Start
 
 เมื่อ bot ไม่ตอบ ให้ตรวจตามลำดับ:
-1. **Webhook ถึง server ไหม?** → Check Cloudflare Observability logs (`cf o11y telemetry query -m live`)
+1. **Webhook ถึง server ไหม?** → Check Cloudflare Observability logs (`cf o11y telemetry query` — see [cf-003-log-analysis.md](../deployment/rules/cf-003-log-analysis.md))
 2. **Job ถูก dispatch ไหม?** → Check queue
 3. **AI ตอบกลับไหม?** → Check OpenRouter/model
 4. **ส่งกลับ platform ได้ไหม?** → Check API credentials
@@ -34,7 +34,7 @@ Debug LINE, Telegram, Facebook webhooks และ real-time messaging.
 ## MCP Tools Available
 
 - **neon**: `run_sql` - Query messages, conversations
-- **cloudflare (`cf` CLI)**: `cf o11y telemetry query -m live` - Container and application logs
+- **cloudflare (`cf` CLI)**: `cf o11y telemetry query` ([cf-003](../deployment/rules/cf-003-log-analysis.md)) - Container and application logs
 - **sentry**: `search_issues`, `analyze_issue_with_seer` - Error analysis
 - **claude-mem**: `search`, `get_observations` - Search past webhook fixes
 
@@ -306,7 +306,7 @@ Telegram plugins auto-disable on auth errors:
 ### Common Plugin Debug Patterns
 
 ```bash
-# Query Cloudflare Observability (`cf o11y telemetry query -m live`) for real warning/error patterns (`FlowPluginService.php`):
+# Query Cloudflare Observability (`cf o11y telemetry query`; runnable syntax in ../deployment/rules/cf-003-log-analysis.md) for real warning/error patterns (`FlowPluginService.php`):
 # - "Plugin execution failed" (warning)
 # - "Plugin AI returned invalid JSON" / "No API key for plugin evaluation" / "No model configured for plugin evaluation" (warning)
 # - "Plugin variables not an array" (warning)
@@ -402,7 +402,7 @@ Message ID: [message_id]
 
 | Issue | First Check | Command |
 |-------|-------------|---------|
-| Bot not responding | Cloudflare logs | `cf o11y telemetry query -m live` (filter `ProcessLINEWebhook`) |
+| Bot not responding | Cloudflare logs | `cf o11y telemetry query` ([cf-003](../deployment/rules/cf-003-log-analysis.md), filter `ProcessLINEWebhook`) |
 | Job stuck | Failed jobs | `php artisan queue:failed` |
 | Signature fails | Channel secret | Check bot settings in DB |
 | WebSocket fails | Reverb running | `php artisan reverb:start` |

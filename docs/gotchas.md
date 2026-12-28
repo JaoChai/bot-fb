@@ -383,7 +383,7 @@ $results = DB::table('embeddings')
 ```
 
 **Debug:**
-- ดู Cloudflare logs (`cf o11y telemetry query -m live`) และ [cloudflare/README.md](../cloudflare/README.md)
+- ดู Cloudflare logs (`cf o11y telemetry query` — ดูคำสั่งเต็มใน [cf-003-log-analysis.md](../.claude/skills/deployment/rules/cf-003-log-analysis.md)) และ [cloudflare/README.md](../cloudflare/README.md)
 - ใช้ `/deployment` skill
 
 ---

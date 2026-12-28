@@ -34,7 +34,7 @@ All commands below start from the repository root.
 
 ## Solution
 
-In `cf o11y telemetry query -m live` after a deploy, verify:
+In `cf o11y telemetry query` (see [cf-003-log-analysis.md](../../deployment/rules/cf-003-log-analysis.md)) after a deploy, verify:
 1. Old container exited cleanly (`exit status 0`) before or during swap.
 2. New container emitted `boot: app_env=production ...` (`cloudflare/backend/entrypoint.sh`).
 3. All 6 supervisor programs entered `RUNNING`: `php-fpm`, `nginx`, `scheduler`, `queue-worker-llm`, `queue-worker-fast`, `reverb`.

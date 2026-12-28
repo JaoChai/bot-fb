@@ -47,7 +47,7 @@ supervisorctl status
 # View Supervisor logs
 tail -f /var/log/supervisor/queue-worker.log
 
-# Check Cloudflare container worker logs via `cf o11y telemetry query -m live`
+# Check Cloudflare container worker logs via `cf o11y telemetry query` (runnable syntax in ../../deployment/rules/cf-003-log-analysis.md)
 ```
 
 ## Solution

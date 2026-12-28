@@ -11,7 +11,7 @@ relatedRules: [logs-002-deploy-logs, logs-004-log-patterns]
 ## Symptom
 
 - Need to isolate errors from normal container/Worker logs in production
-- Broad queries return truncated results (over 1,000 rows)
+- Broad queries hit `--limit` and omit events
 
 ## Root Cause
 
@@ -35,13 +35,13 @@ Search for these high-signal strings across 5–15 minute windows:
 
 ## Solution
 
-1. **Split queries into short time windows** (5–15 min) and confirm `truncated: false` in the response.
+1. **Split queries into short time windows** (5–15 min) using the runnable `cf o11y telemetry query` command in [cf-003-log-analysis.md](../../deployment/rules/cf-003-log-analysis.md) and compare returned rows against `--limit` (if equal, narrow the window).
 2. **Cross-reference with Sentry** (`mcp__sentry__search_issues`) to obtain full stack traces.
 3. **Redact sensitive data** before sharing findings (never include customer text, tokens, or internal account IDs).
 
 ## Verification
 
-Confirmed exact error count across the target time range with `truncated: false`.
+Confirmed error count across the target time range with returned row count `< --limit`.
 
 ## Prevention
 

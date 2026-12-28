@@ -25,7 +25,7 @@ Production monitoring for `bot-fb` on Cloudflare Workers & Containers + Neon Pos
 ## Quick Start
 
 1. **Error occurred?** → Check Sentry first
-2. **Runtime / deploy / worker issue?** → Query Cloudflare Observability logs (`cf o11y telemetry query -m live`)
+2. **Runtime / deploy / worker issue?** → Query Cloudflare Observability logs (`cf o11y telemetry query` — see [cf-003-log-analysis.md](../deployment/rules/cf-003-log-analysis.md))
 3. **Performance problem?** → Check Neon slow queries (`mcp__neon__list_slow_queries`) and container region (`ENAM`)
 4. **Bot not responding?** → Check `/api/health`, `/api/health/realtime`, and use `/webhook-debug`
 
@@ -33,7 +33,7 @@ Production monitoring for `bot-fb` on Cloudflare Workers & Containers + Neon Pos
 
 | Tool | Commands | Use For |
 |------|----------|---------|
-| **Cloudflare (`cf` CLI)** | `cf o11y telemetry query -m live`, `cf containers applications instances list`, `cf workers deployments list` | Runtime & container logs, deployment status |
+| **Cloudflare (`cf` CLI)** | `cf o11y telemetry query` ([cf-003](../deployment/rules/cf-003-log-analysis.md)), `cf containers applications instances list`, `cf workers deployments list` | Runtime & container logs, deployment status |
 | **Sentry** | `search_issues`, `get_issue_details`, `analyze_issue_with_seer`, `find_releases` | Error & stack trace analysis |
 | **Neon** | `list_slow_queries`, `run_sql` (read-only) | Database metrics & slow queries |
 

@@ -29,7 +29,7 @@ Flex Message JSON structure is strict:
 ### Quick Check
 
 ```bash
-# Query Cloudflare Observability (`cf o11y telemetry query -m live`) or Sentry for "flex" errors
+# Query Cloudflare Observability (`cf o11y telemetry query`; runnable syntax in ../../deployment/rules/cf-003-log-analysis.md) or Sentry for "flex" errors
 
 # Validate JSON syntax
 cat flex_message.json | jq .

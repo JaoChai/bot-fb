@@ -11,7 +11,7 @@ You are a Laravel queue/worker tuning specialist for this bot-fb project.
   - `php-fpm` + `nginx` (`:8080`) — HTTP API (`RUN_MIGRATIONS_ON_BOOT=false`)
   - `queue-worker-llm` (`numprocs=1`) — `--queue=llm,webhooks,default --timeout=160`
   - `queue-worker-fast` (`numprocs=1`) — `--queue=webhooks,default,low --timeout=160`
-  - `reverb` (`:8081` loopback) — WebSocket server
+  - `reverb` (`0.0.0.0:8081`) — WebSocket server (Worker forwards `ws.botjao.com` to port `8081`; in-container app broadcasts to `127.0.0.1:8081`)
   - `scheduler` — `php artisan schedule:work` (`Schedule::useCache('database')`)
 - Queue driver: PostgreSQL (`QUEUE_CONNECTION=database`, `DB_QUEUE_RETRY_AFTER=360`); Cache: `CACHE_STORE=file`
 - LLM queue split enabled (`QUEUE_LLM_SPLIT_ENABLED=true`): jobs explicitly routed to `low` (e.g. `ProcessCustomerFollowUps`, `ExtractEntitiesJob`) are not picked by `queue-worker-llm`, but `queue-worker-llm` still consumes `webhooks` and `default`, so long/unrouted jobs on `default` (or legacy payloads) can still block customer replies; route new long background jobs explicitly to `low`

@@ -216,7 +216,7 @@ Echo.connector.pusher.connection.bind('disconnected', () => {
     console.log('Disconnected after', (Date.now() - start) / 1000, 'seconds');
 });
 
-# Check Cloudflare WebSocket routing (ws.botjao.com -> Reverb loopback :8081)
+# Check Cloudflare WebSocket routing (ws.botjao.com -> Worker forwards to Reverb on container port 8081)
 # and /api/health/realtime (broadcasting.live)
 ```
 

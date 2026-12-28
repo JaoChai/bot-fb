@@ -14,7 +14,7 @@ User reports: "Bot not responding"
           │
      Healthy?
      ├── No  → Check container instance (cf containers applications instances list)
-     │         and Cloudflare logs (cf o11y telemetry query -m live)
+     │         and Cloudflare logs (cf o11y telemetry query — see ../deployment/rules/cf-003-log-analysis.md)
      └── Yes ↓
           │
 ┌─────────────────────┐
@@ -34,7 +34,7 @@ Issue Type
 │
 ├── Build / image error  ──> Inspect local `cf deploy --dry-run` / Docker build output
 │
-├── Runtime / worker error ──> `cf o11y telemetry query -m live` + Sentry `search_issues`
+├── Runtime / worker error ──> `cf o11y telemetry query` ([cf-003](../deployment/rules/cf-003-log-analysis.md)) + Sentry `search_issues`
 │
 ├── Performance / slow DB ──> `mcp__neon__list_slow_queries` + check container region (`ENAM`)
 │
@@ -80,7 +80,7 @@ All commands below start from the repository root.
   npx cf o11y telemetry query --help
 )
 ```
-*(Verify region `ENAM` + `tiers: [1, 2]`, and query logs in short windows so `truncated: false`.)*
+*(Verify region `ENAM` + `tiers: [1, 2]`, and query logs in short windows comparing returned rows against `--limit`; full query syntax in [cf-003-log-analysis.md](../deployment/rules/cf-003-log-analysis.md).)*
 
 ## Runbook: Health Check Failure
 

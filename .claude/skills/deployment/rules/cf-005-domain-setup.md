@@ -49,5 +49,5 @@ Re-run all five edge checks above plus an authenticated WebSocket handshake to `
 ## Project-Specific Notes
 
 **BotFacebook Context:**
-- `bot-fb-backend` serves both `api.botjao.com` (`:8080`) and `ws.botjao.com` (`:8081` Reverb loopback) from a single container
+- `bot-fb-backend` serves both `api.botjao.com` (`:8080`) and `ws.botjao.com` (Worker forwards to Reverb on container port `8081`, bound to `0.0.0.0:8081`) from a single container
 - `staging` uses `cf-api.botjao.com`, `cf-ws.botjao.com`, and `cf-app.botjao.com`

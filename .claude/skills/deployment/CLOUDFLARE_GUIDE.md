@@ -52,10 +52,10 @@ All commands below start from the repository root and run in subshells so each b
   npx cf containers applications get <BACKEND_APP_ID> -m live && \
   npx cf containers applications versions list -m live --application-id <BACKEND_APP_ID> && \
   npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live && \
-  npx cf o11y telemetry query -m live --help
+  npx cf o11y telemetry query --help
 )
 ```
-*(Use short time windows in `cf o11y telemetry query` to avoid the 1,000-row truncation cap.)*
+*(Use short time windows in `cf o11y telemetry query` and compare returned rows against `--limit` — see [cf-003-log-analysis.md](rules/cf-003-log-analysis.md) for the runnable query syntax and filter constraints.)*
 
 ### Secrets Management (After Approval)
 

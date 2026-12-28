@@ -2,7 +2,7 @@
 id: health-002-component-checks
 title: Component Health Checks (DB, Queue, Cache, Reverb)
 impact: HIGH
-impactDescription: "API can stay 200 while database queue, file cache, or Reverb loopback is broken"
+impactDescription: "API can stay 200 while database queue, file cache, or Reverb (:8081) is broken"
 category: health
 tags: [health, database, queue, reverb, cache]
 relatedRules: [health-001-endpoint-config, troubleshoot-003-connection-issues]
@@ -16,7 +16,7 @@ relatedRules: [health-001-endpoint-config, troubleshoot-003-connection-issues]
 ## Root Cause
 
 1. `queue-worker-llm` or `queue-worker-fast` crashed or blocked
-2. Reverb process on loopback `127.0.0.1:8081` stopped or unreachable
+2. Reverb process (listening on `0.0.0.0:8081` inside the container; in-container app broadcasts to `127.0.0.1:8081`) stopped or unreachable
 3. `scheduler` stopped updating `/var/www/html/storage/framework/health` snapshot
 4. Neon PostgreSQL connection degraded (`SQLSTATE[08006]`)
 

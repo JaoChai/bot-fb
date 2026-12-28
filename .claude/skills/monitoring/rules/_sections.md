@@ -10,7 +10,7 @@ Issue Reported
 ├── Found in Sentry?
 │   └── Yes ──> get_issue_details ──> analyze_issue_with_seer
 │
-└── No ──> Query Cloudflare Observability logs (`cf o11y telemetry query -m live`)
+└── No ──> Query Cloudflare Observability logs (`cf o11y telemetry query` — see [cf-003-log-analysis.md](../../deployment/rules/cf-003-log-analysis.md))
             and check `/api/health` + `/api/health/realtime`
 ```
 

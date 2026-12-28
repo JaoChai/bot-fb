@@ -20,7 +20,7 @@ Quick reference to all Cloudflare deployment, environment, health check, trouble
 
 ### 3. Health Checks (`health-`)
 - [health-001-endpoint-config](health-001-endpoint-config.md) — **HIGH** — `/up`, `/api/health`, `/api/health/realtime`, and frontend `/health`
-- [health-002-component-checks](health-002-component-checks.md) — **HIGH** — Neon DB, file cache, database queue, and Reverb loopback checks
+- [health-002-component-checks](health-002-component-checks.md) — **HIGH** — Neon DB, file cache, database queue, and Reverb (`:8081`) checks
 - [health-003-monitoring-setup](health-003-monitoring-setup.md) — **MEDIUM** — Cloudflare Observability, Sentry, keep-warm cron, and CI smoke
 
 ### 4. Troubleshooting (`troubleshoot-`)

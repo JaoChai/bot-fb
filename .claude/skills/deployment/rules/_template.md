@@ -29,7 +29,7 @@ All commands below start from the repository root.
 (
   cd cloudflare/backend && \
   npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live && \
-  npx cf o11y telemetry query -m live --help
+  npx cf o11y telemetry query --help  # runnable syntax in cf-003-log-analysis.md
 )
 ```
 

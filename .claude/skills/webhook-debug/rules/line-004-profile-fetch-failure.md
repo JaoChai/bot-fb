@@ -32,7 +32,7 @@ relatedRules: [line-001-signature-validation, flow-003-error-handling]
 curl -X GET "https://api.line.me/v2/bot/profile/{userId}" \
   -H "Authorization: Bearer {ACCESS_TOKEN}"
 
-# Query Cloudflare Observability (`cf o11y telemetry query -m live`) or Sentry for "profile" errors
+# Query Cloudflare Observability (`cf o11y telemetry query`; runnable syntax in ../../deployment/rules/cf-003-log-analysis.md) or Sentry for "profile" errors
 ```
 
 ### Detailed Analysis

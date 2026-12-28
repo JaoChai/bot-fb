@@ -16,7 +16,7 @@ relatedRules: [health-001-endpoint-setup, metrics-003-resource-usage]
 
 1. Neon connection drop (`SQLSTATE[08006]`) or wrong container region
 2. `queue-worker-llm` or `queue-worker-fast` blocked/killed
-3. Reverb loopback (`127.0.0.1:8081`) stopped
+3. Reverb process (`0.0.0.0:8081` inside the container; in-container app broadcasts to `127.0.0.1:8081`) stopped
 4. External API (OpenRouter, LINE, Telegram) returning errors or timing out
 
 ## Diagnosis

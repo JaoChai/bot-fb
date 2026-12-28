@@ -28,7 +28,7 @@ LINE validates webhooks using HMAC-SHA256 signature. Common causes:
 ### Quick Check
 
 ```bash
-# Query Cloudflare Observability (`cf o11y telemetry query -m live`) for "signature" errors
+# Query Cloudflare Observability (`cf o11y telemetry query`; runnable syntax in ../../deployment/rules/cf-003-log-analysis.md) for "signature" errors
 
 # Check channel secret is set
 grep CHANNEL_SECRET .env

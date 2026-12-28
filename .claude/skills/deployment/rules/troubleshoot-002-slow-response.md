@@ -23,7 +23,7 @@ relatedRules: [cf-006-scaling, troubleshoot-003-connection-issues]
 ## Diagnosis
 
 1. **Check Neon slow queries:** `mcp__neon__list_slow_queries` (read-only).
-2. **Check worker logs** via `cf o11y telemetry query -m live`: compare `ProcessLINEWebhook`, `ProcessAggregatedMessages`, and `ProcessCustomerFollowUps` durations.
+2. **Check worker logs** via `cf o11y telemetry query` (see [cf-003-log-analysis.md](cf-003-log-analysis.md)): compare `ProcessLINEWebhook`, `ProcessAggregatedMessages`, and `ProcessCustomerFollowUps` durations.
 3. **Check `/api/health/realtime`** for queue depth and `latency_ms`.
 
 ## Solution

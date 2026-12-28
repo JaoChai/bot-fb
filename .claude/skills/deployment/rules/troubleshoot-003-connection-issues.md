@@ -39,7 +39,7 @@ curl -sS https://api.botjao.com/api/health
 curl -sS https://api.botjao.com/api/health/realtime
 ```
 
-Check `cf o11y telemetry query -m live` for `SQLSTATE[08006]`, `OpenRouter`, `403`, or `Permission denied`.
+Check `cf o11y telemetry query` (see [cf-003-log-analysis.md](cf-003-log-analysis.md)) for `SQLSTATE[08006]`, `OpenRouter`, `403`, or `Permission denied`.
 
 ## Solution
 

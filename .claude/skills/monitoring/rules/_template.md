@@ -28,7 +28,7 @@ curl -sS https://api.botjao.com/api/health
 curl -sS https://api.botjao.com/api/health/realtime
 
 # Check Cloudflare logs or Sentry
-# cf o11y telemetry query -m live
+# cf o11y telemetry query (runnable syntax in ../../deployment/rules/cf-003-log-analysis.md)
 # mcp__sentry__search_issues(...)
 ```
 

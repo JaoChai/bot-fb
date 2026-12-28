@@ -32,7 +32,7 @@ All commands below start from the repository root.
 ```
 
 Best practices:
-- Query short windows (5–15 minutes) so responses return `truncated: false` (avoiding the 1,000-row cap).
+- Query short windows (5–15 minutes) and compare returned rows against `--limit` (if equal, treat results as potentially incomplete and narrow the window; runnable syntax and filter constraints in [cf-003-log-analysis.md](../deployment/rules/cf-003-log-analysis.md)).
 - Filter by container instance ID during rollouts to separate old vs new container logs.
 - Never print or paste secrets, tokens, or customer message text into public issues or PRs.
 

@@ -18,7 +18,7 @@ relatedRules: [logs-001-error-filtering, logs-002-deploy-logs]
 
 ## Diagnosis
 
-Review [LOG_PATTERNS.md](../LOG_PATTERNS.md) and query `cf o11y telemetry query -m live` for:
+Review [LOG_PATTERNS.md](../LOG_PATTERNS.md) and query `cf o11y telemetry query` (see [cf-003-log-analysis.md](../../deployment/rules/cf-003-log-analysis.md)) for:
 - **Healthy webhook:** `POST /index.php 200` → `ProcessLINEWebhook ... DONE` → `ProcessAggregatedMessages ... DONE`
 - **Healthy follow-up scan:** `ReconcileCustomerFollowUps ... DONE` (~10s) and `ProcessCustomerFollowUps ... DONE` (`<= 120s` on `queue-worker-fast_00`)
 - **Failure indicators:** `SQLSTATE[08006]`, `TimeoutExceededException`, `SIGKILL`, `OpenRouter ... 403`, `production.ERROR`
@@ -29,7 +29,7 @@ Correlate container log timestamps (UTC in Cloudflare telemetry vs Asia/Bangkok 
 
 ## Verification
 
-Confirmed expected `DONE` lines and `0` error signatures in `cf o11y` with `truncated: false`.
+Confirmed expected `DONE` lines and `0` error signatures in `cf o11y` with returned row count `< --limit`.
 
 ## Prevention
 

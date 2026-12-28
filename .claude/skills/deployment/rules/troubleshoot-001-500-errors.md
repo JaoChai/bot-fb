@@ -24,7 +24,7 @@ relatedRules: [cf-003-log-analysis, env-001-required-vars, rollback-001-procedur
 ## Diagnosis
 
 1. **Check Sentry first:** `mcp__sentry__search_issues` → `get_issue_details` → `analyze_issue_with_seer`.
-2. **Check Cloudflare Observability logs:** `npx cf o11y telemetry query -m live` (short time window, filter for `ERROR` / `PHP Fatal` / `500`).
+2. **Check Cloudflare Observability logs:** `cf o11y telemetry query` (see [cf-003-log-analysis.md](cf-003-log-analysis.md) for runnable syntax; use a short time window and filter for `ERROR` / `PHP Fatal` / `500`).
 3. **Check health endpoints:**
    ```bash
    curl -sS -i https://api.botjao.com/api/health

@@ -247,7 +247,7 @@ php artisan queue:retry {job_id}
 ### Live Log Monitoring
 
 ```bash
-# Cloudflare Observability logs for LINE webhooks (short window, from repo root)
+# Cloudflare Observability logs for LINE webhooks (short window, from repo root — runnable syntax in ../deployment/rules/cf-003-log-analysis.md)
 (cd cloudflare/backend && npx cf o11y telemetry query --help)
 ```
 

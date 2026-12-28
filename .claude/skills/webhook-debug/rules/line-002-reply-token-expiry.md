@@ -27,7 +27,7 @@ LINE reply tokens expire after **30 seconds**. If processing takes longer:
 ### Quick Check
 
 ```bash
-# Query Cloudflare Observability (`cf o11y telemetry query -m live`) for queue worker stdout durations:
+# Query Cloudflare Observability (`cf o11y telemetry query`; runnable syntax in ../../deployment/rules/cf-003-log-analysis.md) for queue worker stdout durations:
 # - "ProcessLINEWebhook" and "ProcessAggregatedMessages" (DONE timings)
 # Note: "LINE reply token expired, falling back to push" (LINEService.php) is Log::info and
 # "LINE replyWithFallback: used push (no reply token)" is Log::debug — filtered out on live (LOG_LEVEL=warning).
@@ -36,7 +36,7 @@ LINE reply tokens expire after **30 seconds**. If processing takes longer:
 
 ### Detailed Analysis
 
-The `messages` table does not store `processed_at` or `platform`. Worker `DONE` durations in Cloudflare Observability (`cf o11y telemetry query -m live`) measure **per-job execution time only** and exclude queue wait and inter-job dispatch delays (such as `ProcessLINEWebhook` dispatching `ProcessAggregatedMessages` with delay). Pairing an incoming webhook HTTP timestamp (`POST /index.php`) with nearby worker job start/`DONE` timestamps in `cf o11y` is only an approximation usable when no other messages overlap and is **not** proof that both belong to the same message (there is no `correlation_id` in `backend/app`); also check Sentry for LINE API errors.
+The `messages` table does not store `processed_at` or `platform`. Worker `DONE` durations in Cloudflare Observability (`cf o11y telemetry query`; see [cf-003-log-analysis.md](../../deployment/rules/cf-003-log-analysis.md)) measure **per-job execution time only** and exclude queue wait and inter-job dispatch delays (such as `ProcessLINEWebhook` dispatching `ProcessAggregatedMessages` with delay). Pairing an incoming webhook HTTP timestamp (`POST /index.php`) with nearby worker job start/`DONE` timestamps in `cf o11y` is only an approximation usable when no other messages overlap and is **not** proof that both belong to the same message (there is no `correlation_id` in `backend/app`); also check Sentry for LINE API errors.
 
 ## Solution
 

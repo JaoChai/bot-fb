@@ -21,7 +21,7 @@ relatedRules: [cf-001-deploy-failure, cf-004-service-config, rollback-002-databa
 
 ## Diagnosis
 
-Before rolling back, confirm the defect via `/api/health`, `/api/health/realtime`, `cf o11y telemetry query -m live`, or Sentry, and retrieve the pre-deploy `<PREV_WORKER_VERSION_ID>`, `<BACKEND_APP_ID>`, `<PREV_IMAGE_DIGEST>`, and `<PREV_FRONTEND_VERSION_ID>` from your internal pre-deploy notes (never stored in this public repo).
+Before rolling back, confirm the defect via `/api/health`, `/api/health/realtime`, `cf o11y telemetry query` (see [cf-003-log-analysis.md](cf-003-log-analysis.md)), or Sentry, and retrieve the pre-deploy `<PREV_WORKER_VERSION_ID>`, `<BACKEND_APP_ID>`, `<PREV_IMAGE_DIGEST>`, and `<PREV_FRONTEND_VERSION_ID>` from your internal pre-deploy notes (never stored in this public repo).
 
 ## Solution
 

@@ -284,7 +284,7 @@ echo.private(`conversation.${id}`)
 ### Check Reverb Status
 
 ```bash
-# Check Reverb realtime health snapshot (Reverb runs inside bot-fb-backend on loopback :8081)
+# Check Reverb realtime health snapshot (Reverb listens on 0.0.0.0:8081 inside bot-fb-backend; Worker forwards ws.botjao.com to :8081)
 curl -sS https://api.botjao.com/api/health/realtime
 
 # Check WebSocket edge routing (expect 426 without Upgrade, 404 on invalid path)
