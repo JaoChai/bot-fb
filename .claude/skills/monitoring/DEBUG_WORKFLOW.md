@@ -32,7 +32,7 @@ User reports: "Bot not responding"
 ```
 Issue Type
 │
-├── Build / image error  ──> Inspect local `cf deploy --dry-run` / Docker build output
+├── Build / image error  ──> Inspect local `cf deploy -m live --dry-run` / Docker build output
 │
 ├── Runtime / worker error ──> `cf o11y telemetry query` ([cf-003](../deployment/rules/cf-003-log-analysis.md)) + Sentry `search_issues`
 │

@@ -118,7 +118,7 @@ Before deploying `live`, record the rollback targets in an internal note (never 
 | Issue | Check | Fix |
 |-------|-------|-----|
 | Build fails | Local Docker / `npm run build` output | Fix Dockerfile/code error; verify `Dockerfile.dockerignore` |
-| Deploy fails | `cf deploy --dry-run`, `cf containers applications get` | Fix config/mode mismatch; check auth status |
+| Deploy fails | `cf deploy -m live --dry-run`, `cf containers applications get` | Fix config/mode mismatch; check auth status |
 | 500 errors | `cf o11y telemetry query` ([cf-003](rules/cf-003-log-analysis.md)), Sentry | Inspect stack trace, verify secrets & `cloudflare.config.ts` vars |
 | DB connection (`08006`) | Container region & `DB_URL` secret | Ensure `regions: ["ENAM"]`, `tiers: [1, 2]`, `DB_PERSISTENT=false` |
 | OpenRouter 403 | Container location | Ensure container is in `ENAM`, never `APAC` |
