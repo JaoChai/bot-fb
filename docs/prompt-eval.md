@@ -51,13 +51,14 @@ php artisan prompt:eval --json=/tmp/eval.json
 **เคสไหนถือว่า "ผ่าน" ต้องผ่านครบทุกรอบที่สั่งด้วย `--runs`** — ถ้ารัน `--runs=3` แล้วผ่าน 2/3 ถือว่า
 เคสนั้นตก
 
-## วิธีรันบน prod
+## วิธีรันก่อนขึ้น prod
+
+Cloudflare Containers ไม่มีคำสั่ง SSH เข้าเครื่องจริงโดยตรง ให้รัน `php artisan prompt:eval` บนเครื่อง dev หรือสภาพแวดล้อม staging ที่ต่อฐานข้อมูลทดสอบ/สำเนา (ห้ามเขียนข้อมูลทดสอบลงฐาน prod จริงโดยไม่ได้รับอนุมัติ):
 
 ```bash
-railway ssh -- php /var/www/html/artisan prompt:eval
+cd backend
+php artisan prompt:eval
 ```
-
-**หมายเหตุ:** container บน prod รากอยู่ที่ `/var/www/html` ไม่ใช่ `/app` — ต้องระบุ path เต็มแบบนี้
 
 ## ทำไมต้องรันหลายรอบ (`--runs`)
 

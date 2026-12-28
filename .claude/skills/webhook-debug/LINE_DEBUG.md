@@ -61,7 +61,7 @@ if ($signature !== $hash) {
 |-------|-------|-----|
 | Always invalid | Wrong channel secret | Update in bot settings |
 | Intermittent | Request body modified | Check middleware order |
-| Works locally, fails prod | Environment variable | Check Railway env vars |
+| Works locally, fails prod | Environment variable | Check Cloudflare Worker secrets & `cloudflare.config.ts` |
 
 ### Debug Signature
 
@@ -247,8 +247,8 @@ php artisan queue:retry {job_id}
 ### Live Log Monitoring
 
 ```bash
-# Railway logs for LINE webhooks
-railway logs --filter "line" --lines 100
+# Cloudflare Observability logs for LINE webhooks (short window)
+cd cloudflare/backend && npx cf o11y telemetry query --help
 ```
 
 ## Flex Message Debugging
@@ -390,12 +390,12 @@ When a user sends an image:
 
 | Issue | Debug Command | Fix |
 |-------|--------------|-----|
-| Plugin not firing | `railway logs --filter "PLUGIN DEBUG: Keyword filter"` | Check keywords match bot response |
-| AI says not triggered | `railway logs --filter "PLUGIN DEBUG: AI said NOT"` | Adjust trigger_condition wording |
-| Rate limited | `railway logs --filter "Plugin rate limited"` | Wait 60s or check conversation_id |
-| Telegram send fails | `railway logs --filter "PLUGIN DEBUG: Telegram FAILED"` | Check token/chat_id in config |
+| Plugin not firing | Search `cf o11y` logs for `"PLUGIN DEBUG: Keyword filter"` | Check keywords match bot response |
+| AI says not triggered | Search `cf o11y` logs for `"PLUGIN DEBUG: AI said NOT"` | Adjust trigger_condition wording |
+| Rate limited | Search `cf o11y` logs for `"Plugin rate limited"` | Wait 60s or check conversation_id |
+| Telegram send fails | Search `cf o11y` logs for `"PLUGIN DEBUG: Telegram FAILED"` | Check token/chat_id in config |
 | Plugin auto-disabled | Check `flow_plugins.enabled = false` | Re-enable after fixing token/chat_id |
-| Variables not extracted | `railway logs --filter "Plugin unreplaced"` | Check template {variable} names |
+| Variables not extracted | Search `cf o11y` logs for `"Plugin unreplaced"` | Check template {variable} names |
 
 ### Plugin Config Dialog (Frontend)
 

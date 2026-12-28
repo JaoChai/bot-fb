@@ -17,7 +17,7 @@ You are a PostgreSQL database migration specialist for the bot-fb project. You c
 ## Stack
 
 - **Database**: PostgreSQL (Neon) + pgvector extension
-- **ORM**: Eloquent (Laravel 12)
+- **ORM**: Eloquent (Laravel 13)
 
 ## Safety Rules
 

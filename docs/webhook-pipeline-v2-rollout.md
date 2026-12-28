@@ -72,10 +72,12 @@ Watch these during and after each enablement step:
    downstream services (AI, channel APIs) into the fallback path.
 3. **Queue depth on the webhook queues** — webhook jobs are dispatched to
    `QueueRouter::llmQueue()` (the `llm` queue when `queue.llm_split_enabled`
-   is set, otherwise the `webhooks` queue), with `QueueRouter::connection()`
-   falling back to the `database` connection while Redis is down. Monitor the
-   depth of both the `llm`/`webhooks` queue and the `database`-connection
-   webhook queue: a sustained depth increase or age of oldest job signals
+   is set, otherwise the `webhooks` queue). On Cloudflare live,
+   `QUEUE_CONNECTION=database` is the default so `QueueRouter::connection()`
+   skips the Redis gate (`backend/app/Support/QueueRouter.php`); if a non-live
+   environment uses Redis as default, it falls back to `database` when Redis is
+   down. Monitor the depth of the `llm`/`webhooks` queue on the `database`
+   connection: a sustained depth increase or age of oldest job signals
    slower v2 processing or worker starvation.
 
 Stop conditions: error rate above baseline for the enabled bot set, an

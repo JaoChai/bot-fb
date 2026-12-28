@@ -1,7 +1,7 @@
 ---
 name: refactor
 description: |
-  Code refactoring specialist for Laravel 12 + React 19 + PostgreSQL. Handles Extract Method, Service extraction, component decomposition, query optimization refactoring.
+  Code refactoring specialist for Laravel 13 + React 19 + PostgreSQL. Handles Extract Method, Service extraction, component decomposition, query optimization refactoring.
   Triggers: 'refactor', 'extract method', 'clean up', 'reduce complexity', 'technical debt'.
   Use when: files >300 lines, duplicating logic, or preparing for new features.
 allowed-tools:

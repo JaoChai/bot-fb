@@ -284,11 +284,14 @@ echo.private(`conversation.${id}`)
 ### Check Reverb Status
 
 ```bash
-# Railway logs for Reverb
-railway logs --service reverb --lines 100
+# Check Reverb realtime health snapshot (Reverb runs inside bot-fb-backend on loopback :8081)
+curl -sS https://api.botjao.com/api/health/realtime
 
-# Check if Reverb is accepting connections
-curl -I https://reverb.botjao.com
+# Check WebSocket edge routing (expect 426 without Upgrade, 404 on invalid path)
+curl -sS -o /dev/null -w "%{http_code}
+" https://ws.botjao.com/app/probe
+curl -sS -o /dev/null -w "%{http_code}
+" https://ws.botjao.com/apps/1/channels
 ```
 
 ### Test Broadcast Locally

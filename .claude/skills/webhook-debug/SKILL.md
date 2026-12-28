@@ -26,7 +26,7 @@ Debug LINE, Telegram, Facebook webhooks และ real-time messaging.
 ## Quick Start
 
 เมื่อ bot ไม่ตอบ ให้ตรวจตามลำดับ:
-1. **Webhook ถึง server ไหม?** → Check Railway logs
+1. **Webhook ถึง server ไหม?** → Check Cloudflare Observability logs (`cf o11y telemetry query -m live`)
 2. **Job ถูก dispatch ไหม?** → Check queue
 3. **AI ตอบกลับไหม?** → Check OpenRouter/model
 4. **ส่งกลับ platform ได้ไหม?** → Check API credentials
@@ -34,7 +34,7 @@ Debug LINE, Telegram, Facebook webhooks และ real-time messaging.
 ## MCP Tools Available
 
 - **neon**: `run_sql` - Query messages, conversations
-- **railway**: `get-logs` - Deployment and application logs
+- **cloudflare (`cf` CLI)**: `cf o11y telemetry query -m live` - Container and application logs
 - **sentry**: `search_issues`, `analyze_issue_with_seer` - Error analysis
 - **claude-mem**: `search`, `get_observations` - Search past webhook fixes
 
@@ -189,8 +189,8 @@ Sticker message → handleStickerReply()
 ### 1. Check Webhook Arrival
 
 ```bash
-# Check Railway logs for webhook hits
-railway logs --filter "webhook"
+# Check Cloudflare Observability logs for webhook hits (e.g. ProcessLINEWebhook)
+cd cloudflare/backend && npx cf o11y telemetry query --help
 ```
 
 ```sql
@@ -306,17 +306,11 @@ Telegram plugins auto-disable on auth errors:
 ### Common Plugin Debug Patterns
 
 ```bash
-# Check plugin execution logs
-railway logs --filter "PLUGIN DEBUG"
-
-# Check if keywords are filtering correctly
-railway logs --filter "Plugin skipped: no keyword match"
-
-# Check AI evaluation results
-railway logs --filter "PLUGIN DEBUG: AI said"
-
-# Check Telegram send status
-railway logs --filter "PLUGIN DEBUG: Telegram"
+# Query Cloudflare Observability (`cf o11y telemetry query -m live`) for plugin patterns:
+# - "PLUGIN DEBUG"
+# - "Plugin skipped: no keyword match"
+# - "PLUGIN DEBUG: AI said"
+# - "PLUGIN DEBUG: Telegram"
 ```
 
 ```sql
@@ -405,7 +399,7 @@ Message ID: [message_id]
 
 | Issue | First Check | Command |
 |-------|-------------|---------|
-| Bot not responding | Railway logs | `railway logs --filter webhook` |
+| Bot not responding | Cloudflare logs | `cf o11y telemetry query -m live` (filter `ProcessLINEWebhook`) |
 | Job stuck | Failed jobs | `php artisan queue:failed` |
 | Signature fails | Channel secret | Check bot settings in DB |
 | WebSocket fails | Reverb running | `php artisan reverb:start` |
@@ -457,7 +451,7 @@ Race Condition Type?
 |--------|--------|
 | Lock duration | Keep transactions < 100ms, move API calls outside |
 | Null vs empty | `hitl_dangerous_actions: null` = defaults, `[]` = allow all |
-| Cache driver | Must use Redis/Memcached for Cache::lock (file driver won't work) |
+| Cache driver | Live singleton container (`maxInstances: 1`) uses `CACHE_STORE=file` (`FileLock` via `flock` works across workers in one container; multi-instance would require a shared store) |
 
 ## Gotchas
 

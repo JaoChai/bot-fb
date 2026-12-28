@@ -227,7 +227,6 @@ grep "duration" storage/logs/laravel.log | awk '{if ($NF > 60) print}'
 ## Project-Specific Notes
 
 **BotFacebook Context:**
-- Default timeout: 120 seconds
-- AI generation jobs: 300 seconds
-- Worker command: `php artisan queue:work --timeout=180`
-- Progress tracked in Redis with `job_progress:{id}` keys
+- `DB_QUEUE_RETRY_AFTER`: `360` seconds — every queued job's `$timeout` must stay strictly below `360s` (`QueueRetryAfterTest`)
+- Worker `--timeout=160` in `cloudflare/backend/supervisord.conf.tpl` (job-level `$timeout` overrides the worker flag, e.g. `ProcessAggregatedMessages` `200s`, `ProcessCustomerFollowUps` `240s`)
+- Queue connection is `database` (Neon PostgreSQL) and cache is `file` (not Redis)

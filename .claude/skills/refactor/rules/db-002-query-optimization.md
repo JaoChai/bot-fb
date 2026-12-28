@@ -218,6 +218,6 @@ EXPLAIN ANALYZE SELECT * FROM messages WHERE conversation_id = 123;
 
 **BotFacebook Context:**
 - Use Neon MCP tools for EXPLAIN
-- Monitor slow queries in Railway logs
+- Monitor slow queries via Neon (`list_slow_queries`) and Cloudflare Observability logs (`cf o11y`)
 - Common slow: messages table queries
 - Index strategy: conversation_id + created_at composite

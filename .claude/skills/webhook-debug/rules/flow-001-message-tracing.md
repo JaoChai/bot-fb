@@ -28,7 +28,7 @@ relatedRules: [queue-001-failed-jobs, line-001-signature-validation]
 
 ```bash
 # Search for specific message in logs
-railway logs --filter "message_id:abc123"
+# Query Cloudflare Observability (`cf o11y telemetry query -m live`) for message_id/correlation_id
 
 # Check all stages
 grep "abc123" storage/logs/laravel.log
@@ -255,5 +255,5 @@ grep "Trace:" storage/logs/laravel.log | \
 **BotFacebook Context:**
 - Correlation ID stored in `messages.correlation_id`
 - Trace stages: webhook_received → job_dispatched → ai_started → ai_complete → reply_sent
-- Logs shipped to Railway with correlation filter
+- Logs streamed to Cloudflare Observability (`cf o11y`)
 - Debug command: `php artisan bot:trace {message_id}`

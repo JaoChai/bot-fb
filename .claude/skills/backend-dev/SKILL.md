@@ -1,7 +1,7 @@
 ---
 name: backend-dev
 description: |
-  Laravel 12 specialist for API development. Handles controllers, services, FormRequests, API Resources, jobs, events, broadcasting.
+  Laravel 13 specialist for API development. Handles controllers, services, FormRequests, API Resources, jobs, events, broadcasting.
   Triggers: 'API', 'endpoint', 'controller', 'service', 'Laravel', 'backend', 'server'.
   Use when: creating/modifying API endpoints, business logic, backend services, fixing server-side issues.
 allowed-tools:
@@ -17,7 +17,7 @@ context:
 
 # Backend Development
 
-Laravel 12 + PHP 8.4 specialist for BotFacebook API.
+Laravel 13 + PHP 8.4 specialist for BotFacebook API.
 
 ## Quick Start
 

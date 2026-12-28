@@ -232,11 +232,8 @@ php artisan tinker
 ...   ->havingRaw('COUNT(*) > 1')
 ...   ->get();
 
-# Check processing locks
-redis-cli KEYS "processing_message:*"
-
-# Clear stuck locks
-redis-cli DEL "processing_message:123"
+# Live uses `CACHE_STORE=file` (`storage/framework/cache/data`) on a singleton container (not Redis),
+# and `ProcessCustomerFollowUps` uses `WithoutOverlapping('customer-follow-up-scan')->dontRelease()->expireAfter(300)`.
 ```
 
 ## Project-Specific Notes
@@ -244,5 +241,5 @@ redis-cli DEL "processing_message:123"
 **BotFacebook Context:**
 - LINE webhookEventId used for deduplication
 - Telegram update_id tracked for deduplication
-- Processing lock in Redis with 5-minute timeout
+- Overlap locks use `CACHE_STORE=file` (`FileLock`) on the singleton Cloudflare container (with explicit TTLs, e.g. `expireAfter(300)`) and database constraints
 - `messages.processed_at` marks completion

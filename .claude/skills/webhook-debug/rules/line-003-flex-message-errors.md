@@ -29,8 +29,7 @@ Flex Message JSON structure is strict:
 ### Quick Check
 
 ```bash
-# Check for flex message errors
-railway logs --filter "flex" | grep -i error
+# Query Cloudflare Observability (`cf o11y telemetry query -m live`) or Sentry for "flex" errors
 
 # Validate JSON syntax
 cat flex_message.json | jq .

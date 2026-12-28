@@ -83,7 +83,7 @@ $bots = Bot::cursorPaginate(15);
 ### Cache Configuration
 ```php
 // config/cache.php
-'default' => env('CACHE_DRIVER', 'redis'),
+'default' => env('CACHE_STORE', 'database'), // live sets CACHE_STORE=file
 ```
 
 ### Basic Caching
@@ -354,7 +354,7 @@ php artisan view:cache
 Already handled by Neon PostgreSQL
 
 ### 5. CDN for Static Assets
-Use Railway/Vercel CDN
+Served via Cloudflare Workers Static Assets (`bot-fb-frontend`)
 
 ---
 

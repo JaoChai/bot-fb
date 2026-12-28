@@ -49,33 +49,20 @@ axios.interceptors.response.use(
 
 ---
 
-### Railway serve.json Fails
+### Frontend Static Assets & `_headers` Sync on Cloudflare
 
 **Problem:**
 ```bash
-# Railway deploy fails with serve.json
-Error: Cannot find module 'serve'
+# Deploying cloudflare/frontend without building frontend/dist or syncing _headers
 ```
 
 **Solution:**
-```javascript
-// Use Express server instead (server.js)
-const express = require('express');
-const path = require('path');
-
-const app = express();
-const port = process.env.PORT || 3000;
-
-app.use(express.static(path.join(__dirname, 'dist')));
-
-app.get('*', (req, res) => {
-  res.sendFile(path.join(__dirname, 'dist', 'index.html'));
-});
-
-app.listen(port);
+```bash
+cd frontend && npm run build
+cd ../cloudflare/frontend && npm run deploy:live  # runs npm run sync:headers && cf deploy -m live
 ```
 
-**Why:** Railway ไม่มี `serve` package ติดตั้งอัตโนมัติ
+**Why:** `bot-fb-frontend` serves static SPA assets from `frontend/dist` (with `runWorkerFirst: ["/health"]` and synced `_headers`).
 
 ---
 
@@ -248,11 +235,11 @@ Echo.private(`conversation.${conversationId}`)
 ```
 
 **Debug:**
-- ดู Railway logs สำหรับ Reverb
+- ดู `/api/health/realtime` และ Cloudflare logs (`cf o11y`) สำหรับ Reverb (รันใน `bot-fb-backend` บน `:8081`)
 - ตรวจสอบ WebSocket connection status
-- ใช้ `websocket-debugger` skill
+- ใช้ `/webhook-debug` skill
 
-**Reference:** [websocket-debugger skill](docs/agent-sets.md#webhook-debug)
+**Reference:** [/webhook-debug skill](skills.md)
 
 ---
 
@@ -288,8 +275,8 @@ ngrok http 8000
 
 **Debug:**
 - ใช้ LINE Messaging API Console
-- ดู Railway logs
-- ใช้ `line-expert` skill
+- ดู Cloudflare logs (`cf o11y`)
+- ใช้ `/webhook-debug` skill
 
 ---
 
@@ -359,56 +346,44 @@ $results = DB::table('embeddings')
 - ตรวจสอบ embedding quality
 - ปรับ threshold
 
-**Reference:** [thai-nlp skill](docs/agent-sets.md#required-skills)
+**Reference:** [skills guide](skills.md)
 
 ---
 
 ## Deployment
 
-### Railway Deploy Fails with Build Error
+### Cloudflare Container Region & `CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL`
 
 **Problem:**
-```bash
-Error: Cannot find module '@vitejs/plugin-react'
-```
+- OpenRouter returns `403` (container placed in `APAC`) or Neon drops with `SQLSTATE[08006]` (container placed in `OC`/`WNAM`)
+- Follow-up scan exits silently with `admin_url_missing`
 
 **Solution:**
-```json
-// package.json - ย้าย devDependencies ที่จำเป็นต่อ build ไปที่ dependencies
-{
-  "dependencies": {
-    "@vitejs/plugin-react": "^4.0.0",
-    "vite": "^5.0.0"
-  }
-}
-```
-
-**Why:** Railway ไม่ install devDependencies ใน production build
+- Pin `constraints: { regions: ["ENAM"] }` in `cloudflare/backend/cloudflare.config.ts` and preserve `tiers: [1, 2]` on live
+- Keep `CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL=https://www.botjao.com` declared in `cloudflare/backend/cloudflare.config.ts` (never delete it)
 
 ---
 
-### Environment Variables Not Working
+### Environment Variables Not Working on Cloudflare Container
 
 **Problem:**
 ```bash
-# Railway deploy แล้ว env ไม่ทำงาน
+# แก้ var/secret แล้ว container ที่รันอยู่ยังได้ค่าเก่า หรือ var หายหลัง deploy
 ```
 
 **Solution:**
 ```bash
-# 1. Set in Railway dashboard
-# Variables > Add Variable
-
-# 2. Restart service after adding
-# (Railway auto-restart may not pick up new vars)
-
-# 3. For Vite (frontend), use VITE_ prefix
-VITE_API_URL=https://api.botjao.com
+# 1. Non-secret vars: declare every plain_text var in cloudflare/backend/cloudflare.config.ts
+#    (cf sends keepVars: false, so omitted plain_text vars are removed on deploy)
+# 2. Secrets: upload via stdin only (after owner approval):
+#    printf '%s' "$VALUE" | npx cf workers secrets update <NAME> --worker bot-fb-backend --type secret_text
+# 3. Rollout/restart container (npm run deploy:live) so entrypoint.sh runs php artisan config:cache
+# 4. For Vite (frontend), use VITE_ prefix and rebuild frontend/dist before deploying
 ```
 
 **Debug:**
-- ดู Railway deployment logs
-- ใช้ `railway-deployer` skill
+- ดู Cloudflare logs (`cf o11y telemetry query -m live`) และ [cloudflare/README.md](../cloudflare/README.md)
+- ใช้ `/deployment` skill
 
 ---
 
@@ -424,7 +399,7 @@ VITE_API_URL=https://api.botjao.com
 
 **Solution:**
 ```yaml
-# .github/workflows/test.yml
+# .github/workflows/ci.yml
 env:
   DB_CONNECTION: sqlite
   DB_DATABASE: ':memory:'
@@ -466,12 +441,13 @@ grep -r "StickerReplySection" frontend/src/
 
 **Case: Deploy success but old code**
 ```bash
-# ❌ Deployment สำเร็จแต่ไม่มี commitHash
-# → Railway ใช้ cached build
+# ❌ Deploy Worker สำเร็จแต่ container ยังเป็นรุ่นเดิม หรือไม่ได้ build frontend/dist ใหม่
 
 # ✅ วิธีตรวจสอบ
-railway logs --service frontend --json | grep commitHash
-# ถ้า commitHash ว่าง → ใช้ cache เก่า
+cd cloudflare/backend
+npx cf workers deployments list -m live --worker bot-fb-backend
+npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+# ยืนยัน started_at ใหม่กว่าเวลา deploy และเช็ก boot log ใน cf o11y
 ```
 
 ---
@@ -495,6 +471,6 @@ railway logs --service frontend --json | grep commitHash
 ## ไม่เจอปัญหา?
 
 1. Search memory first: `/mem-search "คำอธิบายปัญหา"`
-2. Check agent sets: [agent-sets.md](agent-sets.md)
+2. Check skills: [skills.md](skills.md)
 3. Use debugging guide: [debugging.md](debugging.md)
 4. Ask in project chat

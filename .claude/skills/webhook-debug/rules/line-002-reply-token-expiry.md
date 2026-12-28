@@ -27,11 +27,9 @@ LINE reply tokens expire after **30 seconds**. If processing takes longer:
 ### Quick Check
 
 ```bash
-# Check for reply token errors in logs
-railway logs --filter "reply token"
-
-# Check processing time
-railway logs --filter "ProcessIncomingMessage"
+# Query Cloudflare Observability (`cf o11y telemetry query -m live`) for:
+# - "reply token"
+# - "ProcessLINEWebhook" and "ProcessAggregatedMessages" durations
 ```
 
 ### Detailed Analysis
@@ -137,8 +135,7 @@ php artisan tinker
 ...   ->selectRaw('AVG(EXTRACT(EPOCH FROM (processed_at - created_at))) as avg_time')
 ...   ->first();
 
-# Check for slow AI responses
-railway logs --filter "OpenRouter" | grep "took"
+# Check Cloudflare Observability (`cf o11y`) or Sentry for slow OpenRouter responses
 ```
 
 ## Project-Specific Notes

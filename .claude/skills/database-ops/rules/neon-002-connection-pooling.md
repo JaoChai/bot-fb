@@ -77,9 +77,8 @@ public function up(): void
 **BotFacebook Connection Setup:**
 
 ```bash
-# Railway environment variables
-DATABASE_URL=postgres://...@ep-xxx-pooler.../db  # Web
-DATABASE_DIRECT_URL=postgres://...@ep-xxx.../db   # Migrations
+# Cloudflare Worker secret (set via `cf workers secrets update DB_URL --worker bot-fb-backend --type secret_text`)
+DB_URL=postgresql://...@ep-xxx-pooler.../db?sslmode=require
 
 # Queue worker uses direct
 QUEUE_CONNECTION=database

@@ -32,8 +32,7 @@ relatedRules: [line-001-signature-validation, flow-003-error-handling]
 curl -X GET "https://api.line.me/v2/bot/profile/{userId}" \
   -H "Authorization: Bearer {ACCESS_TOKEN}"
 
-# Check for profile errors in logs
-railway logs --filter "profile"
+# Query Cloudflare Observability (`cf o11y telemetry query -m live`) or Sentry for "profile" errors
 ```
 
 ### Detailed Analysis

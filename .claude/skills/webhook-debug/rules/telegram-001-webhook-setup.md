@@ -68,7 +68,7 @@ curl -X POST "https://api.telegram.org/bot{TOKEN}/setWebhook" \
 # Check SSL is valid
 openssl s_client -connect api.botjao.com:443 -servername api.botjao.com
 
-# Railway handles SSL automatically, but verify:
+# Cloudflare handles SSL automatically, but verify:
 curl -I https://api.botjao.com/api/webhook/telegram/test
 ```
 

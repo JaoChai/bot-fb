@@ -207,7 +207,7 @@ php artisan queue:monitor
 
 **BotFacebook Context:**
 - Jobs location: `app/Jobs/`
-- Queue: Redis via Railway
+- Queue: Database queue (Neon PostgreSQL) on Cloudflare Containers
 - Key jobs: ProcessLINEWebhook, ProcessDocument
-- Timeout: 5 min default
+- Timeout: Must stay strictly below `DB_QUEUE_RETRY_AFTER` (360s)
 - Notify user on complete/fail

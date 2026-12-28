@@ -244,11 +244,9 @@ class ProcessLINEWebhook implements ShouldQueue
 ## Debug Commands
 
 ```bash
-# Find duplicate events
-redis-cli KEYS "event:*" | wc -l
-
-# Check active locks
-redis-cli KEYS "lock:*"
+# Live uses PostgreSQL (`idempotency_keys` / `messages`) and `CACHE_STORE=file` (not Redis).
+# Inspect recent idempotency keys via read-only Neon SQL or local psql:
+# SELECT count(*) FROM idempotency_keys;
 
 # Find duplicate messages in DB
 php artisan tinker

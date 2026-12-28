@@ -19,6 +19,6 @@
   "techStack": {
     "platforms": ["LINE Messaging API", "Telegram Bot API"],
     "realtime": ["Laravel Reverb", "Laravel Echo"],
-    "queue": ["Laravel Queues", "Redis"]
+    "queue": ["Laravel Queues", "Database Queue (PostgreSQL)"]
   }
 }
