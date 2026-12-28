@@ -1,187 +1,53 @@
 ---
 id: logs-003-build-logs
-title: Analyzing Build Logs
-impact: HIGH
-impactDescription: "Build failures block deployments and releases"
+title: Diagnosing Build Logs (Docker & Vite)
+impact: MEDIUM
+impactDescription: "Local Docker and Vite build logs identify packaging errors before touching live Cloudflare"
 category: logs
-tags: [logs, railway, build, ci]
-relatedRules: [logs-002-deploy-logs, alerts-001-error-alerts]
+tags: [logs, build, docker, cloudflare, cf]
+relatedRules: [logs-002-deploy-logs]
 ---
 
 ## Symptom
 
-- Deployment fails at build stage
-- "Build failed" error
-- Dependency installation errors
-- Compilation errors
+- `cf deploy` or `cf build` fails before uploading Worker/Container
+- Frontend asset sync fails before deploy
 
 ## Root Cause
 
-1. Dependency version conflict
-2. Missing build dependencies
-3. Compilation error in code
-4. Out of memory during build
-5. Invalid configuration
+1. Docker build error in `cloudflare/backend/Dockerfile` (PHP extension, Composer, or `COPY` path)
+2. Frontend TypeScript/Vite build failure in `frontend/`
+3. `cloudflare/backend/cloudflare.config.ts` syntax or mode error
 
 ## Diagnosis
 
-### Quick Check
-
 ```bash
-# Get build logs
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='build'
-)
-```
+# Backend dry-run build check
+cd cloudflare/backend
+npm test
+npx cf deploy -m live --containers-rollout immediate --durable-objects-code-update-mode immediate --dry-run
 
-### Detailed Analysis
-
-```bash
-# Check for errors in build
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='build',
-  filter='error'
-)
+# Frontend build check
+cd ../../frontend
+npm run build && npm run check:chunks
+cd ../cloudflare/frontend
+npm test && npm run sync:headers && npx cf deploy -m live --dry-run
 ```
 
 ## Solution
 
-### Get Full Build Logs
-
-```bash
-# All build output
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='build',
-  lines=500
-)
-
-# Specific failed deployment
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='build',
-  deploymentId='failed-deployment-id'
-)
-```
-
-### Common Build Errors
-
-**Dependency Errors:**
-```bash
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='build',
-  filter='npm ERR OR composer'
-)
-```
-
-**TypeScript/Compilation:**
-```bash
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='build',
-  filter='error TS OR Type error'
-)
-```
-
-**Memory Issues:**
-```bash
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='build',
-  filter='heap OR memory'
-)
-```
-
-### Build Error Patterns
-
-| Error | Cause | Solution |
-|-------|-------|----------|
-| `npm ERR! ERESOLVE` | Dependency conflict | Update/fix package versions |
-| `Type error` | TypeScript error | Fix type issues |
-| `FATAL ERROR: heap` | Out of memory | Increase build memory |
-| `composer require failed` | PHP dependency issue | Check composer.json |
-| `Nixpacks error` | Build config issue | Check nixpacks config |
-
-### Check Build Configuration
-
-```json
-// railway.json
-{
-  "build": {
-    "builder": "NIXPACKS",
-    "buildCommand": "npm run build"
-  },
-  "deploy": {
-    "startCommand": "npm start"
-  }
-}
-```
-
-### PHP/Laravel Build Issues
-
-```bash
-# Composer issues
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='build',
-  filter='composer'
-)
-
-# Laravel specific
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='build',
-  filter='artisan OR Laravel'
-)
-```
-
-### Node.js/Frontend Build Issues
-
-```bash
-# npm/yarn issues
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='build',
-  filter='npm OR yarn'
-)
-
-# Vite build
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='build',
-  filter='vite OR rollup'
-)
-```
+1. Read the first failing build step in local `cf` / Docker / Vite stdout rather than retrying blindly.
+2. Verify `.github/workflows/ci.yml` jobs (`backend-tests`, `backend-postgres-tests`, `frontend-checks`, `cloudflare-workers`, `cloudflare-entrypoint`) are all green.
 
 ## Verification
 
-```bash
-# Verify build succeeds
-# Check deployments list
-mcp__railway__list-deployments(
-  workspacePath='/path/to/project',
-  limit=1,
-  json=true
-)
-
-# Should show status: SUCCESS
-```
+Both `--dry-run` commands exit `0` with no errors.
 
 ## Prevention
 
-- Test build locally before push
-- Lock dependency versions
-- Monitor build times
-- Set up build notifications
-- Use CI to catch errors early
+- Always run `--dry-run` on the merged `origin/main` commit prior to live deploy
 
 ## Project-Specific Notes
 
 **BotFacebook Context:**
-- Backend build: PHP/Composer + Nixpacks
-- Frontend build: Node.js + Vite
-- Common issues: Composer memory, Vite build
-- Build memory: May need increase for large builds
+- Backend container images are built locally by Docker during `cf build` / `cf deploy` and pushed to Cloudflare's managed registry

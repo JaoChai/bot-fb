@@ -1,21 +1,51 @@
 {
   "name": "deployment",
-  "version": "2.0.0",
-  "description": "Railway deployment specialist for production operations. Handles deployments, environment variables, logs, troubleshooting production issues, rollbacks.",
+  "version": "3.0.0",
+  "description": "Cloudflare Workers and Containers deployment specialist using cf CLI for production operations. Handles deployments, environment variables, secrets, observability logs, rollbacks, and production troubleshooting.",
   "ruleCount": 18,
   "categories": [
-    { "prefix": "railway", "name": "Railway Ops", "count": 6 },
-    { "prefix": "env", "name": "Environment", "count": 4 },
-    { "prefix": "health", "name": "Health Checks", "count": 3 },
-    { "prefix": "rollback", "name": "Rollback", "count": 2 },
-    { "prefix": "troubleshoot", "name": "Troubleshooting", "count": 3 }
+    {
+      "prefix": "cf",
+      "name": "Cloudflare Workers & Containers",
+      "description": "Cloudflare deployment, container builds, observability logs, configuration, domains, and sizing"
+    },
+    {
+      "prefix": "env",
+      "name": "Environment & Secrets",
+      "description": "plain_text vars in cloudflare.config.ts, cf secrets management, mode safety, and config sync"
+    },
+    {
+      "prefix": "health",
+      "name": "Health Checks",
+      "description": "Health endpoints, realtime/queue component checks, and monitoring setup"
+    },
+    {
+      "prefix": "troubleshoot",
+      "name": "Troubleshooting",
+      "description": "Production error debugging, latency analysis, and connection diagnostics"
+    },
+    {
+      "prefix": "rollback",
+      "name": "Rollback & Recovery",
+      "description": "Worker/container rollback procedures and database migration recovery"
+    }
   ],
-  "impactLevels": ["CRITICAL", "HIGH", "MEDIUM", "LOW"],
-  "techStack": {
-    "platform": "Railway",
-    "backend": "Laravel 12",
-    "database": "Neon PostgreSQL",
-    "websocket": "Reverb",
-    "monitoring": "Sentry"
-  }
+  "triggers": [
+    "deploy",
+    "production",
+    "cloudflare",
+    "cf",
+    "environment",
+    "rollback",
+    "logs"
+  ],
+  "tools": [
+    "cf deploy",
+    "cf workers deployments",
+    "cf workers secrets",
+    "cf containers applications",
+    "cf o11y telemetry query",
+    "mcp__sentry__find_releases",
+    "mcp__sentry__search_issues"
+  ]
 }

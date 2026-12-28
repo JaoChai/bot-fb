@@ -1,320 +1,70 @@
-# Production Troubleshooting Guide
+# Production Troubleshooting Guide (Cloudflare + Neon)
 
-## Quick Diagnosis
+Quick diagnostic workflows for `bot-fb` running on Cloudflare Workers & Containers and Neon PostgreSQL.
 
-### 1. Check Health Status
+## Decision Tree
+
+```
+Production Issue
+│
+├── 500 Internal Server Error
+│   ├── 1. Check Sentry unresolved issues
+│   ├── 2. Query Cloudflare logs (cf o11y telemetry query -m live)
+│   ├── 3. Verify plain_text vars in cloudflare/backend/cloudflare.config.ts
+│   └── 4. Verify secrets are present (never print values)
+│
+├── 502 / 503 Container Unavailable
+│   ├── 1. Inspect container status (cf containers applications instances list)
+│   ├── 2. Check boot/supervisord logs via cf o11y telemetry query
+│   └── 3. Confirm /up answers 200 inside container
+│
+├── Slow Responses / Timeout
+│   ├── 1. Check container location (must be ENAM, not APAC/OC/WNAM)
+│   ├── 2. Check Neon slow queries (mcp__neon__list_slow_queries)
+│   ├── 3. Check queue isolation (queue-worker-llm vs queue-worker-fast)
+│   └── 4. Check OpenRouter latency/errors in logs
+│
+├── Database Connection Errors (SQLSTATE 08006)
+│   ├── 1. Verify container region is ENAM + tiers [1, 2]
+│   ├── 2. Confirm DB_PERSISTENT=false and DB_SSLMODE=require
+│   └── 3. Check Neon project health
+│
+├── Follow-up Scan Not Running / Failing
+│   ├── 1. Verify CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL is set in cloudflare.config.ts
+│   ├── 2. Check ProcessCustomerFollowUps runs on queue `low` (queue-worker-fast)
+│   └── 3. Confirm job $timeout (240s) < DB_QUEUE_RETRY_AFTER (360s)
+│
+└── WebSocket / Reverb Disconnected
+    ├── 1. Check GET https://api.botjao.com/api/health/realtime (broadcasting.live)
+    ├── 2. Check GET https://ws.botjao.com/apps/1/channels (404) & /app/probe (426)
+    └── 3. Confirm REVERB_WS_HOSTS=ws.botjao.com and reverb process RUNNING
+```
+
+## Quick Health Verification
 
 ```bash
-# Public health check (load balancer level)
-curl https://api.botjao.com/health
-# Expected: {"status":"healthy","timestamp":"..."}
+# Backend DB health
+curl -sS -i https://api.botjao.com/api/health
 
-# Detailed health check (requires auth token)
-curl -H "Authorization: Bearer <token>" https://api.botjao.com/health/detailed
-# Returns: status + checks (database, cache, queue) + circuit_breakers
+# Backend realtime & queue snapshot (wait 60-90s after deploy for first tick)
+curl -sS https://api.botjao.com/api/health/realtime
+
+# Frontend Worker health
+curl -sS https://www.botjao.com/health
+
+# WS edge routing checks
+curl -sS -o /dev/null -w "%{http_code}
+" https://ws.botjao.com/apps/1/channels  # expect 404
+curl -sS -o /dev/null -w "%{http_code}
+" https://ws.botjao.com/app/probe       # expect 426
 ```
 
-### 2. Check Recent Errors (Sentry)
-
-```bash
-# Use Sentry MCP
-mcp__sentry__search_issues --organizationSlug=botjao --naturalLanguageQuery="errors in last hour"
-```
-
-### 3. Check Logs
-
-```bash
-# Railway logs
-railway logs --filter "error" --lines 100
-```
-
-## Common Build Failures
-
-### TypeScript Interface Not Matching Backend Model
-
-**Symptoms:** Frontend build fails on Railway with TypeScript errors like `Property 'x' does not exist on type 'Y'`.
-
-**Root cause:** Backend adds a new column/field to a model, but the frontend TypeScript interface in `frontend/src/types/api.ts` was not updated to match.
-
-**Example (BotSettings pattern):**
-
-The backend `BotSetting` model gains new fields (e.g. `lead_recovery_enabled`, `hitl_triggers`), but the frontend `BotSettings` interface in `types/api.ts` still has the old shape. The `BotSettingsPage.tsx` references the new fields, causing:
-
-```
-TS2339: Property 'lead_recovery_enabled' does not exist on type 'BotSettings'.
-```
-
-**Fix pattern:**
-1. Check the backend model/migration for all current fields
-2. Update the TypeScript interface in `frontend/src/types/api.ts`
-3. Run `npm run build` locally before pushing
-
-**Related commits:** `97c67c0` (fix: add missing BotSettings fields to fix TypeScript build)
-
-### RAILPACK / NIXPACKS Builder Issues
-
-**Symptoms:** Build fails during Railway's build phase with errors from the builder itself, not from your code.
-
-**Common causes:**
-
-| Cause | Fix |
-|-------|-----|
-| Node version mismatch | Check `engines` in `package.json` matches Railway's Node version |
-| Missing nixpacks.toml | Frontend requires `frontend/nixpacks.toml` for build config |
-| Build command not found | Verify `build` script exists in `package.json` |
-| Memory exceeded during build | Split large imports, reduce chunk count, or upgrade plan |
-
-**Debug steps:**
-```bash
-# Check build logs
-railway logs --type build --lines 200
-
-# Test build locally
-cd frontend && npm run build
-cd backend && composer install --no-dev
-```
-
-## Common Issues
-
-### 500 Internal Server Error
-
-**Symptoms:** API returns 500, white screen
-
-**Diagnosis:**
-```bash
-# Check Laravel logs
-railway logs --filter "Exception\|Error" --lines 200
-```
-
-**Common Causes:**
-
-| Cause | Fix |
-|-------|-----|
-| Missing env var | `railway variables` to verify |
-| Database connection | Check DATABASE_URL |
-| Cache issues | `railway run php artisan optimize:clear` |
-| Code error | Check Sentry for stack trace |
-
-### 502 Bad Gateway
-
-**Symptoms:** Nginx returns 502
-
-**Diagnosis:**
-```bash
-railway logs --type deploy --lines 100
-```
-
-**Common Causes:**
-
-| Cause | Fix |
-|-------|-----|
-| App not starting | Check Procfile |
-| Port mismatch | Use $PORT variable |
-| Memory exceeded | Check memory usage |
-| Slow startup | Increase health check timeout |
-
-### 503 Service Unavailable
-
-**Symptoms:** Service unreachable
-
-**Diagnosis:**
-```bash
-railway status
-```
-
-**Common Causes:**
-
-| Cause | Fix |
-|-------|-----|
-| Deployment in progress | Wait for completion |
-| Health check failing | Check /health endpoint |
-| Service crashed | Check logs, restart |
-
-### Database Connection Failed
-
-**Symptoms:** `SQLSTATE[HY000] Connection refused`
-
-**Diagnosis:**
-```bash
-# Check if DATABASE_URL is set
-railway variables | grep DATABASE
-
-# Test connection
-railway run php artisan db:monitor
-```
-
-**Fixes:**
-1. Verify DATABASE_URL format
-2. Check Neon dashboard for status
-3. Verify IP whitelist (if applicable)
-4. Check SSL mode (`?sslmode=require`)
-
-### Queue Not Processing
-
-**Symptoms:** Jobs stuck in queue
-
-**Diagnosis:**
-```bash
-# Check failed jobs
-railway run php artisan queue:failed
-
-# Check queue size
-railway run php artisan queue:monitor
-```
-
-**Fixes:**
-1. Restart queue worker: `railway run php artisan queue:restart`
-2. Retry failed jobs: `railway run php artisan queue:retry all`
-3. Check QUEUE_CONNECTION env var
-4. Verify Redis/database connection
-
-### WebSocket Not Connecting
-
-**Symptoms:** Real-time features not working
-
-**Diagnosis:**
-```javascript
-// Browser console
-Echo.connector.pusher.connection.state
-```
-
-**Fixes:**
-1. Check REVERB_* env vars
-2. Verify SSL certificate
-3. Check CORS settings
-4. Verify Reverb service is running
-
-### Slow API Response
-
-**Symptoms:** Requests taking >1s
-
-**Diagnosis:**
-```bash
-# Check slow queries
-railway logs --filter "slow query" --lines 50
-
-# Check Sentry performance
-mcp__sentry__search_events --naturalLanguageQuery="slow API calls"
-```
-
-**Fixes:**
-1. Add database indexes
-2. Enable query caching
-3. Optimize N+1 queries
-4. Check external API calls
-
-## Emergency Procedures
-
-### Rollback Deployment
-
-```bash
-# Quick rollback
-railway rollback
-
-# Specific version
-railway rollback --deployment-id <id>
-```
-
-### Clear All Caches
-
-```bash
-railway run php artisan optimize:clear
-railway run php artisan config:clear
-railway run php artisan cache:clear
-railway run php artisan view:clear
-railway run php artisan route:clear
-```
-
-### Database Emergency
-
-```bash
-# Check connection
-railway run php artisan db:monitor
-
-# Rollback migration
-railway run php artisan migrate:rollback --step=1
-
-# Run specific migration
-railway run php artisan migrate --path=/database/migrations/xxx
-```
-
-### Restart Services
-
-```bash
-# Redeploy triggers restart
-railway up --detach
-
-# Or via dashboard: Restart button
-```
-
-## Monitoring Checklist
-
-### Daily
-
-- [ ] Check Sentry for new errors
-- [ ] Monitor API response times
-- [ ] Check queue health
-
-### Weekly
-
-- [ ] Review error trends
-- [ ] Check database performance
-- [ ] Verify backups
-
-### After Deploy
-
-- [ ] Monitor logs for 15 minutes
-- [ ] Check Sentry for new issues
-- [ ] Verify critical flows work
-
-## Debug Commands
-
-```bash
-# Laravel
-railway run php artisan tinker
-railway run php artisan route:list
-railway run php artisan config:show database
-railway run php artisan about
-
-# Database
-railway run php artisan db:show
-railway run php artisan migrate:status
-
-# Queue
-railway run php artisan queue:work --once
-railway run php artisan queue:failed
-railway run php artisan queue:flush
-
-# Cache
-railway run php artisan cache:clear
-railway run php artisan config:cache
-```
-
-## Log Patterns to Watch
-
-```bash
-# Critical errors
-railway logs --filter "CRITICAL\|EMERGENCY"
-
-# Authentication issues
-railway logs --filter "Unauthorized\|401\|403"
-
-# Database issues
-railway logs --filter "SQLSTATE\|Connection refused"
-
-# Memory issues
-railway logs --filter "Allowed memory size"
-
-# Queue issues
-railway logs --filter "Job failed\|MaxAttemptsExceededException"
-```
-
-## Contact Points
-
-| Issue Type | First Contact |
-|------------|--------------|
-| Code bugs | Sentry issue details |
-| Infrastructure | Railway status page |
-| Database | Neon dashboard |
-| DNS/Domain | Cloudflare dashboard |
-| External APIs | Provider status pages |
+## Common Failure Signatures
+
+| Signature | Likely Cause | Action |
+|-----------|--------------|--------|
+| `SQLSTATE[08006]` / `server closed the connection unexpectedly` | Container placed in bad network path (`sea08`/`OC`/`WNAM`) or Neon drop | Verify `constraints.regions == ["ENAM"]` and `tiers == [1, 2]` |
+| OpenRouter HTTP `403` | Container routed through blocked region (`APAC`/`hkg`) | Keep `constraints.regions: ["ENAM"]` |
+| `admin_url_missing` in follow-up gate | `CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL` missing from `cloudflare.config.ts` | Restore in `cloudflare/backend/cloudflare.config.ts` via PR + approved deploy |
+| `TimeoutExceededException` on scan job | Scan exceeded `$timeout` or query count regressed | Inspect projector query budget and worker logs (`queue-worker-fast`) |
+| `Permission denied` on `storage/framework/cache` | Worker/reverb running as wrong user | Confirm `user=www-data` in `cloudflare/backend/supervisord.conf.tpl` |

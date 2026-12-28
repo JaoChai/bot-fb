@@ -1,87 +1,66 @@
 #!/bin/bash
-# Deploy to Railway with pre-checks
+# Safe Cloudflare deploy helper using cf CLI (never wrangler, never bare deploy).
+# Requires explicit target (backend|frontend), mode (staging|live), and human confirmation.
 
-set -e
+set -euo pipefail
 
-echo "🚀 BotFacebook Deployment"
-echo "========================="
-echo ""
+TARGET="${1:-}"
+MODE="${2:-}"
 
-# Pre-deploy checks
-echo "📋 Pre-deploy Checklist:"
-echo ""
-
-# Check git status
-echo "1. Checking git status..."
-if [ -n "$(git status --porcelain)" ]; then
-    echo "   ⚠️  Uncommitted changes detected!"
-    git status --short
-    echo ""
-    read -p "   Continue anyway? (y/N) " -n 1 -r
-    echo ""
-    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
-        exit 1
-    fi
-else
-    echo "   ✅ Working directory clean"
-fi
-
-# Check branch
-echo ""
-echo "2. Checking branch..."
-BRANCH=$(git branch --show-current)
-echo "   Current branch: $BRANCH"
-if [ "$BRANCH" != "main" ]; then
-    echo "   ⚠️  Not on main branch!"
-    read -p "   Continue anyway? (y/N) " -n 1 -r
-    echo ""
-    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
-        exit 1
-    fi
-else
-    echo "   ✅ On main branch"
-fi
-
-# Run tests
-echo ""
-echo "3. Running tests..."
-cd backend
-if php artisan test --parallel 2>/dev/null; then
-    echo "   ✅ All tests passed"
-else
-    echo "   ❌ Tests failed!"
-    read -p "   Continue anyway? (y/N) " -n 1 -r
-    echo ""
-    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
-        exit 1
-    fi
-fi
-cd ..
-
-# Build frontend
-echo ""
-echo "4. Building frontend..."
-cd frontend
-if npm run build 2>/dev/null; then
-    echo "   ✅ Build successful"
-else
-    echo "   ❌ Build failed!"
+if [[ "$TARGET" != "backend" && "$TARGET" != "frontend" ]] || [[ "$MODE" != "staging" && "$MODE" != "live" ]]; then
+    echo "Usage: $0 <backend|frontend> <staging|live>" >&2
     exit 1
 fi
-cd ..
 
-# Deploy
-echo ""
-echo "🚀 Deploying to Railway..."
-echo ""
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
 
-railway up --detach
+echo "BotFacebook Cloudflare Deployment Helper ($TARGET / $MODE)"
+echo "=========================================================="
+
+if [ -n "$(git status --porcelain)" ]; then
+    echo "ERROR: Working tree is not clean. Commit or stash changes first." >&2
+    git status --short
+    exit 1
+fi
+
+BRANCH="$(git branch --show-current)"
+if [ "$MODE" = "live" ] && [ "$BRANCH" != "main" ]; then
+    echo "ERROR: Live deploys must run from a clean main checkout (current: $BRANCH)." >&2
+    exit 1
+fi
+
+echo "1. Checking cf authentication (read-only)..."
+(cd "cloudflare/$TARGET" && npx cf auth whoami -m "$MODE")
+
+if [ "$TARGET" = "frontend" ]; then
+    echo "2. Building frontend SPA and syncing headers..."
+    (cd frontend && npm run build)
+    (cd cloudflare/frontend && npm run sync:headers)
+fi
+
+echo "3. Running dry-run..."
+if [ "$TARGET" = "backend" ]; then
+    (cd cloudflare/backend && npx cf deploy -m "$MODE" --containers-rollout immediate --durable-objects-code-update-mode immediate --dry-run)
+else
+    (cd cloudflare/frontend && npx cf deploy -m "$MODE" --dry-run)
+fi
+
+if [ "$MODE" = "live" ]; then
+    echo ""
+    echo "WARNING: Deploying to LIVE requires explicit owner approval."
+    read -r -p "Type 'DEPLOY LIVE' to continue: " CONFIRM
+    if [ "$CONFIRM" != "DEPLOY LIVE" ]; then
+        echo "Aborted."
+        exit 1
+    fi
+fi
+
+echo "4. Deploying via npm run deploy:$MODE..."
+(cd "cloudflare/$TARGET" && npm run "deploy:$MODE")
 
 echo ""
-echo "✅ Deployment triggered!"
-echo ""
-echo "📊 Monitor deployment:"
-echo "   railway logs -f"
-echo ""
-echo "🔍 After deployment, verify:"
-echo "   curl https://api.botjao.com/health"
+echo "Post-deploy checks (wait 60-90s for /api/health/realtime):"
+echo "  curl -sS https://api.botjao.com/api/health"
+echo "  curl -sS https://api.botjao.com/api/health/realtime"
+echo "  curl -sS https://www.botjao.com/health"

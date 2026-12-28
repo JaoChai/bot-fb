@@ -1,229 +1,58 @@
 ---
 id: health-002-component-checks
-title: Component Health Checks
+title: Component Health Checks (DB, Queue, Cache, Reverb)
 impact: HIGH
-impactDescription: "Service running but components failing silently"
+impactDescription: "API can stay 200 while database queue, file cache, or Reverb loopback is broken"
 category: health
-tags: [health, database, cache, queue, components]
+tags: [health, database, queue, reverb, cache]
 relatedRules: [health-001-endpoint-config, troubleshoot-003-connection-issues]
 ---
 
 ## Symptom
 
-- Health endpoint returns OK but features broken
-- Database queries failing
-- Cache not working
-- Queue jobs not processing
-- WebSocket connections dropping
+- HTTP API responds, but bot stops replying to LINE messages or admin UI stops updating in real time
+- `/api/health/realtime` reports `broadcasting.live: false` or growing queue backlog
 
 ## Root Cause
 
-1. Database connection lost
-2. Redis/cache unreachable
-3. Queue worker crashed
-4. WebSocket server down
-5. External service unavailable
+1. `queue-worker-llm` or `queue-worker-fast` crashed or blocked
+2. Reverb process on loopback `127.0.0.1:8081` stopped or unreachable
+3. `scheduler` stopped updating `/var/www/html/storage/framework/health` snapshot
+4. Neon PostgreSQL connection degraded (`SQLSTATE[08006]`)
 
 ## Diagnosis
 
-### Quick Check
-
 ```bash
-# Full health check
-curl -s https://api.botjao.com/api/health | jq .
+# Inspect realtime & queue health snapshot
+curl -sS https://api.botjao.com/api/health/realtime
 
-# Check individual components via logs
-railway logs --filter "database|cache|queue|redis" --lines 50
+# Check container running state and recent logs
+cd cloudflare/backend
+npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
 ```
 
-### Detailed Analysis
-
-```bash
-# Database check
-railway exec "php artisan tinker --execute=\"DB::connection()->getPdo(); echo 'OK';\""
-
-# Cache check
-railway exec "php artisan tinker --execute=\"Cache::put('test', 'value', 60); echo Cache::get('test');\""
-
-# Queue check
-railway exec "php artisan queue:work --once --tries=1"
-
-# WebSocket check
-wscat -c wss://reverb.botjao.com/app/xxx
-```
+Check these fields in `/api/health/realtime`:
+- `checks.broadcasting.ok` and `checks.broadcasting.live` (must be `true`)
+- `checked_at` / `age_seconds` (must be `<= 90`)
+- `checks.queue.ok`, `queue.depth`, `failed_recent_5m`
 
 ## Solution
 
-### Fix Steps
-
-1. **Implement component checks**
-```php
-// app/Services/HealthCheckService.php
-class HealthCheckService
-{
-    public function check(): array
-    {
-        return [
-            'status' => $this->overallStatus(),
-            'components' => [
-                'database' => $this->checkDatabase(),
-                'cache' => $this->checkCache(),
-                'queue' => $this->checkQueue(),
-                'storage' => $this->checkStorage(),
-            ],
-            'timestamp' => now()->toIso8601String(),
-        ];
-    }
-
-    private function checkDatabase(): array
-    {
-        try {
-            $start = microtime(true);
-            DB::select('SELECT 1');
-            $latency = (microtime(true) - $start) * 1000;
-
-            return [
-                'status' => 'healthy',
-                'latency_ms' => round($latency, 2),
-            ];
-        } catch (\Exception $e) {
-            return [
-                'status' => 'unhealthy',
-                'error' => $e->getMessage(),
-            ];
-        }
-    }
-
-    private function checkCache(): array
-    {
-        try {
-            $key = 'health-check-' . Str::random(8);
-            Cache::put($key, 'test', 10);
-            $value = Cache::get($key);
-            Cache::forget($key);
-
-            return [
-                'status' => $value === 'test' ? 'healthy' : 'unhealthy',
-                'driver' => config('cache.default'),
-            ];
-        } catch (\Exception $e) {
-            return [
-                'status' => 'unhealthy',
-                'error' => $e->getMessage(),
-            ];
-        }
-    }
-
-    private function checkQueue(): array
-    {
-        try {
-            $connection = config('queue.default');
-            $size = Queue::size();
-
-            return [
-                'status' => 'healthy',
-                'connection' => $connection,
-                'pending_jobs' => $size,
-            ];
-        } catch (\Exception $e) {
-            return [
-                'status' => 'unhealthy',
-                'error' => $e->getMessage(),
-            ];
-        }
-    }
-
-    private function checkStorage(): array
-    {
-        try {
-            $disk = Storage::disk('local');
-            $disk->put('health-check.txt', 'test');
-            $disk->delete('health-check.txt');
-
-            return ['status' => 'healthy'];
-        } catch (\Exception $e) {
-            return [
-                'status' => 'unhealthy',
-                'error' => $e->getMessage(),
-            ];
-        }
-    }
-
-    private function overallStatus(): string
-    {
-        $components = [
-            $this->checkDatabase(),
-            $this->checkCache(),
-            $this->checkQueue(),
-        ];
-
-        $unhealthy = collect($components)
-            ->filter(fn($c) => $c['status'] === 'unhealthy')
-            ->count();
-
-        if ($unhealthy === 0) return 'healthy';
-        if ($unhealthy < count($components)) return 'degraded';
-        return 'unhealthy';
-    }
-}
-```
-
-2. **Add detailed health endpoint**
-```php
-// routes/api.php
-Route::get('/health/detailed', function (HealthCheckService $service) {
-    $health = $service->check();
-    $statusCode = match($health['status']) {
-        'healthy' => 200,
-        'degraded' => 200,  // Still operational
-        'unhealthy' => 503,
-    };
-
-    return response()->json($health, $statusCode);
-});
-```
-
-3. **Fix specific components**
-```bash
-# Database connection issue
-railway variables | grep DATABASE_URL
-# Verify connection string is correct
-
-# Cache issue
-railway variables set CACHE_DRIVER=database
-# Or fix Redis connection
-
-# Queue issue
-railway exec "php artisan queue:restart"
-```
+1. **Queue issues:** Inspect `cf o11y` logs for `TimeoutExceededException`, `SIGKILL`, or `production.ERROR`. Remember `QUEUE_CONNECTION=database` (not Redis).
+2. **Cache/lock issues:** Remember `CACHE_STORE=file` on the singleton container (`storage/framework/cache/data`); verify all background processes run as `www-data` in `cloudflare/backend/supervisord.conf.tpl`.
+3. **Reverb issues:** Verify `reverb` program is `RUNNING` in container logs and `wss://ws.botjao.com/app/<key>` returns `101`.
+4. **DB issues:** Verify container region is `ENAM` (`tiers: [1, 2]`) and check Neon status.
 
 ## Verification
 
-```bash
-# Check all components
-curl -s https://api.botjao.com/api/health/detailed | jq .
-
-# Verify each component healthy
-curl -s https://api.botjao.com/api/health/detailed | jq '.components | to_entries[] | select(.value.status != "healthy")'
-# Should return empty
-
-# Monitor over time
-watch -n 10 'curl -s https://api.botjao.com/api/health/detailed | jq .status'
-```
+`/api/health` returns `200` and `/api/health/realtime` returns `status: "healthy"` with `broadcasting.live: true` and `failed_recent_5m: 0`.
 
 ## Prevention
 
-- Implement comprehensive health checks
-- Monitor all critical components
-- Set up alerts for degraded status
-- Regular health check testing
-- Document component dependencies
+- Never place long background jobs on queues consumed by `queue-worker-llm`
+- Keep `DB_QUEUE_RETRY_AFTER=360` higher than every job's `$timeout`
 
 ## Project-Specific Notes
 
 **BotFacebook Context:**
-- Critical components: Database, Cache, Queue
-- Database: Neon PostgreSQL
-- Cache: Database driver (or Redis)
-- Queue: Database driver
-- Detailed health: `/api/health/detailed`
+- Production uses `QUEUE_CONNECTION=database`, `CACHE_STORE=file`, `SESSION_DRIVER=cookie`, and `BROADCAST_CONNECTION=reverb`

@@ -1,229 +1,33 @@
-# Deployment Decision Trees and Runbooks
+# Deployment Rules Index
 
-## Decision Tree 1: Deployment Failure Diagnosis
+Quick reference to all Cloudflare deployment, environment, health check, troubleshooting, and rollback rules for `bot-fb`.
 
-```
-Deploy failed?
-├── Build phase failed
-│   ├── Composer/npm errors → Check dependencies, lock files
-│   ├── Memory exceeded → Increase build memory
-│   └── Syntax error → Fix code, run local build first
-│
-├── Deploy phase failed
-│   ├── Health check failed → Check /health endpoint
-│   ├── Port binding error → Verify PORT env var
-│   └── Process crashed → Check startup logs
-│
-└── Post-deploy issues
-    ├── 500 errors → Check app logs, Sentry
-    ├── 502/503 → Service not responding, restart
-    └── Slow response → Check resource usage
-```
+## Categories
 
-## Decision Tree 2: Environment Variable Issues
+### 1. Cloudflare Workers & Containers (`cf-`)
+- [cf-001-deploy-failure](cf-001-deploy-failure.md) — **CRITICAL** — Deployment and container rollout failures
+- [cf-002-build-error](cf-002-build-error.md) — **HIGH** — Container Docker and frontend asset build errors
+- [cf-003-log-analysis](cf-003-log-analysis.md) — **HIGH** — Cloudflare Observability log analysis (`cf o11y`)
+- [cf-004-service-config](cf-004-service-config.md) — **MEDIUM** — Worker, container, region, and supervisord configuration
+- [cf-005-domain-setup](cf-005-domain-setup.md) — **MEDIUM** — Custom domains and WebSocket edge routing
+- [cf-006-scaling](cf-006-scaling.md) — **LOW** — Container sizing, single-instance limits, and worker concurrency
 
-```
-Env var problem?
-├── Missing variable
-│   ├── New deployment → Add via railway variables
-│   ├── After update → Redeploy to pick up changes
-│   └── Secret → Use Railway secrets
-│
-├── Wrong value
-│   ├── Database URL → Verify Neon connection string
-│   ├── API keys → Check for whitespace/newlines
-│   └── URLs → Ensure https://, no trailing slash
-│
-└── Not being read
-    ├── Config cached → Clear config cache
-    ├── Wrong name → Check case sensitivity
-    └── Overridden → Check .env vs Railway precedence
-```
+### 2. Environment & Secrets (`env-`)
+- [env-001-required-vars](env-001-required-vars.md) — **CRITICAL** — Required `plain_text` vars and `secret_text` keys
+- [env-002-secrets-management](env-002-secrets-management.md) — **HIGH** — Secure stdin-only secret handling in a public repo
+- [env-003-config-sync](env-003-config-sync.md) — **MEDIUM** — Syncing config across modes and restarting containers
+- [env-004-env-mismatch](env-004-env-mismatch.md) — **MEDIUM** — Mode separation (`live` vs `staging`) and staging DB guard
 
-## Decision Tree 3: Rollback Decision
+### 3. Health Checks (`health-`)
+- [health-001-endpoint-config](health-001-endpoint-config.md) — **HIGH** — `/up`, `/api/health`, `/api/health/realtime`, and frontend `/health`
+- [health-002-component-checks](health-002-component-checks.md) — **HIGH** — Neon DB, file cache, database queue, and Reverb loopback checks
+- [health-003-monitoring-setup](health-003-monitoring-setup.md) — **MEDIUM** — Cloudflare Observability, Sentry, keep-warm cron, and CI smoke
 
-```
-Need to rollback?
-├── Is it urgent?
-│   ├── Yes (production down) → Immediate rollback
-│   │   └── railway rollback --to {deployment-id}
-│   └── No (degraded but working) → Investigate first
-│
-├── Type of issue?
-│   ├── Code bug → Rollback + hotfix
-│   ├── Config issue → Fix config, no rollback
-│   └── Database migration → Consider migration rollback
-│
-└── Side effects?
-    ├── New migrations ran → May need DB rollback
-    ├── New env vars needed → Remove after rollback
-    └── Cache changes → Clear caches after rollback
-```
+### 4. Troubleshooting (`troubleshoot-`)
+- [troubleshoot-001-500-errors](troubleshoot-001-500-errors.md) — **CRITICAL** — Investigating production 500 errors
+- [troubleshoot-002-slow-response](troubleshoot-002-slow-response.md) — **HIGH** — Latency, ENAM-to-Oregon RTT, and worker queue isolation
+- [troubleshoot-003-connection-issues](troubleshoot-003-connection-issues.md) — **HIGH** — Neon, OpenRouter, R2, and Reverb connection diagnostics
 
-## Decision Tree 4: Log Analysis
-
-```
-Reading logs?
-├── Which logs?
-│   ├── Build errors → railway logs --type build
-│   ├── Runtime errors → railway logs --type deploy
-│   └── Specific time → railway logs --since "1 hour ago"
-│
-├── Finding issues?
-│   ├── Filter errors → --filter "error|exception"
-│   ├── Filter warnings → --filter "warning"
-│   └── Filter by module → --filter "queue|database"
-│
-└── Too much noise?
-    ├── Reduce lines → --lines 50
-    ├── JSON format → --json for parsing
-    └── Time range → --since --until
-```
-
-## Decision Tree 5: Health Check Failures
-
-```
-Health check failing?
-├── Which component?
-│   ├── Database
-│   │   ├── Connection refused → Check DATABASE_URL
-│   │   ├── Timeout → Network issue, check Neon
-│   │   └── Auth failed → Check credentials
-│   │
-│   ├── Cache (Redis)
-│   │   ├── Not configured → Use array driver
-│   │   ├── Connection failed → Check REDIS_URL
-│   │   └── Memory full → Flush cache
-│   │
-│   └── Queue
-│       ├── Not processing → Restart worker
-│       ├── Failed jobs → Check queue:failed
-│       └── Connection issue → Check QUEUE_CONNECTION
-│
-└── All components OK but failing?
-    ├── App error → Check error logs
-    ├── Timeout → Increase health check timeout
-    └── Wrong endpoint → Verify /health route exists
-```
-
-## Runbook: Complete Deployment
-
-```bash
-# 1. Pre-deploy checks
-git status
-php artisan test
-npm run build
-
-# 2. Check current state
-railway status
-railway logs --lines 10
-
-# 3. Deploy
-railway up --ci
-
-# 4. Monitor deployment
-# Watch for: "Build completed", "Deploy completed"
-
-# 5. Verify
-curl -s https://api.botjao.com/health | jq .
-railway logs --filter "error" --lines 50
-
-# 6. If issues
-railway rollback  # Rollback to previous
-# OR
-railway logs --lines 200  # Investigate
-```
-
-## Runbook: Emergency Rollback
-
-```bash
-# 1. Identify current bad deployment
-railway deployments --json | head -1
-
-# 2. Find last good deployment
-railway deployments --limit 5
-
-# 3. Rollback
-railway rollback --to {good-deployment-id}
-
-# 4. Verify rollback
-curl -s https://api.botjao.com/health
-railway logs --filter "error" --lines 20
-
-# 5. Communicate
-# - Notify team
-# - Create incident ticket
-# - Plan hotfix
-```
-
-## Runbook: Database Migration
-
-```bash
-# 1. Check pending migrations
-railway exec "php artisan migrate:status"
-
-# 2. Backup (if needed)
-# Via Neon dashboard or pg_dump
-
-# 3. Run migrations
-railway exec "php artisan migrate --force"
-
-# 4. Verify
-railway exec "php artisan migrate:status"
-
-# 5. If rollback needed
-railway exec "php artisan migrate:rollback --step=1"
-```
-
-## Environment Variable Reference
-
-### Required Variables
-```
-APP_ENV=production
-APP_KEY=base64:xxx
-APP_URL=https://api.botjao.com
-APP_DEBUG=false
-
-DATABASE_URL=postgresql://user:pass@host:5432/db?sslmode=require
-
-OPENROUTER_API_KEY=xxx
-JINA_API_KEY=xxx
-
-LINE_CHANNEL_SECRET=xxx
-LINE_CHANNEL_ACCESS_TOKEN=xxx
-TELEGRAM_BOT_TOKEN=xxx
-
-REVERB_APP_ID=xxx
-REVERB_APP_KEY=xxx
-REVERB_APP_SECRET=xxx
-
-SENTRY_DSN=xxx
-```
-
-### Optional Variables
-```
-LOG_LEVEL=warning
-QUEUE_CONNECTION=database
-CACHE_DRIVER=database
-SESSION_DRIVER=database
-```
-
-## MCP Tool Reference
-
-### Railway Tools
-| Tool | Description |
-|------|-------------|
-| `deploy` | Deploy current code |
-| `get-logs` | View build/deploy logs |
-| `list-deployments` | Show deployment history |
-| `list-variables` | Show environment variables |
-| `set-variables` | Update environment variables |
-| `generate-domain` | Create Railway domain |
-| `list-services` | List all services |
-
-### Sentry Tools
-| Tool | Description |
-|------|-------------|
-| `find_releases` | Find recent releases |
-| `search_issues` | Search for errors |
-| `get_issue_details` | Get error details |
+### 5. Rollback & Recovery (`rollback-`)
+- [rollback-001-procedure](rollback-001-procedure.md) — **CRITICAL** — Rolling back Workers and Containers with `cf`
+- [rollback-002-database-migration](rollback-002-database-migration.md) — **CRITICAL** — Safe database migration and Neon recovery

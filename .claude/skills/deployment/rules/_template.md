@@ -12,69 +12,47 @@ relatedRules: [{related-rule-1}, {related-rule-2}]
 
 - Observable problem 1
 - Observable problem 2
-- Observable problem 3
 
 ## Root Cause
 
 1. Primary cause
 2. Secondary cause
-3. Other causes
 
 ## Diagnosis
 
 ### Quick Check
 
 ```bash
-# Command to quickly identify the issue
-railway logs --lines 50
-```
-
-### Detailed Analysis
-
-```bash
-# More thorough investigation
-railway logs --filter "error" --lines 200
+# Check container instances and recent observability logs (use -m live or -m staging)
+cd cloudflare/backend
+npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+npx cf o11y telemetry query -m live --help
 ```
 
 ## Solution
 
 ### Fix Steps
 
-1. **Step one**
+1. **Step one** (obtain explicit owner approval before any production deploy, migration, or env/secret change)
 ```bash
-# Command or action
-```
-
-2. **Step two**
-```bash
-# Command or action
-```
-
-### Runbook
-
-```bash
-# Complete runbook for this issue
-# Step 1: Identify
-# Step 2: Fix
-# Step 3: Verify
+# Command or action using cf CLI (never wrangler, never cf auth login)
 ```
 
 ## Verification
 
 ```bash
-# Verify the fix worked
-curl https://api.botjao.com/health
+curl -sS https://api.botjao.com/api/health
+curl -sS https://api.botjao.com/api/health/realtime
 ```
 
 ## Prevention
 
 - Prevention measure 1
 - Prevention measure 2
-- Prevention measure 3
 
 ## Project-Specific Notes
 
 **BotFacebook Context:**
-- Specific configuration or commands
-- Railway project specifics
-- Environment details
+- Production runs on Cloudflare Workers & Containers (`bot-fb-backend`, `bot-fb-frontend`)
+- Container region pinned to `ENAM` (`tiers: [1, 2]`); never `APAC`, `OC`, or `WNAM`
+- Public repo: never commit or log secrets, customer data, or account/project IDs

@@ -1,184 +1,71 @@
 ---
 id: rollback-001-procedure
-title: Emergency Rollback Procedure
+title: Cloudflare Worker and Container Rollback Procedure
 impact: CRITICAL
-impactDescription: "Production down, need to restore previous version"
+impactDescription: "Fast, accurate rollback restores production without accidentally reverting to broken regions"
 category: rollback
-tags: [rollback, emergency, production, recovery]
-relatedRules: [railway-001-deploy-failure, rollback-002-database-migration]
+tags: [rollback, recovery, cloudflare, cf, production]
+relatedRules: [cf-001-deploy-failure, cf-004-service-config, rollback-002-database-migration]
 ---
 
 ## Symptom
 
-- Production is down or severely degraded
-- New deployment caused critical issues
-- Need to restore service immediately
-- Users reporting widespread failures
+- Critical 5xx spike, fatal error, or broken webhook/chat after a deploy
+- Container fails to start, enters crash loop, or lands in the wrong region
+- Post-deploy health checks fail past rollback threshold
 
 ## Root Cause
 
-1. Bug in new deployment
-2. Breaking configuration change
-3. Incompatible dependency update
-4. Database migration failure
-5. External service integration broken
+1. Code regression in newly deployed Worker or Container image
+2. Configuration or dependency defect introduced by latest release
 
 ## Diagnosis
 
-### Quick Check
-
-```bash
-# Check current status
-curl -sf https://api.botjao.com/health && echo "UP" || echo "DOWN"
-
-# Check recent deployments
-railway deployments --limit 5
-
-# Check for errors
-railway logs --filter "error|exception|fatal" --lines 100
-```
-
-### Detailed Analysis
-
-```bash
-# Compare deployment timestamps with issue start
-railway deployments --json --limit 10 | jq '.[] | {id, status, createdAt}'
-
-# Check what changed
-git log --oneline HEAD~5..HEAD
-
-# Review specific deployment logs
-railway logs --deployment {deployment-id} --lines 100
-```
+Before rolling back, confirm the defect via `/api/health`, `/api/health/realtime`, `cf o11y telemetry query -m live`, or Sentry, and retrieve the pre-deploy `<PREV_WORKER_VERSION_ID>`, `<BACKEND_APP_ID>`, `<PREV_IMAGE_DIGEST>`, and `<PREV_FRONTEND_VERSION_ID>` from your internal pre-deploy notes (never stored in this public repo).
 
 ## Solution
 
-### Emergency Rollback Steps
+> **Approval Required:** Rollback requires explicit owner approval (or pre-approved rollback criteria in the active release plan).
 
-```bash
-# STEP 1: Confirm current state is bad
-curl -sf https://api.botjao.com/health || echo "CONFIRMED DOWN"
+> **Region Rule:** Always preserve `regions: ["ENAM"]` and `tiers: [1, 2]` during rollback. Never revert to `OC`, `WNAM`, or `APAC`.
 
-# STEP 2: List recent deployments
-railway deployments --limit 5
-# Identify last known good deployment ID
+1. **Roll back Backend Worker (`bot-fb-backend`):**
+   ```bash
+   cd cloudflare/backend
+   npx cf workers deployments create -m live      --worker bot-fb-backend      --strategy percentage      --versions '[{"version_id":"<PREV_WORKER_VERSION_ID>","percentage":100}]'      --durable-objects-code-update-mode immediate
+   ```
+   *(Add `--bypass-deployment-checks` if env/secret bindings changed between versions.)*
 
-# STEP 3: Rollback immediately
-railway rollback
-# Or to specific deployment:
-railway rollback --to {good-deployment-id}
+2. **Enforce `ENAM` + `tiers: [1, 2]` on the Container App:**
+   ```bash
+   npx cf containers applications edit <BACKEND_APP_ID> -m live      --body '{"constraints":{"tiers":[1,2],"regions":["ENAM"]}}'
+   ```
 
-# STEP 4: Verify recovery
-curl -sf https://api.botjao.com/health && echo "RECOVERED" || echo "STILL DOWN"
+3. **Roll back Backend Container to `<PREV_IMAGE_DIGEST>`:**
+   ```bash
+   npx cf containers applications rollouts create <BACKEND_APP_ID> -m live      --description "rollback backend container"      --strategy rolling --kind full_auto --step-percentage 100      --target-configuration-image "<PREV_IMAGE_DIGEST>"      --target-configuration-instance-type basic
+   ```
+   *(Do **not** pass `--target-configuration-observability-logs-enabled`; top-level observability is already enabled and Cloudflare rejects the duplicate flag.)*
 
-# STEP 5: Check logs
-railway logs --filter "error" --lines 20
-```
-
-### Post-Rollback Steps
-
-```bash
-# 1. Verify service is stable
-for i in {1..5}; do
-    curl -sf https://api.botjao.com/health
-    sleep 10
-done
-
-# 2. Notify team
-# - Send message to team channel
-# - Create incident ticket
-
-# 3. Investigate cause
-railway logs --deployment {failed-deployment-id} --lines 200
-
-# 4. Plan hotfix
-# - Identify root cause
-# - Create fix branch
-# - Test thoroughly before redeploy
-```
-
-### Runbook: Complete Rollback Procedure
-
-```bash
-#!/bin/bash
-# Emergency Rollback Runbook
-
-echo "=== Emergency Rollback Procedure ==="
-echo "Time: $(date)"
-
-# Step 1: Check current status
-echo "1. Checking current health..."
-if curl -sf https://api.botjao.com/health > /dev/null; then
-    echo "   Service is UP - Are you sure you need to rollback? (Ctrl+C to cancel)"
-    sleep 5
-fi
-
-# Step 2: Get deployment list
-echo "2. Recent deployments:"
-railway deployments --limit 5
-
-# Step 3: Rollback
-echo "3. Initiating rollback..."
-railway rollback
-
-# Step 4: Wait for deployment
-echo "4. Waiting for rollback deployment..."
-sleep 30
-
-# Step 5: Verify
-echo "5. Verifying health..."
-for i in {1..3}; do
-    if curl -sf https://api.botjao.com/health > /dev/null; then
-        echo "   Health check $i: OK"
-    else
-        echo "   Health check $i: FAILED"
-    fi
-    sleep 5
-done
-
-# Step 6: Check for errors
-echo "6. Checking for errors..."
-railway logs --filter "error" --lines 10
-
-echo "=== Rollback Complete ==="
-echo "Next steps:"
-echo "1. Notify team of rollback"
-echo "2. Create incident ticket"
-echo "3. Investigate root cause"
-echo "4. Plan and test hotfix"
-```
+4. **Roll back Frontend Worker (`bot-fb-frontend`) if affected:**
+   ```bash
+   cd ../frontend
+   npx cf workers deployments create -m live      --worker bot-fb-frontend      --strategy percentage      --versions '[{"version_id":"<PREV_FRONTEND_VERSION_ID>","percentage":100}]'
+   ```
 
 ## Verification
 
-```bash
-# Verify service recovered
-curl -s https://api.botjao.com/health | jq .
-# Should return status: ok
-
-# Verify no new errors
-railway logs --filter "error" --lines 50 --since "5 minutes ago"
-# Should be minimal/no errors
-
-# Verify key functionality
-curl -s https://api.botjao.com/api/test-endpoint
-# Should work correctly
-
-# Monitor for 15 minutes
-watch -n 30 'curl -s https://api.botjao.com/health | jq .status'
-```
+1. Confirm `location.region == "ENAM"`, `constraints.regions == ["ENAM"]`, and `constraints.tiers == [1, 2]`.
+2. Wait `60–90s` and verify `/api/health` (`200`), `/api/health/realtime` (`broadcasting.live: true`), `www.botjao.com/health` (`200`), and `wss://ws.botjao.com` (`101`).
+3. Confirm error rate drops to 0 in `cf o11y` and Sentry.
 
 ## Prevention
 
-- Test deployments in staging first
-- Use feature flags for risky changes
-- Monitor closely after each deploy
-- Maintain rollback procedure documentation
-- Practice rollback periodically
+- Always record previous Worker version IDs and container image digest before every deploy
+- Test rollback commands with `--dry-run` before high-risk releases
 
 ## Project-Specific Notes
 
 **BotFacebook Context:**
-- Rollback: `railway rollback` to previous
-- Recovery time: ~1-2 minutes
-- Post-rollback: Clear caches if needed
-- Notification: Team Slack channel
+- Full canonical rollback commands are maintained in [cloudflare/README.md](../../../../cloudflare/README.md)
+- Never use `wrangler rollback` or any deleted standalone Reverb worker

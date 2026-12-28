@@ -1,4 +1,4 @@
-# Debug Workflows
+# Debug Workflows (Cloudflare + Neon + Sentry)
 
 ## 1. Error Reported
 
@@ -6,82 +6,101 @@
 User reports: "Bot not responding"
     │
     ▼
-┌─────────────────┐
-│ Check Sentry    │ ← Start here
-│ for errors      │
-└────────┬────────┘
-         │
-    Error found?
-    ├── Yes → Analyze with Seer → Fix
-    │
-    └── No ↓
-         │
-┌─────────────────┐
-│ Check Railway   │
-│ deploy logs     │
-└────────┬────────┘
-         │
-    Issue found?
-    ├── Yes → Check deploy status → Redeploy
-    │
-    └── No ↓
-         │
-┌─────────────────┐
-│ Check DB        │
-│ slow queries    │
-└────────┬────────┘
-         │
-    Slow query?
-    ├── Yes → Optimize query/add index
-    │
-    └── No → Use /webhook-debug skill
+┌─────────────────────┐
+│ Check /api/health   │ ← Start here
+│ & /api/health/      │
+│   realtime          │
+└─────────┬───────────┘
+          │
+     Healthy?
+     ├── No  → Check container instance (cf containers applications instances list)
+     │         and Cloudflare logs (cf o11y telemetry query -m live)
+     └── Yes ↓
+          │
+┌─────────────────────┐
+│ Check Sentry        │
+│ for errors          │
+└─────────┬───────────┘
+          │
+     Error found?
+     ├── Yes → Analyze with Seer → Fix via PR
+     └── No  → Query cf o11y logs for ProcessLINEWebhook / ProcessAggregatedMessages
 ```
 
-## 2. Performance Issue
+## Decision Tree: Which Tool to Use
 
 ```
-Slow API response
-    │
-    ▼
-┌─────────────────┐
-│ Check Sentry    │
-│ performance     │
-└────────┬────────┘
-         │
-         ▼
-┌─────────────────┐
-│ Check slow      │
-│ queries (Neon)  │
-└────────┬────────┘
-         │
-         ▼
-┌─────────────────┐
-│ Use /performance│
-│ skill           │
-└─────────────────┘
+Issue Type
+│
+├── Build / image error  ──> Inspect local `cf deploy --dry-run` / Docker build output
+│
+├── Runtime / worker error ──> `cf o11y telemetry query -m live` + Sentry `search_issues`
+│
+├── Performance / slow DB ──> `mcp__neon__list_slow_queries` + check container region (`ENAM`)
+│
+├── Auth / webhook / WS ──> Use `/webhook-debug` skill
+│
+└── Unknown outage       ──> Check `/api/health`, `/api/health/realtime`, `cf containers applications instances list`
 ```
 
-## Common Tasks
+## Decision Tree: Alert Response
 
-### Investigate Production Error
+```
+Alert received
+│
+├── Error alert (Sentry)    ──> get_issue_details ──> analyze_issue_with_seer
+│
+├── Deploy / rollout issue  ──> cf workers deployments list + cf containers applications get
+│
+├── Performance alert       ──> list_slow_queries (Neon) ──> EXPLAIN ANALYZE
+│
+└── Health check fail       ──> curl /api/health & /api/health/realtime ──> check container + Neon
+```
 
-1. Get Sentry issue URL from alert
-2. Use `get_issue_details` to see stacktrace
-3. Use `analyze_issue_with_seer` for root cause
-4. Check related logs in Railway
-5. Fix and deploy
+## Quick Reference: Sentry Queries
 
-### Set Up New Alert
+| Goal | Query |
+|------|-------|
+| Unresolved issues | `is:unresolved` |
+| Last 24 hours | `firstSeen:-24h` |
+| High frequency | `times_seen:>100` |
+| Production only | `environment:production` |
+| Specific endpoint | `transaction:/api/chat` |
 
-1. Go to Sentry → Alerts
-2. Create new alert rule
-3. Set conditions (error type, frequency)
-4. Configure notification (Slack, email)
-5. Test alert
+## Quick Reference: Cloudflare Observability & Container Commands
 
-### Daily Health Check
+```bash
+cd cloudflare/backend
 
-1. Check Sentry dashboard for new issues
-2. Review Railway deployment status
-3. Check slow queries in Neon
-4. Verify health endpoint responds
+# Check running container instance & region (must be ENAM, tiers [1, 2])
+npx cf containers applications get <BACKEND_APP_ID> -m live
+npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
+
+# List recent Worker deployments
+npx cf workers deployments list -m live --worker bot-fb-backend
+
+# Query Worker & Container logs in short time windows (check truncated: false)
+npx cf o11y telemetry query --help
+```
+
+## Runbook: Health Check Failure
+
+```
+1. Identify failing endpoint:
+   - GET https://api.botjao.com/api/health
+   - GET https://api.botjao.com/api/health/realtime
+   - GET https://www.botjao.com/health
+2. For database failures (SQLSTATE 08006):
+   - Confirm container region is ENAM + tiers [1, 2]
+   - Confirm DB_PERSISTENT=false and Neon project is healthy
+3. For cache / lock issues:
+   - Live uses CACHE_STORE=file inside the singleton container (not Redis)
+   - Verify permissions (www-data) and disk usage
+4. For queue issues:
+   - Live uses QUEUE_CONNECTION=database (`jobs` and `failed_jobs` tables)
+   - Check queue-worker-llm and queue-worker-fast in cf o11y logs
+5. For Reverb / WebSocket issues:
+   - Check broadcasting.live in /api/health/realtime (wait 60-90s after boot)
+   - Verify ws.botjao.com/app/probe returns 426 and /apps/1/channels returns 404
+6. Escalate for owner approval before any deploy, restart, or rollback.
+```

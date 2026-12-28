@@ -12,75 +12,47 @@ relatedRules: [{related-rule-id}]
 
 - Observable symptom 1
 - Observable symptom 2
-- What users/developers notice
 
 ## Root Cause
 
 1. Cause 1
 2. Cause 2
-3. Why this happens
 
 ## Diagnosis
 
 ### Quick Check
 
 ```bash
-# MCP tool or command for quick diagnosis
-mcp__sentry__search_issues(...)
+# Check health endpoints
+curl -sS https://api.botjao.com/api/health
+curl -sS https://api.botjao.com/api/health/realtime
 
-# Or
-curl https://api.botjao.com/health
-```
-
-### Detailed Analysis
-
-```bash
-# Deep dive commands
-mcp__sentry__get_issue_details(...)
-
-# Or SQL query
-SELECT * FROM pg_stat_activity;
+# Check Cloudflare logs or Sentry
+# cf o11y telemetry query -m live
+# mcp__sentry__search_issues(...)
 ```
 
 ## Solution
 
 ### Fix Steps
 
-1. **Step one**
-```php
-// Code or configuration
-```
-
-2. **Step two**
-```php
-// More code
-```
-
-### MCP Tool Commands
-
-```bash
-# Relevant MCP commands
-mcp__sentry__analyze_issue_with_seer(...)
-```
+1. **Step one** (obtain explicit owner approval before any deploy, migration, or env/secret change)
 
 ## Verification
 
 ```bash
-# Verify fix worked
-curl https://api.botjao.com/health
-
-# Check metrics
+curl -sS https://api.botjao.com/api/health
+curl -sS https://api.botjao.com/api/health/realtime
 ```
 
 ## Prevention
 
 - Preventive measure 1
 - Preventive measure 2
-- How to avoid in future
 
 ## Project-Specific Notes
 
 **BotFacebook Context:**
-- Sentry: Organization and project details
-- Railway: Service configuration
-- Neon: Database project
+- Runtime: Cloudflare Workers & Containers (`bot-fb-backend` in `ENAM`, `bot-fb-frontend`)
+- Logs: Cloudflare Observability (`cf o11y`) + Sentry
+- Database: Neon PostgreSQL (`QUEUE_CONNECTION=database`, `CACHE_STORE=file`)

@@ -1,180 +1,53 @@
 ---
 id: logs-002-deploy-logs
-title: Analyzing Deployment Logs
+title: Inspecting Deploy and Container Boot Logs
 impact: HIGH
-impactDescription: "Can't diagnose deployment failures without proper log analysis"
+impactDescription: "Verifying boot and rollout logs confirms the new container started cleanly without overlap"
 category: logs
-tags: [logs, railway, deployment, debug]
-relatedRules: [logs-003-build-logs, sentry-004-release-tracking]
+tags: [logs, deploy, cloudflare, cf, container]
+relatedRules: [logs-001-error-filtering, logs-003-build-logs]
 ---
 
 ## Symptom
 
-- Deployment succeeded but app not working
-- Errors after new deploy
-- Need to correlate deploy with issues
-- App behaving differently than expected
+- Need to confirm a Cloudflare deploy actually restarted the container with the new image and env
+- Need to verify old vs new container shutdown/startup order during a rollout
 
 ## Root Cause
 
-1. Configuration issue in deploy
-2. Environment variable missing
-3. Migration failed
-4. Service not starting properly
-5. Health check failing
+1. Updating Worker bindings without triggering a container rollout leaves the old container running
+2. Missing verification of `started_at` and supervisor `RUNNING` state after deploy
 
 ## Diagnosis
 
-### Quick Check
-
 ```bash
-# Get recent deploy logs
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='deploy',
-  lines=100
-)
-```
+cd cloudflare/backend
 
-### Detailed Analysis
+# 1. Confirm Worker deployment version
+npx cf workers deployments list -m live --worker bot-fb-backend
 
-```bash
-# Check for errors
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='deploy',
-  filter='@level:error',
-  lines=200
-)
-
-# Check startup messages
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='deploy',
-  filter='Starting'
-)
+# 2. Confirm Container version, constraints (ENAM, tiers [1, 2]), and instance started_at
+npx cf containers applications get <BACKEND_APP_ID> -m live
+npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live
 ```
 
 ## Solution
 
-### Check Deployment Status
-
-```bash
-# List recent deployments
-mcp__railway__list-deployments(
-  workspacePath='/path/to/project',
-  json=true
-)
-```
-
-### Get Deploy Logs
-
-```bash
-# All deploy logs
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='deploy',
-  lines=200
-)
-
-# Specific deployment ID
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='deploy',
-  deploymentId='deployment-id'
-)
-```
-
-### Common Deploy Issues
-
-**Configuration Errors:**
-```bash
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='deploy',
-  filter='config AND error'
-)
-```
-
-**Environment Variables:**
-```bash
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='deploy',
-  filter='undefined OR missing'
-)
-```
-
-**Migration Issues:**
-```bash
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='deploy',
-  filter='migration'
-)
-```
-
-**Health Check:**
-```bash
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='deploy',
-  filter='health'
-)
-```
-
-### Deploy Log Patterns
-
-| Pattern | Issue |
-|---------|-------|
-| `SIGTERM` | Container restart |
-| `SIGKILL` | OOM or forced stop |
-| `Connection refused` | Service not ready |
-| `ECONNREFUSED` | Database not reachable |
-| `Migration failed` | Database migration issue |
-| `Artisan` | Laravel command issue |
-
-### Compare Deployments
-
-```bash
-# Get previous deployment
-mcp__railway__list-deployments(
-  workspacePath='/path/to/project',
-  limit=5,
-  json=true
-)
-
-# Compare logs between deployments
-# Use deploymentId parameter to get specific deployment logs
-```
+In `cf o11y telemetry query -m live` after a deploy, verify:
+1. Old container exited cleanly (`exit status 0`) before or during swap.
+2. New container emitted `boot: app_env=production ...` (`cloudflare/backend/entrypoint.sh`).
+3. All 6 supervisor programs entered `RUNNING`: `php-fpm`, `nginx`, `scheduler`, `queue-worker-llm`, `queue-worker-fast`, `reverb`.
+4. Zero `FATAL`, `SQLSTATE[08006]`, or `Permission denied` lines after boot.
 
 ## Verification
 
-```bash
-# Verify app is healthy
-curl https://api.botjao.com/health
-
-# Check logs show normal operation
-mcp__railway__get-logs(
-  workspacePath='/path/to/project',
-  logType='deploy',
-  filter='@level:info',
-  lines=50
-)
-```
+`started_at` is newer than deploy start, all 6 supervisor programs are `RUNNING`, and `/api/health` + `/api/health/realtime` return `200`.
 
 ## Prevention
 
-- Review deploy logs after each deployment
-- Set up deploy notifications
-- Use health checks
-- Test locally before deploy
-- Implement gradual rollout
+- Always deploy backend live with `npm run deploy:live` (`--containers-rollout immediate --durable-objects-code-update-mode immediate`) after owner approval
 
 ## Project-Specific Notes
 
 **BotFacebook Context:**
-- Deploy command: `php artisan migrate --force`
-- Health check: `/health` endpoint
-- Critical logs: migration, queue worker
-- Rollback: via Railway dashboard
+- Split `cf o11y` queries by container instance ID when diagnosing a rollout swap
