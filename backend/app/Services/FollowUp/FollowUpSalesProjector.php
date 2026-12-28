@@ -45,22 +45,25 @@ class FollowUpSalesProjector
             ->where('conversation_id', $roomId)
             ->where('created_at', $spanOperator, $boundary->format('Y-m-d H:i:s'));
 
-        $customerMessageCount = (clone $spanQuery)->where('sender', 'user')->count();
+        $spanMessages = (clone $spanQuery)->select('sender', 'content')->orderBy('id')->get();
+        [$paymentStep, $transferSummarySent, $sensitiveAccountData] = self::scanSpan($spanMessages);
 
-        [$paymentStep, $transferSummarySent, $sensitiveAccountData] = self::scanSpan(
-            (clone $spanQuery)->select('sender', 'content')->orderBy('id')->get()
-        );
+        // นับจากแถว span ที่อ่านมาแล้ว — ชุดเดียวกับ COUNT แยกเดิม ตัดได้ 1 คำสั่งต่อห้อง
+        $customerMessageCount = $spanMessages->filter(fn ($message) => $message->sender === 'user')->count();
 
-        $lastMessage = DB::table('messages')->where('conversation_id', $roomId)
-            ->orderByDesc('id')->first(['id', 'created_at']);
-        $lastUserMessage = DB::table('messages')->where('conversation_id', $roomId)
-            ->where('sender', 'user')->orderByDesc('id')->first(['id', 'created_at']);
+        $lastRow = DB::selectOne(<<<'SQL'
+            SELECT
+                (SELECT id FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1) AS last_message_id,
+                (SELECT created_at FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1) AS last_message_at,
+                (SELECT id FROM messages WHERE conversation_id = ? AND sender = ? ORDER BY id DESC LIMIT 1) AS last_user_message_id,
+                (SELECT created_at FROM messages WHERE conversation_id = ? AND sender = ? ORDER BY id DESC LIMIT 1) AS last_user_at
+        SQL, [$roomId, $roomId, $roomId, 'user', $roomId, 'user']);
 
         $row = [
-            'last_message_id' => $lastMessage->id ?? null,
-            'last_message_at' => $lastMessage->created_at ?? null,
-            'last_user_message_id' => $lastUserMessage->id ?? null,
-            'last_user_at' => $lastUserMessage->created_at ?? null,
+            'last_message_id' => $lastRow?->last_message_id,
+            'last_message_at' => $lastRow?->last_message_at,
+            'last_user_message_id' => $lastRow?->last_user_message_id,
+            'last_user_at' => $lastRow?->last_user_at,
             'latest_order_id' => $latestOrder->id ?? null,
             'sales_started_at' => $boundary->format('Y-m-d H:i:s'),
             'customer_message_count' => $customerMessageCount,
@@ -71,14 +74,13 @@ class FollowUpSalesProjector
             'projection_version' => self::PROJECTION_VERSION,
         ];
 
-        // upsert ผ่าน query builder เท่านั้น — ตารางใช้ PK = conversation_id (ไม่มีคอลัมน์ id)
-        // updateOrCreate ของโมเดลจะยิง UPDATE ... WHERE id = null แล้วอัปเดตไม่เข้าแถวใด
-        $exists = DB::table('follow_up_sales_signals')->where('conversation_id', $roomId)->exists();
-        if ($exists) {
-            DB::table('follow_up_sales_signals')->where('conversation_id', $roomId)->update($row);
-        } else {
-            DB::table('follow_up_sales_signals')->insert($row + ['conversation_id' => $roomId]);
-        }
+        // upsert คำสั่งเดียว (INSERT ... ON CONFLICT (conversation_id) DO UPDATE) — แทน
+        // exists + update/insert เดิม ตัดได้อีก 1 คำสั่งต่อห้อง; คอลัมน์ที่เขียนตอนชน
+        // เท่ากับ payload ทั้งหมดยกเว้นคอลัมน์ conflict เหมือนทาง update เดิม
+        DB::table('follow_up_sales_signals')->upsert(
+            $row + ['conversation_id' => $roomId],
+            ['conversation_id']
+        );
 
         return FollowUpSalesSignal::query()->where('conversation_id', $roomId)->first();
     }

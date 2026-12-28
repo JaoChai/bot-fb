@@ -47,7 +47,7 @@ class ProjectorQueryBudgetTest extends TestCase
             'external_customer_id' => 'QB1',
         ]);
         $this->addMessage($room->id, 'user', '2026-11-15 08:55:00', 'สนใจสินค้าครับ');
-        $this->addMessage($room->id, 'bot', '2026-11-15 09:00:00', 'รบกวนรอประเมินสักครู่ครับ');
+        $this->addMessage($room->id, 'bot', '2026-11-15 09:00:00', '[แจ้งเตือน Support] ทีมงานรับเรื่องไว้แล้ว รบกวนรอสักครู่นะครับ');
         $this->addMessage($room->id, 'user', '2026-11-15 08:59:00', 'ประเมินราคาให้หน่อยครับ');
 
         DB::enableQueryLog();

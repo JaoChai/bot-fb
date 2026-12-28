@@ -57,8 +57,10 @@ class ProcessCustomerFollowUps implements ShouldQueue
     /** ครั้งเดียว — รอบถัดไปในอีก 15 นาทีเป็นคนกู้เอง ไม่ใช่ retry ของ queue */
     public int $tries = 1;
 
-    /** เพดานแข็ง 120 วินาที — 151 ห้อง × 8 statements วัดจริงไว้ไม่กินเวลา */
-    public int $timeout = 120;
+    /** เพดานแข็ง 240 วิ — 5 คำสั่งต่อห้องแบบรอทีละคำสั่ง เมื่อ container อยู่ห่างฐานข้ามทวีป
+     *  (region ENAM) RTT ~70-80 มิลลิวินาทีต่อคำสั่ง คูณจำนวนห้องที่มีข้อความใน 30 วัน;
+     *  ต้องต่ำกว่า DB_QUEUE_RETRY_AFTER (360 วิ) และสแกนถัดไปห่างกัน 15 นาทีจึงไม่ซ้อนกัน */
+    public int $timeout = 240;
 
     /** ห้องเงียบสูงสุดต่อบอทต่อสแกน (step B) */
     private const MAX_ELIGIBLE_ROOMS = 100;
