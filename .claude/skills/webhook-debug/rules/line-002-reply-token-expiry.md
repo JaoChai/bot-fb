@@ -31,24 +31,12 @@ LINE reply tokens expire after **30 seconds**. If processing takes longer:
 # - "ProcessLINEWebhook" and "ProcessAggregatedMessages" (DONE timings)
 # Note: "LINE reply token expired, falling back to push" (LINEService.php) is Log::info and
 # "LINE replyWithFallback: used push (no reply token)" is Log::debug — filtered out on live (LOG_LEVEL=warning).
-# On live, check worker DONE durations above or measure `processed_at - created_at` in Neon SQL below.
+# On live, use the worker DONE timings above (and Sentry for API errors) to spot replies approaching the 30s token limit.
 ```
 
 ### Detailed Analysis
 
-```sql
--- Check message processing times
-SELECT
-    id,
-    created_at,
-    processed_at,
-    EXTRACT(EPOCH FROM (processed_at - created_at)) as processing_seconds
-FROM messages
-WHERE platform = 'line'
-    AND processed_at IS NOT NULL
-ORDER BY created_at DESC
-LIMIT 20;
-```
+The `messages` table does not store `processed_at` or `platform`; measure live webhook and AI processing latency directly from `ProcessLINEWebhook` and `ProcessAggregatedMessages` worker `DONE` durations in Cloudflare Observability (`cf o11y telemetry query -m live`).
 
 ## Solution
 
