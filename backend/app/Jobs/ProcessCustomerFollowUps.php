@@ -18,6 +18,7 @@ use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -59,7 +60,7 @@ class ProcessCustomerFollowUps implements ShouldQueue
 
     /** เพดานแข็ง 240 วิ — 5 คำสั่งต่อห้องแบบรอทีละคำสั่ง เมื่อ container อยู่ห่างฐานข้ามทวีป
      *  (region ENAM) RTT ~70-80 มิลลิวินาทีต่อคำสั่ง คูณจำนวนห้องที่มีข้อความใน 30 วัน;
-     *  ต้องต่ำกว่า DB_QUEUE_RETRY_AFTER (360 วิ) และสแกนถัดไปห่างกัน 15 นาทีจึงไม่ซ้อนกัน */
+     *  ต้องต่ำกว่า DB_QUEUE_RETRY_AFTER (360 วิ) และต่ำกว่า TTL ล็อกกันสแกนซ้อน (300 วิ) */
     public int $timeout = 240;
 
     /** ห้องเงียบสูงสุดต่อบอทต่อสแกน (step B) */
@@ -97,6 +98,22 @@ class ProcessCustomerFollowUps implements ShouldQueue
         // คิว low = มีแค่ queue-worker-fast รับ (queue-worker-llm ไม่ฟัง) — สแกน
         // ยาว ~1-4 นาทีต่อรอบจึงไม่มีทางไปบล็อก worker ที่รับงานตอบแชทคิว llm
         $this->onQueue('low');
+    }
+
+    /** ล็อกขณะทำงานจริง — withoutOverlapping(5) ของ schedule ปลดล็อกตั้งแต่ dispatch
+     *  จึงไม่ครอบงานเก่าในคิวที่ serialize ไว้ก่อน deploy และไม่รู้ว่า worker ทำเสร็จหรือยัง;
+     *  middleware นี้ถูกเรียกจาก class ปัจจุบันตอน worker รัน จึงครอบทุก payload เก่า-ใหม่
+     *  dontRelease(): งานซ้ำถูกลบ ไม่ปล่อยกลับคิว ไม่นับ failed
+     *  expireAfter 300 วิ: ล็อกค้างจาก worker ที่โดน SIGKILL หมดอายุเอง — มากกว่า
+     *  $timeout 240 (ครอบการทำงานยาวสุด) แต่น้อยกว่า DB_QUEUE_RETRY_AFTER 360
+     *  และรอบถัดไปอีก 15 นาทีจึงทำงานได้ตามปกติ */
+    public function middleware(): array
+    {
+        return [
+            (new WithoutOverlapping('customer-follow-up-scan'))
+                ->dontRelease()
+                ->expireAfter(300),
+        ];
     }
 
     public function handle(FollowUpReservationService $reservations, FollowUpTelegramService $telegram): void

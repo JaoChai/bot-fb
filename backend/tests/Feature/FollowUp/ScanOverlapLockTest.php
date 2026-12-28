@@ -10,6 +10,7 @@ use App\Models\FlowPlugin;
 use App\Models\User;
 use App\Services\FollowUp\FollowUpReservationService;
 use App\Services\FollowUp\FollowUpSalesProjector;
+use App\Services\FollowUp\FollowUpTelegramService;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
@@ -47,6 +48,9 @@ class ScanOverlapLockTest extends TestCase
         // เหมือน production (CACHE_STORE=file) ทั้งสอง worker เห็นดิสก์เดียวกัน
         config(['cache.default' => 'file', 'queue.default' => 'database']);
         $this->seedScannableBot();
+
+        // เคลียร์ล็อกค้างจากเทสต์ก่อนหน้า (file store ไม่โดน RefreshDatabase)
+        Cache::store('file')->forget('file-store-lock:'.$this->lockKey());
     }
 
     #[Test]
@@ -68,7 +72,7 @@ class ScanOverlapLockTest extends TestCase
         $lock->release();
 
         // งานซ้ำถูกลบ (ไม่ปล่อยกลับคิว) ไม่นับ failed และไม่มีผลข้างเคียงใหม่
-        $this->assertSame(0, DB::table('jobs')->count(), 'งานซ้ำต้องถูกลบ ไม่ปล่อยกลับคิว (dontRelease)');
+        $this->assertSame(0, DB::table('jobs')->where('queue', 'low')->count(), 'งานซ้ำต้องถูกลบ ไม่ปล่อยกลับคิว (dontRelease)');
         $this->assertSame(0, DB::table('failed_jobs')->count(), 'งานที่ถูกข้ามต้องไม่นับ failed');
         $this->assertSame(1, DB::table('follow_up_sales_signals')->count(), 'สแกนรอบสองต้องไม่เขียนแถวเพิ่ม');
         $this->assertSame(
@@ -108,18 +112,13 @@ class ScanOverlapLockTest extends TestCase
         );
 
         // โยน exception → ล็อกยังต้องถูกปลด (finally) และงานนับ failed ตาม tries=1
-        $this->dispatch(new class extends ProcessCustomerFollowUps
-        {
-            public function handle(): void
-            {
-                throw new \RuntimeException('probe');
-            }
-        });
+        // (subclass ตั้งชื่อ — payload คิว serialize ไม่ได้กับ anonymous class)
+        dispatch(new ThrowingScanJob);
         $this->artisan('queue:work', ['connection' => 'database', '--queue' => 'low', '--once' => true]);
 
         $this->assertSame(1, DB::table('failed_jobs')->count(), 'job ที่โยน exception ต้องนับ failed');
         $this->assertTrue(
-            Cache::lock($this->lockKey(), 5)->get(),
+            Cache::lock($this->lockKeyFor(new ThrowingScanJob), 5)->get(),
             'สแกนโยน exception แล้วล็อกต้องถูกปลดด้วย (finally)'
         );
     }
@@ -257,5 +256,14 @@ class ScanOverlapLockTest extends TestCase
     private function at(string $localBangkok): CarbonImmutable
     {
         return CarbonImmutable::parse($localBangkok, 'Asia/Bangkok')->startOfSecond();
+    }
+}
+
+/** ใช้ทดสอบเส้นทาง exception — ชื่อคลาสต้องระบุ (payload คิว serialize ไม่ได้กับ anonymous class) */
+class ThrowingScanJob extends ProcessCustomerFollowUps
+{
+    public function handle(FollowUpReservationService $reservations, FollowUpTelegramService $telegram): void
+    {
+        throw new \RuntimeException('probe');
     }
 }
