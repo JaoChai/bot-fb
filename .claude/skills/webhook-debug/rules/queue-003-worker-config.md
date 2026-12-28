@@ -72,13 +72,18 @@ stopwaitsecs=3600
 ```
 
 2. **Production Supervisord (`cloudflare/backend/supervisord.conf.tpl`)**
-```bash
-# Procfile
-web: php artisan serve --host=0.0.0.0 --port=$PORT
-worker: php artisan queue:work --sleep=3 --tries=3 --max-jobs=1000
+```ini
+[program:queue-worker-llm]
+command=php /var/www/html/artisan queue:work --queue=llm,webhooks,default --sleep=3 --tries=3 --backoff=5 --max-jobs=1000 --max-time=3600 --timeout=160
+user=www-data
+environment=HOME="/tmp"
+numprocs=1
 
-# Or use single process with horizon
-web: php artisan horizon
+[program:queue-worker-fast]
+command=php /var/www/html/artisan queue:work --queue=webhooks,default,low --sleep=3 --tries=3 --backoff=5 --max-jobs=1000 --max-time=3600 --timeout=160
+user=www-data
+environment=HOME="/tmp"
+numprocs=1
 ```
 
 3. **Restart Workers After Deploy**

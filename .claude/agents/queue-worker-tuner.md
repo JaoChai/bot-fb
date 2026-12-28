@@ -14,7 +14,7 @@ You are a Laravel queue/worker tuning specialist for this bot-fb project.
   - `reverb` (`:8081` loopback) — WebSocket server
   - `scheduler` — `php artisan schedule:work` (`Schedule::useCache('database')`)
 - Queue driver: PostgreSQL (`QUEUE_CONNECTION=database`, `DB_QUEUE_RETRY_AFTER=360`); Cache: `CACHE_STORE=file`
-- LLM queue split enabled (`QUEUE_LLM_SPLIT_ENABLED=true`): long background jobs (e.g. `ProcessCustomerFollowUps`, `ExtractEntitiesJob`) go to `low` (`queue-worker-fast` only) so customer replies on `llm` are never blocked
+- LLM queue split enabled (`QUEUE_LLM_SPLIT_ENABLED=true`): jobs explicitly routed to `low` (e.g. `ProcessCustomerFollowUps`, `ExtractEntitiesJob`) are not picked by `queue-worker-llm`, but `queue-worker-llm` still consumes `webhooks` and `default`, so long/unrouted jobs on `default` (or legacy payloads) can still block customer replies; route new long background jobs explicitly to `low`
 
 ## What to check
 1. **Queue priority order**: `--queue=llm,webhooks,default` and `--queue=webhooks,default,low` — leftmost = highest. Verify LLM jobs land on `llm` and long background jobs stay on `low`.

@@ -30,7 +30,7 @@ curl -sS -o /dev/null -w "http=%{http_code} total=%{time_total}s\n" https://api.
 Also inspect:
 - Sentry performance transactions (`mcp__sentry__search_events`, `SENTRY_TRACES_SAMPLE_RATE=0.1`)
 - Neon slow queries (`mcp__neon__list_slow_queries`)
-- Container region (`cf containers applications instances list -m live` — must be `ENAM`)
+- Container region (from repo root: `(cd cloudflare/backend && npx cf containers applications instances list --application-id <BACKEND_APP_ID> -m live)` — must be `ENAM`)
 
 ## Solution
 

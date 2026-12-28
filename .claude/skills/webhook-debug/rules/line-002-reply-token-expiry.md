@@ -31,12 +31,12 @@ LINE reply tokens expire after **30 seconds**. If processing takes longer:
 # - "ProcessLINEWebhook" and "ProcessAggregatedMessages" (DONE timings)
 # Note: "LINE reply token expired, falling back to push" (LINEService.php) is Log::info and
 # "LINE replyWithFallback: used push (no reply token)" is Log::debug — filtered out on live (LOG_LEVEL=warning).
-# On live, use the worker DONE timings above (and Sentry for API errors) to spot replies approaching the 30s token limit.
+# Note: worker DONE durations measure per-job runtime only — they exclude queue wait and dispatch delays (e.g. ProcessLINEWebhook -> ProcessAggregatedMessages). Combine them with webhook HTTP timestamps in cf o11y (and Sentry errors) before comparing against the 30s token limit.
 ```
 
 ### Detailed Analysis
 
-The `messages` table does not store `processed_at` or `platform`; measure live webhook and AI processing latency directly from `ProcessLINEWebhook` and `ProcessAggregatedMessages` worker `DONE` durations in Cloudflare Observability (`cf o11y telemetry query -m live`).
+The `messages` table does not store `processed_at` or `platform`. Worker `DONE` durations in Cloudflare Observability (`cf o11y telemetry query -m live`) measure **per-job execution time only** and exclude queue wait and inter-job dispatch delays (such as `ProcessLINEWebhook` dispatching `ProcessAggregatedMessages` with delay). To compare end-to-end latency against the 30-second LINE reply token window, combine the incoming webhook HTTP timestamp (`POST /index.php`) with worker job start/`DONE` timestamps in `cf o11y` (and check Sentry for LINE API errors).
 
 ## Solution
 

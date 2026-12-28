@@ -116,6 +116,6 @@ Full deploy, rollback, and secret procedures live in [cloudflare/README.md](clou
 
 - **Do not remove `CUSTOMER_FOLLOW_UP_ADMIN_WEB_URL`:** Required in `cloudflare/backend/cloudflare.config.ts`; omitting it silently blocks follow-up scans with `admin_url_missing` (`backend/app/Services/FollowUp/FollowUpCapabilities.php`).
 - **Job timeout < `DB_QUEUE_RETRY_AFTER` (360s):** Every queued job's `$timeout` must stay below `360s` (`QueueRetryAfterTest`) to prevent duplicate reservation. `ProcessCustomerFollowUps` uses `$timeout = 240` with a `300s` `WithoutOverlapping` lock.
-- **Keep long jobs off `queue-worker-llm`:** Route long-running jobs (e.g. `ProcessCustomerFollowUps` on `low`) exclusively to `queue-worker-fast` so customer replies on `llm` are never blocked.
+- **Keep long jobs on `low`:** Jobs dispatched to `low` (e.g. `ProcessCustomerFollowUps`, `ExtractEntitiesJob`) are not picked by `queue-worker-llm`, but `queue-worker-llm` still consumes `webhooks` and `default` (`--queue=llm,webhooks,default`), so unrouted or legacy jobs on `default` can still block customer replies. Always assign new long-running jobs explicitly to `low`.
 - **Real production supervisor config:** Edit/inspect `cloudflare/backend/supervisord.conf.tpl` for live worker settings, not legacy `backend/Dockerfile`.
 - **More references:** [docs/gotchas.md](docs/gotchas.md), [docs/debugging.md](docs/debugging.md), [docs/testing.md](docs/testing.md), [cloudflare/README.md](cloudflare/README.md).
