@@ -52,6 +52,7 @@ class BotResource extends JsonResource
 
             // Auto account delivery setting
             'auto_delivery_enabled' => $this->auto_delivery_enabled ?? false,
+            'auto_send_mode' => $this->auto_send_mode ?? 'off',
 
             // Stats
             'total_conversations' => $this->total_conversations ?? 0,

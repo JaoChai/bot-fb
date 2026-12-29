@@ -45,4 +45,19 @@ return [
     // แล้วใช้เป็นแหล่งความจริงของจำนวนสินค้าแทนการอ่านประโยคด้วย regex
     // ปิดไว้ก่อน เปิดพร้อมกับที่อัปเดตพรอมต์ flow 24 (ดู Task 11)
     'order_payload_enabled' => (bool) env('ORDER_PAYLOAD_ENABLED', false),
+
+    // ส่งของแทนคนเมื่อผ่านด่านตายตัว + Decisions API (สวิตช์ตัวเดียวคือ bots.auto_send_mode — off|shadow|on)
+    // ห้ามเพิ่มสวิตช์แยกอีก (จุดแก้ 1 ของใบสั่ง build): ร้านปิด = ให้คนกดเสมอ, PAGE = ส่งเองได้เมื่อผ่านทุกด่าน
+    'auto_send' => [
+        'decisions_model' => env('ACCOUNT_DELIVERY_AUTO_SEND_MODEL', 'google/gemini-decision-2'),
+        'connect_timeout_seconds' => 3,
+        'timeout_seconds' => 8,
+        'min_match_score' => 0.85,
+        'max_risk_score' => 0.25,
+        'max_ambiguous_score' => 0.25,
+        // เพดานจำนวนบัญชีต่องานที่ส่งเองได้ (ต้องไม่เกิน split_from - 1 เพื่อให้จบใน 1 push)
+        'max_stock_qty' => 9,
+        // เพดานยอดเงินต่องานที่ส่งเองได้ (บาท) — เกินนี้ให้คนตรวจอีกชั้น
+        'max_amount' => 5000,
+    ],
 ];
