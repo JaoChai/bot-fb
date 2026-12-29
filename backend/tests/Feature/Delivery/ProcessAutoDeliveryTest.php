@@ -10,6 +10,7 @@ use App\Models\AccountDelivery;
 use App\Models\AccountDeliveryItem;
 use App\Models\Bot;
 use App\Models\Conversation;
+use App\Models\Message;
 use App\Models\SlipVerification;
 use App\Models\User;
 use App\Services\Delivery\AccountDeliveryService;
@@ -55,6 +56,17 @@ class ProcessAutoDeliveryTest extends TestCase
             'auto_send_mode' => 'on',
         ]);
         $this->conversation = Conversation::factory()->line()->create(['bot_id' => $this->bot->id]);
+
+        // บริบทแชทสำหรับด่าน Decision — ต้องมีข้อความผ่าน redactor ไม่ฉะนั้น
+        // DeliveryDecisionsService จะ fail-closed เป็น decision_unsafe_context (ถูกต้องตามออกแบบ)
+        Message::create([
+            'conversation_id' => $this->conversation->id, 'sender' => 'user', 'type' => 'text',
+            'content' => 'อยากได้บัญชี Nolimit 1 ชิ้นครับ',
+        ]);
+        Message::create([
+            'conversation_id' => $this->conversation->id, 'sender' => 'bot', 'type' => 'text',
+            'content' => 'ยอดรวม 1100 บาท ครับ',
+        ]);
     }
 
     /** งานที่ผ่านด่านตายตัวครบ: สลิป summary ผ่าน EasySlip + รายการจองครบ + ยอดตรง */
@@ -267,8 +279,15 @@ class ProcessAutoDeliveryTest extends TestCase
     public function test_decision_connection_failure_holds_without_retry_and_alerts_human(): void
     {
         Bus::fake();
+        // นับจำนวนครั้งที่พยายามยิง — connection exception ไม่ถูกบันทึกโดย Http fake
+        // จึงนับจากในคอลแบ็กเอง: ต้อง===1 (ไม่มี retry) เพื่อพิสูจน์เกณฑ์ข้อ 5
+        $attempts = 0;
         Http::fake([
-            'openrouter.ai/api/v1/decisions' => fn () => throw new ConnectionException('timed out'),
+            'openrouter.ai/api/v1/decisions' => function () use (&$attempts): never {
+                $attempts++;
+
+                throw new ConnectionException('timed out');
+            },
         ]);
         $delivery = $this->makeDelivery();
 
@@ -280,8 +299,7 @@ class ProcessAutoDeliveryTest extends TestCase
         $this->assertSame(AccountDelivery::DECISION_HOLD, $fresh->auto_send_decision);
         $this->assertSame('decision_connection', $fresh->auto_send_reason);
 
-        // เรียกไม่เกิน 1 ครั้ง (เกณฑ์ข้อ 5) — ไม่มี retry
-        Http::assertSentCount(1);
+        $this->assertSame(1, $attempts, 'ต้องเรียก Decisions API ไม่เกิน 1 ครั้ง (ไม่มี retry)');
         Bus::assertDispatchedTimes(SendDeliveryCard::class, 1);
     }
 

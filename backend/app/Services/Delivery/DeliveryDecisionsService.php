@@ -43,6 +43,28 @@ class DeliveryDecisionsService
 
     public const REASON_AMBIGUOUS = 'decision_ambiguous';
 
+    /**
+     * ป้ายเหตุผลภาษาไทยสั้น ๆ บนการ์ด Telegram (จุดแก้ 6 ของใบสั่ง: ห้ามแสดงรหัสเหตุผล)
+     * — ตารางเดียวกับที่เทสต์และ ProcessAutoDelivery ใช้ร่วมกัน
+     */
+    private const LABELS = [
+        self::REASON_OK => '',
+        self::REASON_NOT_CONFIGURED => 'ยังไม่พร้อมตรวจอัตโนมัติ — ให้คนกดส่ง',
+        self::REASON_UNSAFE_CONTEXT => 'แชทมีข้อมูลอ่อนไหว — ให้คนเช็คก่อนส่ง',
+        self::REASON_CONNECTION => 'ระบบตรวจอัตโนมัติเชื่อมต่อไม่ได้ — ให้คนกดส่ง',
+        self::REASON_HTTP_ERROR => 'ระบบตรวจอัตโนมัติตอบสนองผิดพลาด — ให้คนกดส่ง',
+        self::REASON_INVALID_RESPONSE => 'ระบบตรวจอัตโนมัติตอบกลับไม่ถูกต้อง — ให้คนกดส่ง',
+        self::REASON_LOW_MATCH => 'ระบบไม่มั่นใจว่าออเดอร์ตรงกับแชท — ให้คนเช็คก่อนส่ง',
+        self::REASON_RISK_FLAG => 'พบบทสนทนาที่น่าสงสัย — ให้คนเช็คก่อนส่ง',
+        self::REASON_AMBIGUOUS => 'มีหลายออเดอร์สับสนกัน — ให้คนเช็คก่อนส่ง',
+    ];
+
+    /** ป้ายภาษาไทยของเหตุผลใด ๆ — เหตุผลที่ไม่รู้จักได้ป้ายกลาง (ไม่รักรหัส) */
+    public static function labelFor(string $reason): string
+    {
+        return self::LABELS[$reason] ?? 'ระบบไม่มั่นใจ — ให้คนเช็คก่อนส่ง';
+    }
+
     private const QUESTION_MATCH = 'order_matches_chat';
 
     private const QUESTION_RISK = 'has_anomaly_or_hold_signal';
