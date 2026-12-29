@@ -746,9 +746,15 @@ class SlipVerificationService
         // โหมดนั้น ProcessAutoDelivery → SendDeliveryCard เป็นผู้ยิงการ์ดรีวิวใบเดียว
         // พร้อมเหตุผลและปุ่ม dv/dx คำว่า "ส่งของให้แล้ว ไม่ต้องทำอะไร" จึงขัดแย้ง
         // ส่วน off/shadow คงข้อความเดิมทุกประการ (เกณฑ์ข้อ 1–2)
+        //
+        // จุดแก้ 1 ของใบสั่งแก้ 1: ต้องเช็กให้ครบทั้งสามด่าน — เจ้าของปิด "ส่งของอัตโนมัติ"
+        // จากหน้าเว็บได้โดย mode ยังเป็น on (หรือปิดทั้งระบบจาก env) งานจะไม่ได้สร้างและ
+        // ไม่มีการ์ดจากฝั่งส่งของ การปิดการ์ดเงียบจึงจะกลายเป็นออเดอร์หายเงียบ
         $suppressLlm = $result->orderSource === 'llm'
             && ! $result->itemsUnreliable
-            && (string) ($bot->auto_send_mode ?? 'off') === 'on';
+            && (string) ($bot->auto_send_mode ?? 'off') === 'on'
+            && (bool) $bot->auto_delivery_enabled
+            && (bool) config('delivery.enabled');
 
         // รายการเชื่อไม่ได้ = ระบบไม่ได้ส่งของให้ ต้องแจ้งเสมอ ไม่งั้นออเดอร์ค้างเงียบ
         // (log ไม่ช่วย — LOG_LEVEL บน prod กลืน warning ทิ้ง) และไม่ได้สร้าง AccountDelivery

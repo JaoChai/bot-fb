@@ -9,12 +9,17 @@ use App\Models\Conversation;
 use App\Models\Message;
 use App\Models\SlipVerification;
 use App\Models\User;
+use App\Services\Delivery\AccountDeliveryService;
 use App\Services\Delivery\DeliveryDecisionsService;
+use App\Services\Delivery\StockPoolService;
+use App\Services\LINEService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Mockery\MockInterface;
+use Tests\Support\InteractsWithStockPool;
 use Tests\TestCase;
 
 /**
@@ -23,6 +28,7 @@ use Tests\TestCase;
  */
 class DeliveryDecisionsServiceTest extends TestCase
 {
+    use InteractsWithStockPool;
     use RefreshDatabase;
 
     private Bot $bot;
@@ -139,6 +145,55 @@ class DeliveryDecisionsServiceTest extends TestCase
         $this->assertStringContainsString('1100', $body);
         $this->assertStringContainsString('C: อยากได้บัญชี Nolimit 1 ชิ้นครับ', $body);
         $this->assertStringContainsString('B: ยอดรวม 1100 บาท ครับ', $body);
+    }
+
+    public function test_payload_strips_stock_numbers_from_delivery_history_messages(): void
+    {
+        // จุดแก้ 2 ของใบสั่ง: recordConversationMessage เก็บ "✅ ส่งบัญชี ... แล้ว (#เลข)"
+        // ลงประวัติแชท — ลูกค้าที่เคยซื้อจะมีบรรทัดนี้ใน recent_conversation
+        // เลขสต็อกไม่มีประโยชน์ต่อโมเดลและผิดเกณฑ์ข้อ 8 เดิม จึงต้องถูกตัดออกเฉพาะ payload
+        $this->setUpStockPool();
+        $this->seedAvailable(10, 'NLMP', 'uid10|pass10|mail|2fa');
+        app(StockPoolService::class)->reserveOne('NLMP', '1');
+
+        $slip = SlipVerification::create([
+            'bot_id' => $this->bot->id, 'conversation_id' => $this->conversation->id,
+            'trans_ref' => 'TXN-'.Str::random(8), 'amount' => 1100,
+            'status' => 'passed', 'order_source' => 'summary',
+        ]);
+        $delivery = AccountDelivery::create([
+            'bot_id' => $this->bot->id, 'conversation_id' => $this->conversation->id,
+            'slip_verification_id' => $slip->id, 'status' => AccountDelivery::STATUS_RESERVED,
+            'amount' => 1100,
+        ]);
+        $delivery->items()->create([
+            'product_name' => 'Nolimit ส่วนตัว', 'stock_code' => 'NLMP',
+            'kind' => AccountDeliveryItem::KIND_STOCK, 'qty' => 1,
+            'stock_item_id' => 10, 'status' => AccountDeliveryItem::ST_RESERVED,
+        ]);
+
+        // รัน deliver() จริงเพื่อให้ข้อความในแชทมาจาก recordConversationMessage เอง
+        $this->mock(LINEService::class, function (MockInterface $mock) {
+            $mock->shouldReceive('generateRetryKey')->andReturn('rk');
+            $mock->shouldReceive('replyWithFallback')->once()->andReturn(['method' => 'push', 'success' => true]);
+        });
+        app(AccountDeliveryService::class)->deliver($delivery, 'บูม');
+
+        // ข้อความในแชทต้องเก็บเลขไว้ (ห้ามแก้ข้อความในแชท) — ที่ตัดมีแต่ฝั่ง payload
+        $msg = $this->conversation->messages()->latest('id')->first();
+        $this->assertStringContainsString('(#10)', (string) $msg->content);
+
+        $this->fakeApproving();
+        $result = $this->evaluate($delivery->fresh()->load('items', 'slipVerification', 'conversation'));
+        $this->assertTrue($result['approved']);
+
+        // อ่าน payload จริง: เลขสต็อกหลุดออกไปไม่ได้ แต่ชื่อสินค้าต้องยังอยู่
+        Http::assertSentCount(1);
+        [$request] = Http::recorded()[0];
+        $body = json_encode($request->data(), JSON_UNESCAPED_UNICODE);
+        $this->assertStringContainsString('Nolimit ส่วนตัว', $body);
+        $this->assertStringNotContainsString('#10', $body);
+        $this->assertStringNotContainsString('(#', $body);
     }
 
     // ── เกณฑ์คะแนน (veto-only) ─────────────────────────────────────────────

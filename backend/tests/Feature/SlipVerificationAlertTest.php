@@ -364,7 +364,10 @@ class SlipVerificationAlertTest extends TestCase
     public function test_notify_if_auto_reconstructed_skips_llm_card_when_auto_send_mode_on(): void
     {
         [$bot, $conversation] = $this->seedBotWithTelegramPlugin();
-        $bot->update(['auto_send_mode' => 'on']);
+        // เปิดครบทั้งสามด่าน: mode on + auto_delivery_enabled + delivery.enabled —
+        // งาน llm จะได้การ์ดจาก ProcessAutoDelivery แทน จึงปิดการ์ดเงียบได้ (จุดแก้ 3)
+        $bot->update(['auto_send_mode' => 'on', 'auto_delivery_enabled' => true]);
+        config(['delivery.enabled' => true]);
         Http::fake(['api.telegram.org/*' => Http::response(['ok' => true])]);
 
         $result = new SlipVerificationResult(
@@ -428,6 +431,44 @@ class SlipVerificationAlertTest extends TestCase
 
         // รายการเชื่อไม่ได้ = ไม่ได้สร้าง AccountDelivery เลย → ไม่มีการ์ดจาก Pipeline
         // → การ์ดเงียบนี้คือการแจ้งเตือนเพียงทางเดียว ต้องยังออกเสมอ (จุดแก้ 3)
+        Http::assertSent(fn ($request) => str_contains($request->url(), 'sendMessage'));
+    }
+
+    public function test_notify_if_auto_reconstructed_keeps_llm_card_when_auto_delivery_disabled(): void
+    {
+        [$bot, $conversation] = $this->seedBotWithTelegramPlugin();
+        // จุดแก้ 1 ของใบสั่ง: เจ้าของปิด "ส่งของอัตโนมัติ" จากหน้าเว็บได้โดย mode ยังเป็น on —
+        // createFromPayment คืนงานไม่สร้าง จึงไม่มีการ์ดจากฝั่งส่งของ การ์ดเดิมต้องยังออก
+        $bot->update(['auto_send_mode' => 'on', 'auto_delivery_enabled' => false]);
+        config(['delivery.enabled' => true]);
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true])]);
+
+        $result = new SlipVerificationResult(
+            isSlip: true, passed: true, amount: 1100.0, transRef: 'TR-LLM-5',
+            orderSource: 'llm',
+        );
+
+        app(SlipVerificationService::class)->notifyIfAutoReconstructed($bot, $conversation, $result);
+
+        Http::assertSent(fn ($request) => str_contains($request->url(), 'sendMessage'));
+    }
+
+    public function test_notify_if_auto_reconstructed_keeps_llm_card_when_delivery_globally_disabled(): void
+    {
+        [$bot, $conversation] = $this->seedBotWithTelegramPlugin();
+        // จุดแก้ 1: ปิดระบบส่งของทั้งระบบ (ACCOUNT_DELIVERY_ENABLED=false) —
+        // ไม่มีงานส่งของเกิดขึ้นเลย การ์ดเงียบของ llm คือการแจ้งเพียงทางเดียว
+        $bot->update(['auto_send_mode' => 'on', 'auto_delivery_enabled' => true]);
+        config(['delivery.enabled' => false]);
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true])]);
+
+        $result = new SlipVerificationResult(
+            isSlip: true, passed: true, amount: 1100.0, transRef: 'TR-LLM-6',
+            orderSource: 'llm',
+        );
+
+        app(SlipVerificationService::class)->notifyIfAutoReconstructed($bot, $conversation, $result);
+
         Http::assertSent(fn ($request) => str_contains($request->url(), 'sendMessage'));
     }
 

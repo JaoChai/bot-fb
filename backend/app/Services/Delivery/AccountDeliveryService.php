@@ -432,7 +432,11 @@ class AccountDeliveryService
         }
 
         $lines = [
-            "🚚 <b>พร้อมส่งสินค้า</b> · งาน #{$delivery->id}",
+            // จุดแก้ 4 ของใบสั่ง: delivering/delivery_unknown = ของอาจถึงลูกค้าแล้ว
+            // หัวการ์ดห้ามบอก "พร้อมส่งสินค้า" (ชวนให้ส่งซ้ำ) — สถานะอื่นคงเดิมทุกตัวอักษร
+            in_array($delivery->status, [AccountDelivery::STATUS_DELIVERING, AccountDelivery::STATUS_DELIVERY_UNKNOWN], true)
+                ? "🚚 <b>ยังไม่ยืนยันว่าส่งถึงลูกค้าหรือยัง</b> · งาน #{$delivery->id}"
+                : "🚚 <b>พร้อมส่งสินค้า</b> · งาน #{$delivery->id}",
             "👤 <b>{$customer}</b> · แชท #{$conv?->id}",
             "💵 ยอด <code>{$amount}</code> บาท",
         ];

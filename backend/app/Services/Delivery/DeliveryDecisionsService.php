@@ -180,7 +180,14 @@ class DeliveryDecisionsService
             }
         }
 
-        return $lines;
+        // จุดแก้ 2 ของใบสั่ง: ตัดเลขสต็อกออกเฉพาะ payload — ข้อความจาก
+        // recordConversationMessage ("✅ ส่งบัญชี ... แล้ว (#เลข)") เข้าสู่ประวัติแชทของ
+        // ลูกค้าที่เคยซื้อ เลขไม่มีประโยชน์ต่อโมเดลและผิดเกณฑ์ข้อ 8 เดิม
+        // ห้ามแก้ข้อความในแชทเองและห้ามแก้ FollowUpRedactor (ระบบตามลูกค้าใช้ร่วม)
+        return array_map(
+            fn (string $line): string => preg_replace('/\(#\d+\)/u', '', $line) ?? $line,
+            $lines,
+        );
     }
 
     /**

@@ -153,4 +153,59 @@ class AccountDeliverySendCardTest extends TestCase
                 && ($request['reply_markup'] ?? null) === null;
         });
     }
+
+    public function test_delivering_card_header_does_not_say_ready_to_send(): void
+    {
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true])]);
+        $delivery = $this->makeDelivery();
+        $delivery->update(['status' => AccountDelivery::STATUS_DELIVERING]);
+
+        app(AccountDeliveryService::class)->sendCard($delivery->fresh()->load('items', 'conversation'));
+
+        // จุดแก้ 4 ของใบสั่ง: ของอาจกำลังถึง/ถึงลูกค้าแล้ว — หัวการ์ดห้ามชวนกดส่งซ้ำ
+        Http::assertSent(function ($request) {
+            $text = $request['text'] ?? '';
+
+            return str_contains($request->url(), 'sendMessage')
+                && ! str_contains($text, 'พร้อมส่งสินค้า')
+                && str_contains($text, 'ยังไม่ยืนยันว่าส่งถึงลูกค้าหรือยัง');
+        });
+    }
+
+    public function test_unknown_card_header_does_not_say_ready_to_send(): void
+    {
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true])]);
+        $delivery = $this->makeDelivery();
+        $delivery->update(['status' => AccountDelivery::STATUS_DELIVERY_UNKNOWN]);
+
+        app(AccountDeliveryService::class)->sendCard($delivery->fresh()->load('items', 'conversation'));
+
+        // จุดแก้ 4 ของใบสั่ง: ผลกำกวม — หัวการ์ดห้ามบอก "พร้อมส่งสินค้า"
+        Http::assertSent(function ($request) {
+            $text = $request['text'] ?? '';
+
+            return str_contains($request->url(), 'sendMessage')
+                && ! str_contains($text, 'พร้อมส่งสินค้า')
+                && str_contains($text, 'ยังไม่ยืนยันว่าส่งถึงลูกค้าหรือยัง');
+        });
+    }
+
+    public function test_reserved_card_text_is_byte_identical_guard(): void
+    {
+        $delivery = $this->makeDelivery();
+        $delivery->items()->create([
+            'product_name' => 'Nolimit ส่วนตัว', 'kind' => AccountDeliveryItem::KIND_STOCK,
+            'qty' => 1, 'status' => AccountDeliveryItem::ST_RESERVED, 'stock_item_id' => 4501,
+        ]);
+        $delivery = $delivery->fresh()->load('items', 'conversation');
+
+        // เกณฑ์ข้อ 3 ของใบสั่งแก้ 1: การ์ดสถานะ reserved ต้องไม่เปลี่ยนแม้แต่ตัวอักษรเดียว
+        // ข้อความด้านล่างคือสลับจากโค้ดก่อนแก้ — ถ้าใครเปลี่ยนหัว/รูปแบบการ์ดใบนี้เทสต์จะล้ม
+        $expected = "🚚 <b>พร้อมส่งสินค้า</b> · งาน #{$delivery->id}\n"
+            ."👤 <b>แชท #{$delivery->conversation_id}</b> · แชท #{$delivery->conversation_id}\n"
+            ."💵 ยอด <code>1,100</code> บาท\n"
+            .'<blockquote>📦 Nolimit ส่วนตัว — จองแล้ว (#4501)</blockquote>';
+
+        $this->assertSame($expected, app(AccountDeliveryService::class)->cardTextForTesting($delivery));
+    }
 }

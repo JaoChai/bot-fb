@@ -236,10 +236,12 @@ class ProcessAutoDeliveryTest extends TestCase
         $this->assertNull($fresh->auto_send_scores); // ยังไม่ได้ยิง = ไม่มีคะแนน
 
         // โหมด	on → การ์ดพร้อมเหตุผลภาษาไทยสั้น ๆ (ห้ามแสดงรหัสเหตุผล) — จุดแก้ 6
+        // จุดแก้ 3 ของใบสั่งแก้ 1: ข้อความต้องสะกดถูก ("เดา" ไม่ใช่ "เดอ")
         Bus::assertDispatchedTimes(SendDeliveryCard::class, 1);
         Bus::assertDispatched(SendDeliveryCard::class, function (SendDeliveryCard $job): bool {
             return str_contains($job->prefix, 'ยังไม่ส่งอัตโนมัติ')
-                && str_contains($job->prefix, 'ระบบเดออเดอร์จากแชท')
+                && str_contains($job->prefix, 'ระบบเดาออเดอร์จากแชท')
+                && ! str_contains($job->prefix, 'เดออเดอร์')
                 && ! str_contains($job->prefix, 'order_source_llm');
         });
     }
@@ -351,8 +353,11 @@ class ProcessAutoDeliveryTest extends TestCase
         $this->assertSame('deliver_unknown', $fresh->auto_send_reason);
 
         // การ์ดเตือนเช็คแชท (ไม่มีปุ่ม — sendCard วาง keyboard=null ให้สถานะนี้) + ไม่เรียก cancel()
+        // จุดแก้ 3 ของใบสั่งแก้ 1: ภาษาต้องอ่านง่าย ("ไม่แน่ใจว่าของถึงลูกค้าหรือยัง")
         Bus::assertDispatchedTimes(SendDeliveryCard::class, 1);
-        Bus::assertDispatched(SendDeliveryCard::class, fn (SendDeliveryCard $job): bool => str_contains($job->prefix, 'ผลกำกวม'));
+        Bus::assertDispatched(SendDeliveryCard::class, fn (SendDeliveryCard $job): bool => str_contains($job->prefix, 'ไม่แน่ใจว่าของถึงลูกค้า')
+            && ! str_contains($job->prefix, 'ผลกำกวม')
+            && ! str_contains($job->prefix, 'คืนเข้า stock'));
     }
 
     public function test_already_handled_delivery_skips_silently_without_duplicate_card(): void
@@ -421,8 +426,10 @@ class ProcessAutoDeliveryTest extends TestCase
         $fresh = $delivery->fresh();
         $this->assertSame(AccountDelivery::DECISION_AUTO_UNKNOWN, $fresh->auto_send_decision);
         $this->assertSame('job_died_unknown', $fresh->auto_send_reason);
-        // ผลกำกวม → เตือนเช็คแชท ห้ามส่งซ้ำ ( Prefix กำกวม → sendCard ไม่มีปุ่ม)
-        Bus::assertDispatched(SendDeliveryCard::class, fn (SendDeliveryCard $job): bool => str_contains($job->prefix, 'ผลกำกวม'));
+        // ผลกำกวม → เตือนเช็คแชท ห้ามส่งซ้ำ (Prefix เตือน → sendCard ไม่มีปุ่ม)
+        // จุดแก้ 3 ของใบสั่งแก้ 1: ภาษาต้องอ่านง่าย
+        Bus::assertDispatched(SendDeliveryCard::class, fn (SendDeliveryCard $job): bool => str_contains($job->prefix, 'ไม่แน่ใจว่าของถึงลูกค้า')
+            && ! str_contains($job->prefix, 'ผลกำกวม'));
     }
 
     // ── dispatch ไม่สำเร็จ: ถอยไป SendDeliveryCard ทันที (จุดแก้ 2) ──────────────
