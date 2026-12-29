@@ -224,6 +224,20 @@ class AutoDeliveryEligibilityTest extends TestCase
         $this->assertSame('manual_item', $this->evaluate($delivery)['reason']);
     }
 
+    public function test_holds_when_item_kind_is_not_stock_or_support_link(): void
+    {
+        // QA ข้อ 4: ด่านตายตัวต้องรับเฉพาะชนิด stock และ support_link — ชนิดอื่น
+        // (ข้อมูลผิดรูป) ต้องหยุดให้คนตรวจ ไม่ใช่ผ่านไปด้วย เพราะไม่รู้จักวิธีส่ง
+        $delivery = $this->makeDelivery([
+            ['kind' => 'mystery_kind'],
+        ]);
+
+        $result = $this->evaluate($delivery);
+
+        $this->assertFalse($result['eligible']);
+        $this->assertSame('unknown_item_kind', $result['reason']);
+    }
+
     // ── G4: เพดานจำนวนบัญชี ────────────────────────────────────────────────
 
     public function test_holds_when_stock_qty_reaches_split_from_or_exceeds_auto_cap(): void
@@ -318,7 +332,7 @@ class AutoDeliveryEligibilityTest extends TestCase
         $reasons = [
             'manual_confirmed', 'slip_not_passed', 'order_source_confirm', 'order_source_llm',
             'order_source_unknown', 'duplicate_30m', 'no_items', 'shortage', 'unmapped',
-            'qty_capped', 'items_not_reserved', 'manual_item', 'over_auto_qty_cap',
+            'qty_capped', 'items_not_reserved', 'manual_item', 'unknown_item_kind', 'over_auto_qty_cap',
             'amount_invalid', 'over_auto_amount_cap', 'closed_hours', 'non_line_channel',
             'handover_active',
         ];

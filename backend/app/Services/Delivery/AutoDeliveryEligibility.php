@@ -41,6 +41,8 @@ class AutoDeliveryEligibility
 
     public const REASON_MANUAL_ITEM = 'manual_item';
 
+    public const REASON_UNKNOWN_ITEM_KIND = 'unknown_item_kind';
+
     public const REASON_OVER_AUTO_QTY_CAP = 'over_auto_qty_cap';
 
     public const REASON_AMOUNT_INVALID = 'amount_invalid';
@@ -71,6 +73,7 @@ class AutoDeliveryEligibility
         self::REASON_QTY_CAPPED => 'มีรายการถูกตัดจำนวน — ให้คนเช็คก่อนส่ง',
         self::REASON_ITEMS_NOT_RESERVED => 'รายการบางชิ้นยังไม่จองสำเร็จ — ให้คนเช็คก่อนส่ง',
         self::REASON_MANUAL_ITEM => 'มีรายการที่ต้องส่งเองในแชท — ให้คนกดส่ง',
+        self::REASON_UNKNOWN_ITEM_KIND => 'มีชนิดรายการที่ไม่รู้จัก — ให้คนเช็คก่อนส่ง',
         self::REASON_OVER_AUTO_QTY_CAP => 'จำนวนบัญชีเกินเพดานส่งเอง (9 บัญชี) — ให้คนกดส่ง',
         self::REASON_AMOUNT_INVALID => 'ยอดเงินไม่ตรงหรือผิดปกติ — ให้คนเช็คก่อนส่ง',
         self::REASON_OVER_AUTO_AMOUNT_CAP => 'ยอดเงินเกินเพดานส่งเอง (5,000 บาท) — ให้คนกดส่ง',
@@ -149,6 +152,11 @@ class AutoDeliveryEligibility
             }
             if ($item->kind === AccountDeliveryItem::KIND_MANUAL) {
                 return self::REASON_MANUAL_ITEM;
+            }
+            // จุดแก้ 3 ของใบสั่งแก้ 2: ด่านตายตัวรับเฉพาะชนิดที่รู้จักวิธีส่ง (stock/support_link)
+            // ชนิดอื่น (ข้อมูลผิดรูป) ต้องหยุดให้คนตรวจ ไม่ใช่ปล่อยผ่านเพราะไม่รู้วิธีส่ง
+            if (! in_array($item->kind, [AccountDeliveryItem::KIND_STOCK, AccountDeliveryItem::KIND_SUPPORT_LINK], true)) {
+                return self::REASON_UNKNOWN_ITEM_KIND;
             }
         }
 

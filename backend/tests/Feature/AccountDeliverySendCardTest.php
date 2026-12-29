@@ -208,4 +208,22 @@ class AccountDeliverySendCardTest extends TestCase
 
         $this->assertSame($expected, app(AccountDeliveryService::class)->cardTextForTesting($delivery));
     }
+
+    public function test_delivered_card_header_does_not_say_ready_to_send(): void
+    {
+        // จุดแก้ 2 ของใบสั่งแก้ 2: งานที่ส่งสำเร็จแล้ว (ระบบส่งเอง) หัวการ์ดห้าม
+        // บอก "พร้อมส่งสินค้า" (ชวนให้กดส่งซ้ำ) — เฉพาะสถานะนี้ที่เปลี่ยน หัวอื่นคงเดิม
+        $delivery = $this->makeDelivery();
+        $delivery->items()->create([
+            'product_name' => 'Nolimit ส่วนตัว', 'kind' => AccountDeliveryItem::KIND_STOCK,
+            'qty' => 1, 'status' => AccountDeliveryItem::ST_DELIVERED, 'stock_item_id' => 4501,
+        ]);
+        $delivery->update(['status' => AccountDelivery::STATUS_DELIVERED, 'confirmed_by' => 'Auto']);
+        $delivery = $delivery->fresh()->load('items', 'conversation');
+
+        $text = app(AccountDeliveryService::class)->cardTextForTesting($delivery);
+
+        $this->assertStringNotContainsString('พร้อมส่งสินค้า', $text);
+        $this->assertStringContainsString('ส่งแล้ว', $text);
+    }
 }

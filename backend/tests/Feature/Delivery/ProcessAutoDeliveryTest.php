@@ -10,6 +10,8 @@ use App\Models\AccountDelivery;
 use App\Models\AccountDeliveryItem;
 use App\Models\Bot;
 use App\Models\Conversation;
+use App\Models\Flow;
+use App\Models\FlowPlugin;
 use App\Models\Message;
 use App\Models\SlipVerification;
 use App\Models\User;
@@ -430,6 +432,141 @@ class ProcessAutoDeliveryTest extends TestCase
         // จุดแก้ 3 ของใบสั่งแก้ 1: ภาษาต้องอ่านง่าย
         Bus::assertDispatched(SendDeliveryCard::class, fn (SendDeliveryCard $job): bool => str_contains($job->prefix, 'ไม่แน่ใจว่าของถึงลูกค้า')
             && ! str_contains($job->prefix, 'ผลกำกวม'));
+    }
+
+    // ── QA รอบ 1 ข้อ 2: บันทึกผลล้ม การ์ดต้องไม่หาย + ห้ามเขียนทับงานที่คนส่ง ──────
+
+    public function test_failed_still_dispatches_card_when_audit_update_fails(): void
+    {
+        // QA ข้อ 2: การเขียน audit ล้ม (ฐานพัง) ต้องไม่กลืนการสั่งการ์ด — คนต้องได้การ์ดเสมอ
+        Bus::fake();
+        $delivery = $this->makeDelivery();
+
+        // จำลองฐานพังเฉพาะการเขียนผลตัดสิน: ยิง Model::updating ให้โยน (การอ่านยังปกติ)
+        // สลับ event dispatcher ชั่วคราวแล้วคืนค่าเดิมใน finally เพื่อไม่ให้รั่วไปเทสต์อื่น
+        $original = AccountDelivery::getEventDispatcher();
+        $dispatcher = new \Illuminate\Events\Dispatcher($this->app);
+        AccountDelivery::setEventDispatcher($dispatcher);
+        $dispatcher->listen('eloquent.updating: '.AccountDelivery::class, function (): void {
+            throw new \RuntimeException('audit write failed');
+        });
+
+        try {
+            (new ProcessAutoDelivery($delivery->id))->failed(new \RuntimeException('worker died'));
+        } catch (\Throwable $e) {
+            // โค้ดเดิม (bdfd7ba3): exception จากการเขียน audit ภาษากลับมาที่ผู้เรียก
+            // และการ์ดไม่เคยถูกสั่ง — จับไว้เพื่อให้เทสต์ล้มแบบอ่านง่าย ไม่ใช่ error
+            $this->fail("การเขียน audit ล้มแล้วการ์ดหาย: {$e->getMessage()}");
+        } finally {
+            AccountDelivery::setEventDispatcher($original);
+        }
+
+        // การสั่งการ์ดต้องถึงกระนั้น (เทสต์นี้ล้มบน bdfd7ba3 เพราะ exception กลืนการสั่งการ์ด)
+        Bus::assertDispatchedTimes(SendDeliveryCard::class, 1);
+    }
+
+    public function test_failed_does_not_overwrite_human_sent_job(): void
+    {
+        // QA ข้อ 5: งานที่คนส่งเอง (confirmed_by ไม่ใช่ Auto) ห้ามถูกบันทึกว่าระบบส่งเอง
+        // และห้ามออกการ์ด "ส่งของอัตโนมัติแล้ว" ซ้ำ
+        Bus::fake();
+        $delivery = $this->makeDelivery();
+        $delivery->update([
+            'status' => AccountDelivery::STATUS_DELIVERED,
+            'confirmed_by' => 'Staff',
+            'delivered_at' => now(),
+        ]);
+
+        (new ProcessAutoDelivery($delivery->id))->failed(new \RuntimeException('worker died after human send'));
+
+        $fresh = $delivery->fresh();
+        $this->assertNull($fresh->auto_send_decision, 'งานที่คนส่งห้ามถูกเขียนทับเป็น auto_sent');
+        Bus::assertNotDispatched(SendDeliveryCard::class);
+    }
+
+    public function test_failed_marks_auto_sent_only_when_system_sent_it(): void
+    {
+        // ตัวควบคุม: ระบบส่งเองจริง (confirmed_by = Auto) → ยังต้องบันทึก + การ์ดใบเดียว
+        Bus::fake();
+        $delivery = $this->makeDelivery();
+        $delivery->update([
+            'status' => AccountDelivery::STATUS_DELIVERED,
+            'confirmed_by' => 'Auto',
+            'delivered_at' => now(),
+        ]);
+
+        (new ProcessAutoDelivery($delivery->id))->failed(new \RuntimeException('worker died mid-push'));
+
+        $fresh = $delivery->fresh();
+        $this->assertSame(AccountDelivery::DECISION_AUTO_SENT, $fresh->auto_send_decision);
+        Bus::assertDispatchedTimes(SendDeliveryCard::class, 1);
+    }
+
+    // ── QA รอบ 1: ตาข่ายสุดท้าย — คิวล่มทั้งเส้นทาง ยังได้การ์ดจาก delivery:remind ───
+
+    public function test_queue_down_on_both_paths_still_gets_full_card_from_delivery_remind(): void
+    {
+        // QA ข้อ 1 (ไม่แก้เส้นทาง เพราะเป็นพฤติกรรมเดิมใน main): งานโหมด on ที่
+        // ProcessAutoDelivery ตายและคิวล่มทั้งสองเส้นทาง ( Process + fallback) งาน
+        // จะค้าง reserved ไม่มีการ์ด — รอบถัดไป delivery:remind ต้องส่งการ์ดเต็ม
+        // พร้อมปุ่มตามให้ได้จริง
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true, 'result' => ['message_id' => 111]])]);
+
+        $user = User::factory()->owner()->create();
+        $bot = Bot::factory()->create([
+            'user_id' => $user->id, 'channel_type' => 'line',
+            'auto_delivery_enabled' => true, 'auto_send_mode' => 'on',
+        ]);
+        $bot->user->getOrCreateSettings()->update(['quiet_hours_enabled' => false]);
+        $flow = Flow::factory()->create(['bot_id' => $bot->id]);
+        $bot->update(['default_flow_id' => $flow->id]);
+        FlowPlugin::create([
+            'flow_id' => $flow->id, 'type' => 'telegram', 'name' => 'แจ้งออเดอร์',
+            'enabled' => true, 'trigger_condition' => 'always',
+            'config' => ['access_token' => 'TOK', 'chat_id' => '999'],
+        ]);
+        $conv = Conversation::factory()->line()->create(['bot_id' => $bot->id]);
+        $slip = SlipVerification::create([
+            'bot_id' => $bot->id, 'conversation_id' => $conv->id,
+            'trans_ref' => 'TXN-REMIN-1', 'amount' => 1100,
+            'status' => 'passed', 'order_source' => 'summary',
+        ]);
+        $delivery = AccountDelivery::create([
+            'bot_id' => $bot->id, 'conversation_id' => $conv->id,
+            'slip_verification_id' => $slip->id, 'status' => AccountDelivery::STATUS_RESERVED,
+            'amount' => 1100,
+        ]);
+        $delivery->items()->create([
+            'product_name' => 'Nolimit ส่วนตัว', 'kind' => AccountDeliveryItem::KIND_STOCK,
+            'qty' => 1, 'status' => AccountDeliveryItem::ST_RESERVED, 'stock_item_id' => 4501,
+        ]);
+        $delivery->forceFill(['created_at' => now()->subHours(2)])->save();
+
+        // คิวล่มทั้งสองเส้นทาง: ProcessAutoDelivery::dispatchSafely พังตอนส่ง
+        // ProcessAutoDelivery และถอยไป SendDeliveryCard ที่พังตาม → การ์ดไม่ออก
+        $calls = [];
+        $dispatcher = Mockery::mock(Dispatcher::class);
+        $dispatcher->shouldReceive('dispatch')->andReturnUsing(function (object $job) use (&$calls): null {
+            $calls[] = $job::class;
+            throw new \RuntimeException('queue down');
+        });
+        $this->app->instance(Dispatcher::class, $dispatcher);
+
+        (new ProcessAutoDelivery($delivery->id))->handle(
+            app(AccountDeliveryService::class),
+            app(AutoDeliveryEligibility::class),
+            app(DeliveryDecisionsService::class),
+        );
+
+        // ทั้งสองเส้นทางพัง → ไม่มีการ์ดออกเลย (ยืนยันสถานการณ์ที่ใบสั่งระบุ)
+        Http::assertNothingSent();
+
+        // ตาข่ายสุดท้าย: รอบถัดไป delivery:remind ต้องส่งการ์ดเต็มพร้อมปุ่มได้จริง
+        $this->artisan('delivery:remind')->assertSuccessful();
+
+        Http::assertSent(fn ($r) => str_contains($r->url(), 'sendMessage')
+            && str_contains($r['text'] ?? '', 'พร้อมส่งสินค้า'));
+        $this->assertNotNull($delivery->fresh()->last_reminded_at);
     }
 
     // ── dispatch ไม่สำเร็จ: ถอยไป SendDeliveryCard ทันที (จุดแก้ 2) ──────────────

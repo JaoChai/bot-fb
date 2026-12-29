@@ -145,7 +145,7 @@ class ProcessAutoDelivery implements ShouldQueue
         $status = $fresh->status;
 
         if (in_array($status, [AccountDelivery::STATUS_DELIVERING, AccountDelivery::STATUS_DELIVERY_UNKNOWN], true)) {
-            $fresh->update([
+            $this->recordAudit($fresh, [
                 'auto_send_decision' => AccountDelivery::DECISION_AUTO_UNKNOWN,
                 'auto_send_reason' => 'job_died_unknown',
             ]);
@@ -155,8 +155,12 @@ class ProcessAutoDelivery implements ShouldQueue
         }
 
         if ($status === AccountDelivery::STATUS_DELIVERED) {
-            // ส่งสำเร็จแล้วแต่จ็อบตายเป็นก่อนบันทึกผล — ลูกค้าได้ของแล้ว การ์ดแจ้งส่งเอง
-            $fresh->update([
+            // ส่งสำเร็จแล้วแต่จ็อบตายเป็นก่อนบันทึกผล — เฉพาะระบบส่งเอง (Auto) เท่านั้น
+            // ที่บันทึกผล+ การ์ดแจ้งส่งเอง งานที่คนส่งเองห้ามเขียนทับและห้ามออกการ์ดซ้ำ
+            if ($fresh->confirmed_by !== 'Auto') {
+                return;
+            }
+            $this->recordAudit($fresh, [
                 'auto_send_decision' => AccountDelivery::DECISION_AUTO_SENT,
                 'auto_send_reason' => 'ok',
             ]);
@@ -171,7 +175,7 @@ class ProcessAutoDelivery implements ShouldQueue
 
         // ยัง reserved/reserving/failed — การ์ดรีวิวปกติ (มีปุ่ม) บันทึก hold ถ้ายังไม่บันทึก
         if ($fresh->auto_send_decision === null) {
-            $fresh->update([
+            $this->recordAudit($fresh, [
                 'auto_send_decision' => AccountDelivery::DECISION_HOLD,
                 'auto_send_reason' => 'job_died',
             ]);
@@ -189,7 +193,7 @@ class ProcessAutoDelivery implements ShouldQueue
         $status = $fresh?->status;
 
         if ($status === AccountDelivery::STATUS_RESERVED) {
-            $fresh?->update([
+            $this->recordAudit($fresh, [
                 'auto_send_decision' => AccountDelivery::DECISION_AUTO_FAILED,
                 'auto_send_reason' => 'deliver_failed',
             ]);
@@ -199,8 +203,12 @@ class ProcessAutoDelivery implements ShouldQueue
         }
 
         if ($status === AccountDelivery::STATUS_DELIVERED) {
-            // deliver สำเร็จแต่บันทึกผลพัง — ลูกค้าได้ของแล้ว การ์ดแจ้งส่งเอง
-            $fresh?->update([
+            // deliver สำเร็จแต่บันทึกผลพัง — เฉพาะระบบส่งเอง (Auto) เท่านั้นที่บันทึกผล+ การ์ด
+            // งานที่คนส่งเองห้ามเขียนทับและห้ามออกการ์ดซ้ำ
+            if ($fresh?->confirmed_by !== 'Auto') {
+                return;
+            }
+            $this->recordAudit($fresh, [
                 'auto_send_decision' => AccountDelivery::DECISION_AUTO_SENT,
                 'auto_send_reason' => 'ok',
             ]);
@@ -209,12 +217,31 @@ class ProcessAutoDelivery implements ShouldQueue
             return;
         }
 
-        // delivering / delivery_unknown / อื่น ๆ — ผลกำกวม: ห้ามกลับ reserved ห้ามคืน stock
-        $fresh?->update([
+        // delivering / delivery_unknown / อื่น ๆ — ผลกำกวม: ห้ามกลับ reserved ห้ามคืนสต็อก
+        $this->recordAudit($fresh, [
             'auto_send_decision' => AccountDelivery::DECISION_AUTO_UNKNOWN,
             'auto_send_reason' => 'deliver_unknown',
         ]);
         SendDeliveryCard::dispatchSafely($deliveryId, self::PREFIX_UNKNOWN);
+    }
+
+    /**
+     * จุดแก้ 1 ของใบสั่งแก้ 2: การเขียนผลตัดสิน (audit) ล้มต้องไม่กลืนการสั่งการ์ด
+     * — คนต้องได้การ์ดเสมอ จึงจับ exception ไว้และบันทึก log แทนการให้พังลามออกนอกเมธอด
+     */
+    private function recordAudit(?AccountDelivery $delivery, array $attributes): void
+    {
+        if ($delivery === null) {
+            return;
+        }
+
+        try {
+            $delivery->update($attributes);
+        } catch (\Throwable $e) {
+            Log::error('Delivery: auto-send audit write failed — card still dispatched', [
+                'delivery_id' => $delivery->getKey(), 'error' => $e->getMessage(),
+            ]);
+        }
     }
 
     /**
