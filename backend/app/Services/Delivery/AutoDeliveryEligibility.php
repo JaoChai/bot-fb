@@ -27,6 +27,8 @@ class AutoDeliveryEligibility
 
     public const REASON_ORDER_SOURCE_UNKNOWN = 'order_source_unknown';
 
+    public const REASON_SLIP_TOO_OLD = 'slip_too_old';
+
     public const REASON_DUPLICATE_30M = 'duplicate_30m';
 
     public const REASON_NO_ITEMS = 'no_items';
@@ -66,6 +68,7 @@ class AutoDeliveryEligibility
         self::REASON_ORDER_SOURCE_CONFIRM => 'ยอดมาจากข้อความที่ลูกค้ายืนยันเอง — ให้คนกดส่ง',
         self::REASON_ORDER_SOURCE_LLM => 'ระบบเดาออเดอร์จากแชท — ให้คนเช็คก่อนส่ง',
         self::REASON_ORDER_SOURCE_UNKNOWN => 'ไม่พบว่ายอดนี้สั่งสินค้าอะไร — ให้คนเช็คก่อนส่ง',
+        self::REASON_SLIP_TOO_OLD => 'งานค้างนาน — เช็คแชทว่าส่งไปแล้วหรือยัง ให้คนกดส่งแทน',
         self::REASON_DUPLICATE_30M => 'มียอดเดียวกันใน 30 นาที — เช็คว่าเงินก้อนเดิมหรือซื้อซ้ำ',
         self::REASON_NO_ITEMS => 'ไม่มีรายการสินค้า — ให้คนเช็คก่อนส่ง',
         self::REASON_SHORTAGE => 'ของบางชิ้นหมด — ให้คนส่งเองส่วนที่เหลือ',
@@ -121,6 +124,18 @@ class AutoDeliveryEligibility
         }
         if ($slip->order_source !== 'summary') {
             return self::REASON_ORDER_SOURCE_UNKNOWN;
+        }
+
+        // G1b — งานต้องไม่ค้างคิวนาน: นับจากเวลาที่สลิปผ่าน (created_at ของแถวสลิป) ถึงตอนตัดสิน
+        // เกินเพดาน = คนอาจส่งของในแชทไปแล้วโดยไม่ได้กดปุ่ม → ให้คนเช็ค/กดแทน (ไม่ส่งเอง)
+        // ห้ามวัดจาก created_at ของแถวงานส่งของ (แถวอาจเพิ่งสร้างเมื่อคิวฟื้น) และไม่มีเวลาสลิป
+        // = ให้คนกดเช่นกัน (ตัดสินความสดไม่ได้). ไม่เช็กอายุซ้ำหลัง decision — decision มีเวลาจำกัด 8 วิ
+        if ($slip->created_at === null) {
+            return self::REASON_SLIP_TOO_OLD;
+        }
+        $maxAgeMinutes = (float) config('delivery.auto_send.max_age_minutes', 15);
+        if ($maxAgeMinutes > 0 && $slip->created_at->diffInSeconds(now()) / 60 > $maxAgeMinutes) {
+            return self::REASON_SLIP_TOO_OLD;
         }
 
         // G2 — ยอดซ้ำในหน้าต่าง 30 นาที (ผู้เรียกคิดจากเงื่อนไขเดียวกับ recentDuplicateDelivery)

@@ -11,6 +11,7 @@ use App\Models\SlipVerification;
 use App\Models\User;
 use App\Services\Delivery\AutoDeliveryEligibility;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -43,6 +44,13 @@ class AutoDeliveryEligibilityTest extends TestCase
             'status' => 'passed',
             'order_source' => 'summary',
         ]);
+    }
+
+    protected function tearDown(): void
+    {
+        Carbon::setTestNow();
+
+        parent::tearDown();
     }
 
     /**
@@ -161,6 +169,56 @@ class AutoDeliveryEligibilityTest extends TestCase
         $this->slip->update(['order_source' => null]);
 
         $this->assertSame('order_source_unknown', $this->evaluate($this->makeDelivery())['reason']);
+    }
+
+    // ── G1b: อายุงาน — งานค้างคิวนานต้องไม่ส่งเอง (ใบสั่งแก้ 3) ─────────────────
+    // นับจากเวลาที่สลิปผ่าน (created_at ของแถวสลิป) ถึงตอนตัดสิน เกินเพดาน = คน
+    // อาจส่งของในแชทไปแล้วโดยไม่ได้กดปุ่ม → ให้คนเช็ค/กดแทน ห้ามวัดจากแถวงานส่งของ
+
+    public function test_holds_when_slip_is_older_than_the_age_cap(): void
+    {
+        // สลิปผ่านมากว่า 20 นาที → เกินเพดาน 15 นาที → ให้คนกดแทน
+        $this->slip->forceFill(['created_at' => now()->subMinutes(20)])->save();
+
+        $result = $this->evaluate($this->makeDelivery());
+
+        $this->assertFalse($result['eligible']);
+        $this->assertSame('slip_too_old', $result['reason']);
+    }
+
+    public function test_passes_when_slip_age_is_within_the_age_cap(): void
+    {
+        // สลิปผ่านเมื่อ 10 นาที → ไม่เกินเพดาน → ผ่านด่าน (ตัวควบคุม)
+        $this->slip->forceFill(['created_at' => now()->subMinutes(10)])->save();
+
+        $this->assertTrue($this->evaluate($this->makeDelivery())['eligible']);
+    }
+
+    public function test_age_boundary_exactly_at_cap_passes_and_one_second_over_holds(): void
+    {
+        $now = Carbon::parse('2026-12-29 12:00:00');
+        Carbon::setTestNow($now);
+
+        $delivery = $this->makeDelivery(); // 1 สลิป = 1 งาน (unique) — สร้างครั้งเดียวแล้วเลื่อนเวลาสลิป
+
+        // เกินพอดี 15 นาที = ไม่เกินเพดาน → ผ่านด่าน
+        $this->slip->forceFill(['created_at' => $now->copy()->subMinutes(15)])->save();
+        $this->assertTrue($this->evaluate($delivery->fresh()->load('slipVerification'))['eligible']);
+
+        // 15 นาที + 1 วินาที = เกินเพดาน → ให้คน
+        $this->slip->forceFill(['created_at' => $now->copy()->subMinutes(15)->subSecond()])->save();
+        $this->assertSame('slip_too_old', $this->evaluate($delivery->fresh()->load('slipVerification'))['reason']);
+    }
+
+    public function test_holds_when_slip_has_no_created_at(): void
+    {
+        // ไม่มีเวลาของสลิป → ตัดสินความสดไม่ได้ → ให้คนกดแทน (fail-safe)
+        $this->slip->forceFill(['created_at' => null])->save();
+
+        $result = $this->evaluate($this->makeDelivery());
+
+        $this->assertFalse($result['eligible']);
+        $this->assertSame('slip_too_old', $result['reason']);
     }
 
     // ── G2: ยอดซ้ำ 30 นาที ──────────────────────────────────────────────────
@@ -331,7 +389,7 @@ class AutoDeliveryEligibilityTest extends TestCase
     {
         $reasons = [
             'manual_confirmed', 'slip_not_passed', 'order_source_confirm', 'order_source_llm',
-            'order_source_unknown', 'duplicate_30m', 'no_items', 'shortage', 'unmapped',
+            'order_source_unknown', 'slip_too_old', 'duplicate_30m', 'no_items', 'shortage', 'unmapped',
             'qty_capped', 'items_not_reserved', 'manual_item', 'unknown_item_kind', 'over_auto_qty_cap',
             'amount_invalid', 'over_auto_amount_cap', 'closed_hours', 'non_line_channel',
             'handover_active',

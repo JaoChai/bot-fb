@@ -248,6 +248,100 @@ class ProcessAutoDeliveryTest extends TestCase
         });
     }
 
+    // ── ด่านอายุงาน: งานค้างคิวนานต้องไม่ส่งเอง (ใบสั่งแก้ 3) ───────────────────
+    // นับจากเวลาที่สลิปผ่าน (ไม่ใช่แถวงานส่งของ) — คนอาจส่งของในแชทไปแล้วโดยไม่ได้กดปุ่ม
+
+    public function test_old_slip_holds_without_calling_decisions_or_line_and_dispatches_card(): void
+    {
+        Bus::fake();
+        Http::fake(); // จับทุกการยิง — ด่านอายุงานไม่ผ่านต้องไม่มีการยิงเลย (ไม่เรียก decision)
+        // สลิปผ่านมากว่า 20 นาที → เกินเพดาน 15 นาที
+        $delivery = $this->makeDelivery();
+        $delivery->slipVerification->forceFill(['created_at' => now()->subMinutes(20)])->save();
+        $delivery = $delivery->fresh()->load('slipVerification');
+
+        $this->mockService(); // deliver ต้องไม่ถูกเรียก (ไม่เรียก LINE)
+
+        $this->runJob($delivery);
+
+        Http::assertNothingSent(); // ด่านอายุงานไม่ผ่าน = ไม่เรียก decision
+        $fresh = $delivery->fresh();
+        $this->assertSame(AccountDelivery::STATUS_RESERVED, $fresh->status); // ไม่ได้ส่งเอง
+        $this->assertSame(AccountDelivery::DECISION_HOLD, $fresh->auto_send_decision);
+        $this->assertSame('slip_too_old', $fresh->auto_send_reason);
+
+        // การ์ดปุ่มหนึ่งใบ (สถานะยัง reserved → sendCard ใส่ปุ่มตามเดิม) + ป้ายเหตุผลไทย
+        Bus::assertDispatchedTimes(SendDeliveryCard::class, 1);
+        Bus::assertDispatched(SendDeliveryCard::class, fn (SendDeliveryCard $job): bool => str_contains($job->prefix, 'ยังไม่ส่งอัตโนมัติ')
+            && str_contains($job->prefix, 'งานค้างนาน')
+            && ! str_contains($job->prefix, 'slip_too_old'));
+    }
+
+    public function test_old_slip_with_fresh_delivery_row_still_holds(): void
+    {
+        Bus::fake();
+        Http::fake();
+        // สลิปผ่านมากว่า 20 นาที แต่แถวงานส่งของเพิ่งถูกสร้าง (คิวค้างก่อน ReserveAccountStock
+        // แล้วฟื้น) → อายุต้องวัดจากเวลาสลิป ไม่ใช่ created_at ของแถวงาน
+        $delivery = $this->makeDelivery();
+        $delivery->slipVerification->forceFill(['created_at' => now()->subMinutes(20)])->save();
+        $delivery->forceFill(['created_at' => now()])->save(); // แถวงานเพิ่งสร้าง
+        $delivery = $delivery->fresh()->load('slipVerification');
+
+        $this->mockService();
+
+        $this->runJob($delivery);
+
+        Http::assertNothingSent();
+        $fresh = $delivery->fresh();
+        $this->assertSame('slip_too_old', $fresh->auto_send_reason); // วัดจากเวลาสลิป ไม่ใช่แถวงาน
+        $this->assertSame(AccountDelivery::DECISION_HOLD, $fresh->auto_send_decision);
+        Bus::assertDispatchedTimes(SendDeliveryCard::class, 1);
+    }
+
+    public function test_off_mode_old_slip_gets_normal_card_without_audit(): void
+    {
+        Bus::fake();
+        Http::fake();
+        // โหมด off: ด่านอายุงานไม่ถูกประเมินเลย (กลับพฤติกรรมเดิมก่อนมีด่าน) — การ์ดปุ่มปกติ
+        $this->bot->update(['auto_send_mode' => 'off']);
+        $delivery = $this->makeDelivery();
+        $delivery->slipVerification->forceFill(['created_at' => now()->subMinutes(20)])->save();
+        $delivery = $delivery->fresh()->load('slipVerification');
+
+        $this->mockService();
+
+        $this->runJob($delivery);
+
+        Http::assertNothingSent();
+        $fresh = $delivery->fresh();
+        $this->assertNull($fresh->auto_send_decision); // off = ไม่มี audit (เกณฑ์ข้อ 4)
+        Bus::assertDispatchedTimes(SendDeliveryCard::class, 1);
+        Bus::assertDispatched(SendDeliveryCard::class, fn (SendDeliveryCard $job): bool => $job->prefix === ''); // การ์ดเหมือนเดิม
+    }
+
+    public function test_shadow_mode_old_slip_records_reason_but_card_stays_plain(): void
+    {
+        Bus::fake();
+        Http::fake(); // ด่านอายุงานไม่ผ่าน → ต้องไม่มีการยิง
+        $this->bot->update(['auto_send_mode' => 'shadow']);
+        $delivery = $this->makeDelivery();
+        $delivery->slipVerification->forceFill(['created_at' => now()->subMinutes(20)])->save();
+        $delivery = $delivery->fresh()->load('slipVerification');
+
+        $this->mockService();
+
+        $this->runJob($delivery);
+
+        $fresh = $delivery->fresh();
+        $this->assertSame(AccountDelivery::DECISION_HOLD, $fresh->auto_send_decision); // shadow บันทึกเหตุผลใหม่ได้
+        $this->assertSame('slip_too_old', $fresh->auto_send_reason);
+        Http::assertNothingSent();
+
+        // ข้อความการ์ดเหมือนเดิมทุกประการ (ไม่ชี้นำคนกด — ไม่แสดงป้ายเหตุผล) — เกณฑ์ข้อ 4
+        Bus::assertDispatched(SendDeliveryCard::class, fn (SendDeliveryCard $job): bool => $job->prefix === '');
+    }
+
     // ── ด่าน Decision ไม่ผ่าน/ล่ม/ช้า: ไม่ส่ง + การ์ด + ไม่เกิน 1 ยิง ─────────────
 
     public function test_decision_rejection_holds_and_dispatches_card_with_reason(): void
@@ -591,5 +685,81 @@ class ProcessAutoDeliveryTest extends TestCase
 
         // ยิง ProcessAutoDelivery พัง → ถอยไป SendDeliveryCard ทันที (คนได้การ์ดเสมอ)
         $this->assertSame([ProcessAutoDelivery::class, SendDeliveryCard::class], $calls);
+    }
+
+    // ── QA รอบ 2: handleDeliverFailure() — ทุกเคสวิ่งผ่าน handle() จริง ─────────────
+    // จำลอง deliver() และการเขียนผลตัดสินล้ม: การเขียนผลล้มต้องไม่กลืนการสั่งการ์ด
+    // และงานที่คนส่งเองห้ามถูกเขียนทับ (ไฟล์ QA รอบ 2: Qa2HandleDeliverFailureTest)
+
+    /**
+     * @param  array<string, mixed>  $after  สถานะที่ deliver() ทิ้งไว้ก่อนโยน/คืน
+     * @param  \Throwable|null  $throw  exception ที่ deliver() โยน (null = ส่งสำเร็จ)
+     */
+    private function runDeliverFailureScenario(array $after, ?\Throwable $throw, bool $auditFails): AccountDelivery
+    {
+        $delivery = $this->makeDelivery();
+
+        $service = Mockery::mock(AccountDeliveryService::class);
+        $service->shouldReceive('deliver')->once()->andReturnUsing(function (AccountDelivery $d) use ($after, $throw): void {
+            AccountDelivery::whereKey($d->id)->update($after); // query builder — ไม่ยิง model events
+            if ($throw !== null) {
+                throw $throw;
+            }
+        });
+
+        $original = AccountDelivery::getEventDispatcher();
+        if ($auditFails) {
+            $dispatcher = new \Illuminate\Events\Dispatcher($this->app);
+            AccountDelivery::setEventDispatcher($dispatcher);
+            $dispatcher->listen('eloquent.updating: '.AccountDelivery::class, function (AccountDelivery $m): void {
+                if ($m->isDirty('auto_send_decision')) {
+                    throw new \RuntimeException('audit write failed');
+                }
+            });
+        }
+        try {
+            (new ProcessAutoDelivery($delivery->id))->handle(
+                $service, app(AutoDeliveryEligibility::class), app(DeliveryDecisionsService::class),
+            );
+        } finally {
+            AccountDelivery::setEventDispatcher($original);
+        }
+
+        return $delivery->fresh();
+    }
+
+    public function test_sent_then_audit_fails_still_one_card_not_ready_to_send(): void
+    {
+        Bus::fake();
+        $this->fakeDecisionApproved();
+        $d = $this->runDeliverFailureScenario(['status' => 'delivered', 'confirmed_by' => 'Auto'], null, true);
+        Bus::assertDispatchedTimes(SendDeliveryCard::class, 1);
+        $text = app(AccountDeliveryService::class)->cardTextForTesting($d->load('items', 'conversation'));
+        $this->assertStringNotContainsString('พร้อมส่งสินค้า', $text);
+    }
+
+    public function test_line_rejects_then_audit_fails_still_gets_failed_card(): void
+    {
+        Bus::fake();
+        $this->fakeDecisionApproved();
+        $this->runDeliverFailureScenario(['status' => 'reserved'], new LINEException('rejected', 400), true);
+        Bus::assertDispatched(SendDeliveryCard::class, fn ($j) => $j->prefix === ProcessAutoDelivery::PREFIX_FAILED);
+    }
+
+    public function test_line_unknown_then_audit_fails_still_gets_unknown_card(): void
+    {
+        Bus::fake();
+        $this->fakeDecisionApproved();
+        $this->runDeliverFailureScenario(['status' => 'delivery_unknown'], new LINEException('server', 500), true);
+        Bus::assertDispatched(SendDeliveryCard::class, fn ($j) => $j->prefix === ProcessAutoDelivery::PREFIX_UNKNOWN);
+    }
+
+    public function test_deliver_error_after_staff_sent_keeps_staff_record_and_no_card(): void
+    {
+        Bus::fake();
+        $this->fakeDecisionApproved();
+        $d = $this->runDeliverFailureScenario(['status' => 'delivered', 'confirmed_by' => 'Staff'], new \RuntimeException('db blip'), false);
+        $this->assertNull($d->auto_send_decision);
+        Bus::assertNotDispatched(SendDeliveryCard::class);
     }
 }
