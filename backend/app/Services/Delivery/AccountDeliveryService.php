@@ -5,6 +5,7 @@ namespace App\Services\Delivery;
 use App\Exceptions\DeliveryAlreadyHandledException;
 use App\Exceptions\LINEException;
 use App\Jobs\MarkStockSold;
+use App\Jobs\ProcessAutoDelivery;
 use App\Jobs\SendDeliveryCard;
 use App\Models\AccountDelivery;
 use App\Models\AccountDeliveryItem;
@@ -159,7 +160,16 @@ class AccountDeliveryService
         // ส่งผ่าน job เพื่อให้ยิงซ้ำได้เอง — ห้ามเรียก sendCard ตรงๆ ที่นี่
         // เมธอดนี้ถูกเรียกจาก ReserveAccountStock ที่ตั้ง tries=1 ไว้ (กันจองสต๊อกซ้ำ)
         // การ์ดที่ยิงพลาดตรงนี้จึงไม่มีทางได้ไปต่อ ถ้าไม่แยกออกเป็น job ของตัวเอง
-        SendDeliveryCard::dispatchSafely($delivery->id, $this->duplicateWarning($duplicateOf));
+        //
+        // แยกเส้นทางตามโหมดส่งของแทนคน (แผน §1.4 ข้อ 1): 1 งาน = 1 การ์ดเสมอ
+        // off → SendDeliveryCard ตรงเหมือนเดิม; shadow/on → ProcessAutoDelivery
+        // เป็นผู้ยิงการ์ดจุดเดียวหลังตัดสินใจจบ (ไม่ยิงซ้ำตอนจอง)
+        $mode = (string) ($bot->auto_send_mode ?? 'off');
+        if ($delivery->status === AccountDelivery::STATUS_RESERVED && in_array($mode, ['shadow', 'on'], true)) {
+            ProcessAutoDelivery::dispatchSafely($delivery->id, $duplicateOf !== null, $this->duplicateWarning($duplicateOf));
+        } else {
+            SendDeliveryCard::dispatchSafely($delivery->id, $this->duplicateWarning($duplicateOf));
+        }
 
         return $delivery;
     }
@@ -262,6 +272,11 @@ class AccountDeliveryService
             return false;
         }
 
+        // การ์ดแจ้ง "ส่งเองแล้ว" (แผน §1.4 แบบที่ 1): ไม่มีปุ่ม และไม่มีคะแนน Match/Risk
+        // บนการ์ด (จุดแก้ 4 ของใบสั่ง — คะแนนเก็บในคอลัมน์ auto_send_scores อย่างเดียว)
+        $autoSent = $delivery->status === AccountDelivery::STATUS_DELIVERED
+            && $delivery->auto_send_decision === AccountDelivery::DECISION_AUTO_SENT;
+
         $keyboard = $delivery->status === AccountDelivery::STATUS_RESERVED
             ? $this->cardKeyboard($delivery)
             : null;
@@ -269,7 +284,7 @@ class AccountDeliveryService
         $result = $this->alertBot->sendMessage(
             $plugin->config['access_token'] ?? '',
             (string) ($plugin->config['chat_id'] ?? ''),
-            $prefix.$this->cardText($delivery),
+            $prefix.($autoSent ? $this->autoSentNoticeText($delivery) : $this->cardText($delivery)),
             $keyboard,
         );
 
@@ -441,6 +456,36 @@ class AccountDeliveryService
         }
         if ($delivery->status === AccountDelivery::STATUS_FAILED) {
             $lines[] = '❌ ไม่มีรายการที่ส่งอัตโนมัติได้ — รบกวนส่งเองในแชทนะครับ';
+        }
+
+        return implode("\n", $lines);
+    }
+
+    /**
+     * การ์ดแจ้งผล "ส่งของอัตโนมัติแล้ว" (แผน §1.4 แบบที่ 1) — ไม่มีปุ่ม ไม่มีคะแนน
+     * (จุดแก้ 4: Match/Risk เก็บในฐานอย่างเดียว ห้ามขึ้นการ์ด) และไม่มี detail/รหัสผ่าน
+     */
+    private function autoSentNoticeText(AccountDelivery $delivery): string
+    {
+        $conv = $delivery->conversation;
+        $customer = $this->customerLabel($conv);
+        $amount = $this->amountLabel($delivery);
+
+        $items = [];
+        foreach ($delivery->items as $item) {
+            $name = TelegramAlertBotService::esc($item->product_name);
+            $items[] = $item->kind === AccountDeliveryItem::KIND_SUPPORT_LINK
+                ? "📦 {$name} ×{$item->qty}"
+                : "📦 {$name} ×{$item->qty} (#{$item->stock_item_id})";
+        }
+
+        $lines = [
+            "✅ <b>ส่งของอัตโนมัติแล้ว</b> · งาน #{$delivery->id}",
+            "👤 <b>{$customer}</b> · แชท #{$conv?->id}",
+            "💵 ยอดเงินที่ส่ง: {$amount} บาท",
+        ];
+        if ($items !== []) {
+            $lines[] = '<blockquote>'.implode("\n", $items).'</blockquote>';
         }
 
         return implode("\n", $lines);

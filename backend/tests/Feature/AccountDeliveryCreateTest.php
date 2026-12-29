@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\ProcessAutoDelivery;
+use App\Jobs\SendDeliveryCard;
 use App\Models\AccountDelivery;
 use App\Models\Bot;
 use App\Models\Conversation;
@@ -13,6 +15,7 @@ use App\Models\SlipVerification;
 use App\Models\User;
 use App\Services\Delivery\AccountDeliveryService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Tests\Support\InteractsWithStockPool;
@@ -332,5 +335,59 @@ class AccountDeliveryCreateTest extends TestCase
     private function countAvailable(string $code): int
     {
         return DB::connection('mhha_acc')->table('items_available')->where('name', $code)->count();
+    }
+
+    // ── การแยกเส้นทางตามโหมดส่งของแทนคน (แผน §1.4 ข้อ 1: 1 งาน = 1 การ์ด) ──────
+
+    public function test_auto_send_mode_off_dispatches_send_delivery_card_not_process_auto_delivery(): void
+    {
+        Bus::fake();
+        $this->seedAvailable(10, 'NLMP');
+        $this->bot->update(['auto_send_mode' => 'off']);
+
+        $this->create([['name' => 'Nolimit ส่วนตัว', 'total' => '1100']]);
+
+        Bus::assertDispatched(SendDeliveryCard::class);
+        Bus::assertNotDispatched(ProcessAutoDelivery::class);
+    }
+
+    public function test_auto_send_mode_on_dispatches_process_auto_delivery_not_send_delivery_card(): void
+    {
+        Bus::fake();
+        $this->seedAvailable(10, 'NLMP');
+        $this->bot->update(['auto_send_mode' => 'on']);
+
+        $delivery = $this->create([['name' => 'Nolimit ส่วนตัว', 'total' => '1100']]);
+
+        $this->assertNotNull($delivery);
+        $this->assertSame(AccountDelivery::STATUS_RESERVED, $delivery->status);
+        // ProcessAutoDelivery เป็นผู้ยิงการ์ดจุดเดียวหลังตัดสินใจจบ (ไม่ยิง SendDeliveryCard ซ้ำตอนจอง)
+        Bus::assertDispatched(ProcessAutoDelivery::class, fn ($job) => $job->deliveryId === $delivery->id);
+        Bus::assertNotDispatched(SendDeliveryCard::class);
+    }
+
+    public function test_auto_send_mode_shadow_dispatches_process_auto_delivery(): void
+    {
+        Bus::fake();
+        $this->seedAvailable(10, 'NLMP');
+        $this->bot->update(['auto_send_mode' => 'shadow']);
+
+        $delivery = $this->create([['name' => 'Nolimit ส่วนตัว', 'total' => '1100']]);
+
+        Bus::assertDispatched(ProcessAutoDelivery::class, fn ($job) => $job->deliveryId === $delivery->id);
+        Bus::assertNotDispatched(SendDeliveryCard::class);
+    }
+
+    public function test_failed_delivery_in_on_mode_still_dispatches_send_delivery_card(): void
+    {
+        Bus::fake();
+        $this->bot->update(['auto_send_mode' => 'on']);
+        // ไม่มีของจองได้ (สินค้าไม่รู้จัก) → สถานะ failed ไม่ใช่ทางเข้าด่าน reserved ของ ProcessAutoDelivery
+        $delivery = $this->create([['name' => 'ของประหลาด', 'total' => '100']]);
+
+        $this->assertNotNull($delivery);
+        $this->assertSame(AccountDelivery::STATUS_FAILED, $delivery->status);
+        Bus::assertDispatched(SendDeliveryCard::class);
+        Bus::assertNotDispatched(ProcessAutoDelivery::class);
     }
 }

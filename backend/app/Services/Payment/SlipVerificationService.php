@@ -742,9 +742,18 @@ class SlipVerificationService
      */
     public function notifyIfAutoReconstructed(Bot $bot, ?Conversation $conversation, SlipVerificationResult $result): void
     {
+        // จุดแก้ 3 ของใบสั่ง: ปิดการ์ดเงียบซ้ำของ llm เฉพาะเมื่อ auto_send_mode = on —
+        // โหมดนั้น ProcessAutoDelivery → SendDeliveryCard เป็นผู้ยิงการ์ดรีวิวใบเดียว
+        // พร้อมเหตุผลและปุ่ม dv/dx คำว่า "ส่งของให้แล้ว ไม่ต้องทำอะไร" จึงขัดแย้ง
+        // ส่วน off/shadow คงข้อความเดิมทุกประการ (เกณฑ์ข้อ 1–2)
+        $suppressLlm = $result->orderSource === 'llm'
+            && ! $result->itemsUnreliable
+            && (string) ($bot->auto_send_mode ?? 'off') === 'on';
+
         // รายการเชื่อไม่ได้ = ระบบไม่ได้ส่งของให้ ต้องแจ้งเสมอ ไม่งั้นออเดอร์ค้างเงียบ
-        // (log ไม่ช่วย — LOG_LEVEL บน prod กลืน warning ทิ้ง)
-        if ($result->orderSource === 'llm' || $result->itemsUnreliable) {
+        // (log ไม่ช่วย — LOG_LEVEL บน prod กลืน warning ทิ้ง) และไม่ได้สร้าง AccountDelivery
+        // จึงไม่มีการ์ดจากฝั่งส่งของมาให้แทน
+        if (($result->orderSource === 'llm' && ! $suppressLlm) || $result->itemsUnreliable) {
             $this->notifyAdmin($bot, $conversation, $result);
         }
     }

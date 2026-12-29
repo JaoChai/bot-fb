@@ -47,7 +47,6 @@ class AutoDeliveryEligibilityTest extends TestCase
 
     /**
      * @param  array<int, array<string, mixed>>|null  $items  null = 1 บัญชีจองแล้ว
-     * @return AccountDelivery
      */
     private function makeDelivery(?array $items = null, array $attrs = [], ?SlipVerification $slip = null): AccountDelivery
     {

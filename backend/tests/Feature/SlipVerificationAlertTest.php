@@ -359,6 +359,78 @@ class SlipVerificationAlertTest extends TestCase
      *
      * @return array{0: Bot, 1: Conversation, 2: FlowPlugin}
      */
+    // ── จุดแก้ 3 ของใบสั่ง: ปิดการ์ดเงียบซ้ำของ llm เฉพาะเมื่อ auto_send_mode = on ──
+
+    public function test_notify_if_auto_reconstructed_skips_llm_card_when_auto_send_mode_on(): void
+    {
+        [$bot, $conversation] = $this->seedBotWithTelegramPlugin();
+        $bot->update(['auto_send_mode' => 'on']);
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true])]);
+
+        $result = new SlipVerificationResult(
+            isSlip: true, passed: true, amount: 1100.0, transRef: 'TR-LLM-1',
+            orderSource: 'llm',
+        );
+
+        app(SlipVerificationService::class)->notifyIfAutoReconstructed($bot, $conversation, $result);
+
+        // โหมด on: ProcessAutoDelivery → SendDeliveryCard เป็นการ์ดใบเดียวพร้อมเหตุผลและปุ่ม
+        // การ์ดเงียบ "ส่งของให้แล้ว ไม่ต้องทำอะไร" จะขัดแย้งจึงต้องถูกปิด (จุดแก้ 3)
+        Http::assertNothingSent();
+    }
+
+    public function test_notify_if_auto_reconstructed_keeps_llm_card_when_auto_send_mode_off(): void
+    {
+        [$bot, $conversation] = $this->seedBotWithTelegramPlugin();
+        $bot->update(['auto_send_mode' => 'off']);
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true])]);
+
+        $result = new SlipVerificationResult(
+            isSlip: true, passed: true, amount: 1100.0, transRef: 'TR-LLM-2',
+            orderSource: 'llm',
+        );
+
+        app(SlipVerificationService::class)->notifyIfAutoReconstructed($bot, $conversation, $result);
+
+        // โหมด off = พฤติกรรมเดิม 100% (เกณฑ์ข้อ 1): การ์ดเงียบยังต้องออก
+        Http::assertSent(fn ($request) => str_contains($request->url(), 'sendMessage'));
+    }
+
+    public function test_notify_if_auto_reconstructed_keeps_llm_card_when_auto_send_mode_shadow(): void
+    {
+        [$bot, $conversation] = $this->seedBotWithTelegramPlugin();
+        $bot->update(['auto_send_mode' => 'shadow']);
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true])]);
+
+        $result = new SlipVerificationResult(
+            isSlip: true, passed: true, amount: 1100.0, transRef: 'TR-LLM-3',
+            orderSource: 'llm',
+        );
+
+        app(SlipVerificationService::class)->notifyIfAutoReconstructed($bot, $conversation, $result);
+
+        // โหมดซ้อมยังไม่ส่งของเอง → คนต้องได้การ์ดเดิมเพื่อตัดสินใจ (ไม่ชี้นำแต่ไม่ตัดข้อมูล)
+        Http::assertSent(fn ($request) => str_contains($request->url(), 'sendMessage'));
+    }
+
+    public function test_notify_if_auto_reconstructed_always_notifies_items_unreliable_even_in_on_mode(): void
+    {
+        [$bot, $conversation] = $this->seedBotWithTelegramPlugin();
+        $bot->update(['auto_send_mode' => 'on']);
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true])]);
+
+        $result = new SlipVerificationResult(
+            isSlip: true, passed: true, amount: 1100.0, transRef: 'TR-LLM-4',
+            orderSource: 'llm', itemsUnreliable: true,
+        );
+
+        app(SlipVerificationService::class)->notifyIfAutoReconstructed($bot, $conversation, $result);
+
+        // รายการเชื่อไม่ได้ = ไม่ได้สร้าง AccountDelivery เลย → ไม่มีการ์ดจาก Pipeline
+        // → การ์ดเงียบนี้คือการแจ้งเตือนเพียงทางเดียว ต้องยังออกเสมอ (จุดแก้ 3)
+        Http::assertSent(fn ($request) => str_contains($request->url(), 'sendMessage'));
+    }
+
     private function makeBotWithTelegramPlugin(): array
     {
         $user = User::factory()->create();

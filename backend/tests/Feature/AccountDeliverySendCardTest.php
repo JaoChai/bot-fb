@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\AccountDelivery;
+use App\Models\AccountDeliveryItem;
 use App\Models\Bot;
 use App\Models\Conversation;
 use App\Models\Flow;
@@ -96,5 +97,60 @@ class AccountDeliverySendCardTest extends TestCase
 
         $this->assertFalse($sent);
         $this->assertNull($delivery->fresh()->card_message_id);
+    }
+
+    public function test_delivered_auto_sent_notice_shows_items_and_amount_without_scores_or_buttons(): void
+    {
+        Http::fake(['api.telegram.org/*' => Http::response([
+            'ok' => true, 'result' => ['message_id' => 5544],
+        ])]);
+        $delivery = $this->makeDelivery();
+        $delivery->items()->create([
+            'product_name' => 'Nolimit ส่วนตัว', 'kind' => AccountDeliveryItem::KIND_STOCK,
+            'qty' => 1, 'status' => AccountDeliveryItem::ST_DELIVERED, 'stock_item_id' => 4501,
+        ]);
+        $delivery->update([
+            'status' => AccountDelivery::STATUS_DELIVERED,
+            'amount' => 1500,
+            'auto_send_decision' => AccountDelivery::DECISION_AUTO_SENT,
+            // คะแนนเก็บในฐานอย่างเดียว — ห้ามขึ้นการ์ด (จุดแก้ 4 ของใบสั่ง)
+            'auto_send_scores' => ['match' => 0.94, 'risk' => 0.05, 'ambiguous' => 0.03],
+            'confirmed_by' => 'Auto',
+            'delivered_at' => now(),
+        ]);
+
+        $sent = app(AccountDeliveryService::class)->sendCard($delivery->fresh()->load('items', 'conversation'));
+
+        $this->assertTrue($sent);
+        Http::assertSent(function ($request) {
+            $text = $request['text'] ?? '';
+
+            return str_contains($request->url(), 'sendMessage')
+                && str_contains($text, 'ส่งของอัตโนมัติแล้ว')
+                && str_contains($text, '1,500 บาท')
+                && str_contains($text, 'Nolimit ส่วนตัว')
+                && ! str_contains($text, 'Match')
+                && ! str_contains($text, 'Risk')
+                && ! str_contains($text, '0.94')
+                && ! str_contains($text, '0.05')
+                && ($request['reply_markup'] ?? null) === null;  // ไม่มีปุ่ม dv/dx
+        });
+        $this->assertSame(5544, $delivery->fresh()->card_message_id);
+    }
+
+    public function test_delivery_unknown_alert_has_no_buttons(): void
+    {
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true])]);
+        $delivery = $this->makeDelivery();
+        $delivery->update(['status' => AccountDelivery::STATUS_DELIVERY_UNKNOWN]);
+
+        $sent = app(AccountDeliveryService::class)->sendCard($delivery->fresh()->load('items', 'conversation'));
+
+        $this->assertTrue($sent);
+        Http::assertSent(function ($request) {
+            // ผลกำกวม = ของอาจถึงลูกค้าแล้ว — ห้ามมีปุ่มยกเลิก/ส่งซ้ำบนการ์ดใบนี้
+            return str_contains($request->url(), 'sendMessage')
+                && ($request['reply_markup'] ?? null) === null;
+        });
     }
 }

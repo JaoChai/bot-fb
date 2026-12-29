@@ -40,6 +40,13 @@ class SendDeliveryCard implements ShouldQueue
             return;
         }
 
+        // Idempotency guard (แผน §1.4 ข้อ 2): 1 งาน = 1 การ์ด — ถ้าประทับ
+        // card_message_id แล้ว การ์ดออกไปแล้ว — queue retry (หรือผู้ยิงซ้ำ)
+        // ต้องจบเงียบ ไม่สร้างปุ่มชุดที่สองให้เจ้าของสับสนว่ากดใบไหน
+        if ($delivery->card_message_id !== null) {
+            return;
+        }
+
         if (! $service->sendCard($delivery, $this->prefix)) {
             // โยนเพื่อให้ queue retry ตาม backoff — ทางเดียวที่การ์ดจะได้ไปต่อ
             throw new \RuntimeException("delivery card send failed (delivery {$this->deliveryId})");
