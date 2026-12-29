@@ -38,4 +38,14 @@ class SlipVerification extends Model
     {
         return $this->belongsTo(Conversation::class);
     }
+
+    /**
+     * ข้อความสลิปที่ลูกค้าส่ง (รูป) — \`event_timestamp\` ของข้อความนี้คือเวลาเหตุการณ์ LINE
+     * (มิลลิวินาที) คือเวลาที่ *ลูกค้าส่ง* สลิป ใช้ตัดสินความสดของงานในด่านอายุงาน G1b.
+     * message_id เป็น FK แบบ onDelete('set null') — ข้อความถูก ลบแล้วแถวนี้ชี้=null ได้
+     */
+    public function message(): BelongsTo
+    {
+        return $this->belongsTo(Message::class);
+    }
 }

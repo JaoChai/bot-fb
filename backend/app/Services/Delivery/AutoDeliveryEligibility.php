@@ -5,6 +5,7 @@ namespace App\Services\Delivery;
 use App\Models\AccountDelivery;
 use App\Models\AccountDeliveryItem;
 use App\Services\Payment\SlipReplyText;
+use Illuminate\Support\Carbon;
 
 /**
  * ด่านตายตัว G1–G7 ของระบบส่งของแทนคน — โค้ดตัดสิน 100% ไม่ผ่านแม้ข้อเดียว
@@ -68,7 +69,7 @@ class AutoDeliveryEligibility
         self::REASON_ORDER_SOURCE_CONFIRM => 'ยอดมาจากข้อความที่ลูกค้ายืนยันเอง — ให้คนกดส่ง',
         self::REASON_ORDER_SOURCE_LLM => 'ระบบเดาออเดอร์จากแชท — ให้คนเช็คก่อนส่ง',
         self::REASON_ORDER_SOURCE_UNKNOWN => 'ไม่พบว่ายอดนี้สั่งสินค้าอะไร — ให้คนเช็คก่อนส่ง',
-        self::REASON_SLIP_TOO_OLD => 'งานค้างนาน — เช็คแชทว่าส่งไปแล้วหรือยัง ให้คนกดส่งแทน',
+        self::REASON_SLIP_TOO_OLD => 'สลิปค้างนาน — เช็คแชทก่อนว่าส่งของไปแล้วหรือยัง',
         self::REASON_DUPLICATE_30M => 'มียอดเดียวกันใน 30 นาที — เช็คว่าเงินก้อนเดิมหรือซื้อซ้ำ',
         self::REASON_NO_ITEMS => 'ไม่มีรายการสินค้า — ให้คนเช็คก่อนส่ง',
         self::REASON_SHORTAGE => 'ของบางชิ้นหมด — ให้คนส่งเองส่วนที่เหลือ',
@@ -126,15 +127,20 @@ class AutoDeliveryEligibility
             return self::REASON_ORDER_SOURCE_UNKNOWN;
         }
 
-        // G1b — งานต้องไม่ค้างคิวนาน: นับจากเวลาที่สลิปผ่าน (created_at ของแถวสลิป) ถึงตอนตัดสิน
-        // เกินเพดาน = คนอาจส่งของในแชทไปแล้วโดยไม่ได้กดปุ่ม → ให้คนเช็ค/กดแทน (ไม่ส่งเอง)
-        // ห้ามวัดจาก created_at ของแถวงานส่งของ (แถวอาจเพิ่งสร้างเมื่อคิวฟื้น) และไม่มีเวลาสลิป
-        // = ให้คนกดเช่นกัน (ตัดสินความสดไม่ได้). ไม่เช็กอายุซ้ำหลัง decision — decision มีเวลาจำกัด 8 วิ
-        if ($slip->created_at === null) {
+        // G1b — งานต้องไม่ค้างคิวนาน: นับจากเวลาที่ *เก่าที่สุด* ระหว่างเวลาที่ลูกค้าส่งสลิป
+        // (messages.event_timestamp ของข้อความสลิป — มิลลิวินาที) กับเวลาที่ระบบตรวจเสร็จ
+        // (created_at ของแถวสลิป) ถึงตอนตัดสิน เกินเพดาน = คนอาจส่งของในแชทไปแล้วโดยไม่ได้กดปุ่ม
+        // → ให้คนเช็คแทน (ไม่ส่งเอง) ห้ามวัดจาก created_at ของแถวงานส่งของ (แถวอาจเพิ่งสร้างเมื่อ
+        // คิวฟื้น) และถ้าหาเวลาจาก LINE ไม่เจอ (ไม่มีข้อความสลิป/ไม่มี event_timestamp) หรือแถว
+        // สลิปไม่มีเวลา = ให้คนกดเช่นกัน (ตัดสินความสดไม่ได้). ไม่เช็กอายุซ้ำหลัง decision — มีเวลาจำกัด 8 วิ
+        $customerSentAtMs = $slip->message?->event_timestamp;
+        if ($customerSentAtMs === null || $slip->created_at === null) {
             return self::REASON_SLIP_TOO_OLD;
         }
+        $customerSentAt = Carbon::createFromTimestampMs($customerSentAtMs);
+        $oldest = $customerSentAt->lt($slip->created_at) ? $customerSentAt : $slip->created_at;
         $maxAgeMinutes = (float) config('delivery.auto_send.max_age_minutes', 15);
-        if ($maxAgeMinutes > 0 && $slip->created_at->diffInSeconds(now()) / 60 > $maxAgeMinutes) {
+        if ($maxAgeMinutes > 0 && $oldest->diffInSeconds(now()) / 60 > $maxAgeMinutes) {
             return self::REASON_SLIP_TOO_OLD;
         }
 

@@ -7,6 +7,7 @@ use App\Models\AccountDeliveryItem;
 use App\Models\Bot;
 use App\Models\BotHoliday;
 use App\Models\Conversation;
+use App\Models\Message;
 use App\Models\SlipVerification;
 use App\Models\User;
 use App\Services\Delivery\AutoDeliveryEligibility;
@@ -44,6 +45,8 @@ class AutoDeliveryEligibilityTest extends TestCase
             'status' => 'passed',
             'order_source' => 'summary',
         ]);
+        // ข้อความสลิปที่ลูกค้าส่ง (รูป) พร้อมเวลาเหตุการณ์ LINE ล่าสุด → ฐานปกติผ่านด่านอายุงาน
+        $this->linkSlipMessage((int) now()->getTimestampMs());
     }
 
     protected function tearDown(): void
@@ -80,7 +83,7 @@ class AutoDeliveryEligibilityTest extends TestCase
     /** สลิปใบที่สองบนแชทเดิม (unique(slip_verification_id) ต่องาน — 1 สลิป = 1 งาน) */
     private function makeSlip(array $attrs = []): SlipVerification
     {
-        return SlipVerification::create(array_merge([
+        $slip = SlipVerification::create(array_merge([
             'bot_id' => $this->bot->id,
             'conversation_id' => $this->conversation->id,
             'trans_ref' => 'TXN-TEST-'.Str::random(6),
@@ -88,11 +91,46 @@ class AutoDeliveryEligibilityTest extends TestCase
             'status' => 'passed',
             'order_source' => 'summary',
         ], $attrs));
+
+        // ผูกข้อความสลิป (เวลา LINE ล่าสุด) ให้ผ่านด่านอายุงาน G1b ถึงด่านถัดไปที่เทสต์ตั้งใจวัด
+        $message = Message::factory()->fromUser()->create([
+            'conversation_id' => $this->conversation->id,
+            'type' => 'image',
+            'content' => '[รูปภาพ]',
+            'event_timestamp' => (int) now()->getTimestampMs(),
+        ]);
+        $slip->update(['message_id' => $message->id]);
+
+        return $slip;
     }
 
     private function evaluate(AccountDelivery $delivery, bool $hasDuplicateWarning = false): array
     {
         return app(AutoDeliveryEligibility::class)->evaluate($delivery, $hasDuplicateWarning);
+    }
+
+    /**
+     * ผูกข้อความสลิปที่ลูกค้าส่ง (รูป) ให้สลิป — \`event_timestamp\` คือเวลาเหตุการณ์ LINE
+     * (มิลลิวินาที, null = ไม่มีเวลาจาก LINE) คือเวลาที่ *ลูกค้าส่ง* ไม่ใช่เวลาที่ระบบตรวจเสร็จ
+     */
+    private function linkSlipMessage(?int $eventTimestampMs): Message
+    {
+        $message = Message::factory()->fromUser()->create([
+            'conversation_id' => $this->conversation->id,
+            'type' => 'image',
+            'content' => '[รูปภาพ]',
+            'event_timestamp' => $eventTimestampMs,
+        ]);
+        $this->slip->update(['message_id' => $message->id]);
+
+        return $message;
+    }
+
+    /** ตั้งอายุสลิปให้ตรงกันทั้งแถวสลิป (created_at) และเวลาเหตุการณ์ LINE ของข้อความสลิป */
+    private function setSlipAge(Carbon $age): void
+    {
+        $this->linkSlipMessage($age->getTimestampMs());
+        $this->slip->forceFill(['created_at' => $age])->save();
     }
 
     // ── ทางผ่าน ─────────────────────────────────────────────────────────────
@@ -171,14 +209,16 @@ class AutoDeliveryEligibilityTest extends TestCase
         $this->assertSame('order_source_unknown', $this->evaluate($this->makeDelivery())['reason']);
     }
 
-    // ── G1b: อายุงาน — งานค้างคิวนานต้องไม่ส่งเอง (ใบสั่งแก้ 3) ─────────────────
-    // นับจากเวลาที่สลิปผ่าน (created_at ของแถวสลิป) ถึงตอนตัดสิน เกินเพดาน = คน
-    // อาจส่งของในแชทไปแล้วโดยไม่ได้กดปุ่ม → ให้คนเช็ค/กดแทน ห้ามวัดจากแถวงานส่งของ
+    // ── G1b: อายุงาน — งานค้างคิวนานต้องไม่ส่งเอง (ใบสั่งแก้ 4) ───────────────────
+    // นับจากเวลาที่ *เก่าที่สุด* ระหว่างเวลาที่ลูกค้าส่งสลิป (messages.event_timestamp ของ
+    // ข้อความสลิป) กับเวลาที่ระบบตรวจเสร็จ (created_at ของแถวสลิป) ถึงตอนตัดสิน เกินเพดาน
+    // = คนอาจส่งของในแชทไปแล้วโดยไม่ได้กดปุ่ม → ให้คนเช็คแทน. ห้ามวัดจากแถวงานส่งของ.
+    // หาเวลาจาก LINE ไม่เจอ (ไม่มีข้อความสลิป/ไม่มี event_timestamp) → ให้คนกด (ตัดสินความสดไม่ได้)
 
     public function test_holds_when_slip_is_older_than_the_age_cap(): void
     {
-        // สลิปผ่านมากว่า 20 นาที → เกินเพดาน 15 นาที → ให้คนกดแทน
-        $this->slip->forceFill(['created_at' => now()->subMinutes(20)])->save();
+        // ลูกค้าส่งสลิป + ระบบตรวจเสร็จ 20 นาทีที่แล้ว → เกินเพดาน 15 นาที → ให้คน
+        $this->setSlipAge(now()->subMinutes(20));
 
         $result = $this->evaluate($this->makeDelivery());
 
@@ -188,8 +228,8 @@ class AutoDeliveryEligibilityTest extends TestCase
 
     public function test_passes_when_slip_age_is_within_the_age_cap(): void
     {
-        // สลิปผ่านเมื่อ 10 นาที → ไม่เกินเพดาน → ผ่านด่าน (ตัวควบคุม)
-        $this->slip->forceFill(['created_at' => now()->subMinutes(10)])->save();
+        // สลิปเมื่อ 10 นาที → ไม่เกินเพดาน → ผ่านด่าน (ตัวควบคุม)
+        $this->setSlipAge(now()->subMinutes(10));
 
         $this->assertTrue($this->evaluate($this->makeDelivery())['eligible']);
     }
@@ -202,23 +242,83 @@ class AutoDeliveryEligibilityTest extends TestCase
         $delivery = $this->makeDelivery(); // 1 สลิป = 1 งาน (unique) — สร้างครั้งเดียวแล้วเลื่อนเวลาสลิป
 
         // เกินพอดี 15 นาที = ไม่เกินเพดาน → ผ่านด่าน
-        $this->slip->forceFill(['created_at' => $now->copy()->subMinutes(15)])->save();
+        $this->setSlipAge($now->copy()->subMinutes(15));
         $this->assertTrue($this->evaluate($delivery->fresh()->load('slipVerification'))['eligible']);
 
         // 15 นาที + 1 วินาที = เกินเพดาน → ให้คน
-        $this->slip->forceFill(['created_at' => $now->copy()->subMinutes(15)->subSecond()])->save();
+        $this->setSlipAge($now->copy()->subMinutes(15)->subSecond());
         $this->assertSame('slip_too_old', $this->evaluate($delivery->fresh()->load('slipVerification'))['reason']);
     }
 
     public function test_holds_when_slip_has_no_created_at(): void
     {
-        // ไม่มีเวลาของสลิป → ตัดสินความสดไม่ได้ → ให้คนกดแทน (fail-safe)
+        // ไม่มีเวลาของแถวสลิป → ตัดสินความสดไม่ได้ → ให้คนกดแทน (fail-safe)
         $this->slip->forceFill(['created_at' => null])->save();
 
         $result = $this->evaluate($this->makeDelivery());
 
         $this->assertFalse($result['eligible']);
         $this->assertSame('slip_too_old', $result['reason']);
+    }
+
+    // ── G1b (ใบสั่งแก้ 4): นับจากเวลาที่ลูกค้าส่ง ไม่ใช่เวลาที่ระบบตรวจเสร็จ ──────────
+
+    public function test_holds_when_customer_sent_slip_hours_ago_but_slip_row_is_fresh(): void
+    {
+        // ลูกค้าส่งสลิปไป 3 ชั่วโมงก่อน (เช่น ตอนระบบล่ม) แต่แถวสลิปเพิ่งถูกสร้างตอนฟื้น
+        // → เวลาที่เก่าที่สุดคือเวลาที่ลูกค้าส่ง (3 ชม.) → เกินเพดาน → ให้คน ห้ามส่งเอง
+        // เทสต์นี้พิสูจน์ด้วยว่าหน่วยมิลลิวินาทีไม่ถูกอ่านเป็นวินาที (ถ้าอ่านผิด เวลาจะเป็น
+        // อนาคต → อายุติดลบ → ผ่านด่าน → เทสต์นี้ล้ม)
+        $this->linkSlipMessage(Carbon::now()->subHours(3)->getTimestampMs());
+        // แถวสลิปเพิ่งสร้าง (created_at = now จาก setUp)
+
+        $result = $this->evaluate($this->makeDelivery());
+
+        $this->assertFalse($result['eligible']);
+        $this->assertSame('slip_too_old', $result['reason']);
+    }
+
+    public function test_holds_when_slip_message_has_no_event_timestamp(): void
+    {
+        // หาเวลาจาก LINE ไม่เจอ (ข้อความสลิปไม่มี event_timestamp) → ให้คนกด
+        $this->linkSlipMessage(null);
+
+        $result = $this->evaluate($this->makeDelivery());
+
+        $this->assertFalse($result['eligible']);
+        $this->assertSame('slip_too_old', $result['reason']);
+    }
+
+    public function test_holds_when_slip_has_no_message_at_all(): void
+    {
+        // หาข้อความสลิปไม่เจอ (ไม่ผูกข้อความ) → ให้คนกด
+        $this->slip->update(['message_id' => null]);
+
+        $result = $this->evaluate($this->makeDelivery());
+
+        $this->assertFalse($result['eligible']);
+        $this->assertSame('slip_too_old', $result['reason']);
+    }
+
+    public function test_manual_confirmed_slip_without_line_time_keeps_manual_confirmed_reason(): void
+    {
+        // ลำดับด่าน: G1 (สถานะ/แหล่งยอด) มาก่อน G1b — สลิป manual_confirmed ที่ไม่มีเวลาจาก
+        // LINE ต้องได้เหตุผล manual_confirmed ไม่ใช่กลายเป็น slip_too_old (ด่านอายุงานไม่ทำงาน)
+        $this->slip->update(['status' => 'manual_confirmed', 'message_id' => null]);
+
+        $result = $this->evaluate($this->makeDelivery());
+
+        $this->assertFalse($result['eligible']);
+        $this->assertSame('manual_confirmed', $result['reason']);
+    }
+
+    public function test_passes_when_slip_message_is_10_minutes_old(): void
+    {
+        // ตัวควบคุม: ลูกค้าส่งสลิป 10 นาทีก่อน (เท่าเส้นทางลองตรวจซ้ำ ~9.5 นาที) แถวสลิป
+        // เพิ่งสร้าง → ยังไม่ชนเพดาน 15 นาที → ผ่านด่าน
+        $this->linkSlipMessage(Carbon::now()->subMinutes(10)->getTimestampMs());
+
+        $this->assertTrue($this->evaluate($this->makeDelivery())['eligible']);
     }
 
     // ── G2: ยอดซ้ำ 30 นาที ──────────────────────────────────────────────────

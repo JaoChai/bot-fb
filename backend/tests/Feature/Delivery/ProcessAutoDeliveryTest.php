@@ -83,6 +83,15 @@ class ProcessAutoDeliveryTest extends TestCase
             'order_source' => 'summary',
         ], $slipAttrs));
 
+        // ข้อความสลิปที่ลูกค้าส่ง (รูป) + เวลาเหตุการณ์ LINE ล่าสุด → ฐานปกติผ่านด่านอายุงาน
+        $message = Message::factory()->fromUser()->create([
+            'conversation_id' => $this->conversation->id,
+            'type' => 'image',
+            'content' => '[รูปภาพ]',
+            'event_timestamp' => (int) now()->getTimestampMs(),
+        ]);
+        $slip->update(['message_id' => $message->id]);
+
         $delivery = AccountDelivery::create(array_merge([
             'bot_id' => $this->bot->id,
             'conversation_id' => $this->conversation->id,
@@ -100,6 +109,13 @@ class ProcessAutoDeliveryTest extends TestCase
         ]);
 
         return $delivery->fresh()->load('items', 'slipVerification', 'bot', 'conversation');
+    }
+
+    /** ตั้งเวลาเหตุการณ์ LINE ของข้อความสลิป (มิลลิวินาที) — เวลาที่ *ลูกค้าส่ง* สลิป */
+    private function setSlipMessageTime(AccountDelivery $delivery, ?int $eventTimestampMs): void
+    {
+        Message::whereKey($delivery->slipVerification->message_id)
+            ->update(['event_timestamp' => $eventTimestampMs]);
     }
 
     private function fakeDecisionApproved(): void
@@ -248,16 +264,18 @@ class ProcessAutoDeliveryTest extends TestCase
         });
     }
 
-    // ── ด่านอายุงาน: งานค้างคิวนานต้องไม่ส่งเอง (ใบสั่งแก้ 3) ───────────────────
-    // นับจากเวลาที่สลิปผ่าน (ไม่ใช่แถวงานส่งของ) — คนอาจส่งของในแชทไปแล้วโดยไม่ได้กดปุ่ม
+    // ── ด่านอายุงาน: งานค้างคิวนานต้องไม่ส่งเอง (ใบสั่งแก้ 4) ───────────────────
+    // นับจากเวลาที่เก่าที่สุดระหว่างเวลาที่ลูกค้าส่งสลิป (ข้อความสลิป) กับเวลาที่ระบบตรวจเสร็จ
+    // — คนอาจส่งของในแชทไปแล้วโดยไม่ได้กดปุ่ม → ให้คนเช็คแทน
 
     public function test_old_slip_holds_without_calling_decisions_or_line_and_dispatches_card(): void
     {
         Bus::fake();
         Http::fake(); // จับทุกการยิง — ด่านอายุงานไม่ผ่านต้องไม่มีการยิงเลย (ไม่เรียก decision)
-        // สลิปผ่านมากว่า 20 นาที → เกินเพดาน 15 นาที
+        // ลูกค้าส่งสลิป + ระบบตรวจเสร็จ 20 นาทีที่แล้ว → เกินเพดาน 15 นาที
         $delivery = $this->makeDelivery();
         $delivery->slipVerification->forceFill(['created_at' => now()->subMinutes(20)])->save();
+        $this->setSlipMessageTime($delivery, now()->subMinutes(20)->getTimestampMs());
         $delivery = $delivery->fresh()->load('slipVerification');
 
         $this->mockService(); // deliver ต้องไม่ถูกเรียก (ไม่เรียก LINE)
@@ -270,11 +288,37 @@ class ProcessAutoDeliveryTest extends TestCase
         $this->assertSame(AccountDelivery::DECISION_HOLD, $fresh->auto_send_decision);
         $this->assertSame('slip_too_old', $fresh->auto_send_reason);
 
-        // การ์ดปุ่มหนึ่งใบ (สถานะยัง reserved → sendCard ใส่ปุ่มตามเดิม) + ป้ายเหตุผลไทย
+        // การ์ดปุ่มหนึ่งใบ (สถานะยัง reserved → sendCard ใส่ปุ่มตามเดิม) + ป้ายเหตุผลไทยใหม่
+        // (ป้ายเดิม "ให้คนกดส่งแทน" ชวนให้กดซ้ำ — ใบสั่งแก้ 4 เปลี่ยนเป็นเช็คแชทก่อน)
         Bus::assertDispatchedTimes(SendDeliveryCard::class, 1);
         Bus::assertDispatched(SendDeliveryCard::class, fn (SendDeliveryCard $job): bool => str_contains($job->prefix, 'ยังไม่ส่งอัตโนมัติ')
-            && str_contains($job->prefix, 'งานค้างนาน')
-            && ! str_contains($job->prefix, 'slip_too_old'));
+            && str_contains($job->prefix, 'สลิปค้างนาน')
+            && str_contains($job->prefix, 'เช็คแชทก่อนว่าส่งของไปแล้วหรือยัง')
+            && ! str_contains($job->prefix, 'slip_too_old')
+            && ! str_contains($job->prefix, 'ให้คนกดส่งแทน'));
+    }
+
+    public function test_old_slip_message_with_fresh_slip_row_holds_without_calling_decisions_or_line(): void
+    {
+        Bus::fake();
+        Http::fake();
+        // ลูกค้าส่งสลิปไป 3 ชั่วโมงก่อน (เช่น ตอนระบบล่ม) แต่แถวสลิป+แถวงานเพิ่งถูกสร้างตอนฟื้น
+        // → เวลาที่เก่าที่สุดคือเวลาที่ลูกค้าส่ง → เกินเพดาน → ให้คน ห้ามเรียก decision/LINE
+        $delivery = $this->makeDelivery();
+        $this->setSlipMessageTime($delivery, now()->subHours(3)->getTimestampMs());
+        // created_at ของสลิปและแถวงานยังใหม่ (จาก setUp/makeDelivery)
+        $delivery = $delivery->fresh()->load('slipVerification');
+
+        $this->mockService(); // deliver ต้องไม่ถูกเรียก
+
+        $this->runJob($delivery);
+
+        Http::assertNothingSent(); // ด่านอายุงานไม่ผ่าน = ไม่เรียก decision
+        $fresh = $delivery->fresh();
+        $this->assertSame(AccountDelivery::STATUS_RESERVED, $fresh->status);
+        $this->assertSame(AccountDelivery::DECISION_HOLD, $fresh->auto_send_decision);
+        $this->assertSame('slip_too_old', $fresh->auto_send_reason);
+        Bus::assertDispatchedTimes(SendDeliveryCard::class, 1); // การ์ดปุ่มหนึ่งใบให้คนเช็ค
     }
 
     public function test_old_slip_with_fresh_delivery_row_still_holds(): void
@@ -285,6 +329,7 @@ class ProcessAutoDeliveryTest extends TestCase
         // แล้วฟื้น) → อายุต้องวัดจากเวลาสลิป ไม่ใช่ created_at ของแถวงาน
         $delivery = $this->makeDelivery();
         $delivery->slipVerification->forceFill(['created_at' => now()->subMinutes(20)])->save();
+        $this->setSlipMessageTime($delivery, now()->subMinutes(20)->getTimestampMs());
         $delivery->forceFill(['created_at' => now()])->save(); // แถวงานเพิ่งสร้าง
         $delivery = $delivery->fresh()->load('slipVerification');
 
@@ -307,6 +352,7 @@ class ProcessAutoDeliveryTest extends TestCase
         $this->bot->update(['auto_send_mode' => 'off']);
         $delivery = $this->makeDelivery();
         $delivery->slipVerification->forceFill(['created_at' => now()->subMinutes(20)])->save();
+        $this->setSlipMessageTime($delivery, now()->subMinutes(20)->getTimestampMs());
         $delivery = $delivery->fresh()->load('slipVerification');
 
         $this->mockService();
@@ -327,6 +373,7 @@ class ProcessAutoDeliveryTest extends TestCase
         $this->bot->update(['auto_send_mode' => 'shadow']);
         $delivery = $this->makeDelivery();
         $delivery->slipVerification->forceFill(['created_at' => now()->subMinutes(20)])->save();
+        $this->setSlipMessageTime($delivery, now()->subMinutes(20)->getTimestampMs());
         $delivery = $delivery->fresh()->load('slipVerification');
 
         $this->mockService();
