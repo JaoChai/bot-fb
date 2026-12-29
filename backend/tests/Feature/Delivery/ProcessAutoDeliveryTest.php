@@ -1,0 +1,433 @@
+<?php
+
+namespace Tests\Feature\Delivery;
+
+use App\Exceptions\DeliveryAlreadyHandledException;
+use App\Exceptions\LINEException;
+use App\Jobs\ProcessAutoDelivery;
+use App\Jobs\SendDeliveryCard;
+use App\Models\AccountDelivery;
+use App\Models\AccountDeliveryItem;
+use App\Models\Bot;
+use App\Models\Conversation;
+use App\Models\SlipVerification;
+use App\Models\User;
+use App\Services\Delivery\AccountDeliveryService;
+use App\Services\Delivery\AutoDeliveryEligibility;
+use App\Services\Delivery\DeliveryDecisionsService;
+use Illuminate\Contracts\Bus\Dispatcher;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Http;
+use Mockery;
+use Tests\TestCase;
+
+/**
+ * จ็อบประสานงานส่งของแทนคน (แผน Task 4): อ่านโหมดสดจากฐาน → ด่านตายตัว G1–G7
+ * → ด่าน Decision (veto-only) → deliver() จริง (โหมด on) → การ์ด Telegram ใบเดียวต่องาน
+ *
+ * เกณฑ์ที่ครอบ: ส่งครั้งเดียว/การ์ดเดียวไม่มีปุ่ม (3), ด่านตายตัวไม่ผ่าน = ไม่เรียก
+ * decision (4), decision ล่ม/ช้า = ไม่ส่ง + การ์ด + ไม่เกิน 1 ยิง (5), LINE พัง/กำกวม
+ * = ไม่ส่งซ้ำ ไม่คืน stock คนได้การ์ดเสมอ (6), สลับ off ระหว่างรอคิว = ไม่ส่งเอง (7)
+ */
+class ProcessAutoDeliveryTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private Bot $bot;
+
+    private Conversation $conversation;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        config(['services.openrouter.api_key' => 'test-openrouter-key']);
+        config(['delivery.auto_send.decisions_model' => 'google/gemini-decision-2']);
+        config(['delivery.enabled' => true]);
+
+        $user = User::factory()->owner()->create();
+        $this->bot = Bot::factory()->create([
+            'user_id' => $user->id,
+            'channel_type' => 'line',
+            'auto_delivery_enabled' => true,
+            'auto_send_mode' => 'on',
+        ]);
+        $this->conversation = Conversation::factory()->line()->create(['bot_id' => $this->bot->id]);
+    }
+
+    /** งานที่ผ่านด่านตายตัวครบ: สลิป summary ผ่าน EasySlip + รายการจองครบ + ยอดตรง */
+    private function makeDelivery(array $slipAttrs = [], array $deliveryAttrs = []): AccountDelivery
+    {
+        $slip = SlipVerification::create(array_merge([
+            'bot_id' => $this->bot->id,
+            'conversation_id' => $this->conversation->id,
+            'trans_ref' => 'TXN-TEST-1',
+            'amount' => 1100,
+            'status' => 'passed',
+            'order_source' => 'summary',
+        ], $slipAttrs));
+
+        $delivery = AccountDelivery::create(array_merge([
+            'bot_id' => $this->bot->id,
+            'conversation_id' => $this->conversation->id,
+            'slip_verification_id' => $slip->id,
+            'status' => AccountDelivery::STATUS_RESERVED,
+            'amount' => 1100,
+        ], $deliveryAttrs));
+
+        $delivery->items()->create([
+            'product_name' => 'Nolimit ส่วนตัว',
+            'kind' => AccountDeliveryItem::KIND_STOCK,
+            'qty' => 1,
+            'status' => AccountDeliveryItem::ST_RESERVED,
+            'stock_item_id' => 4501,
+        ]);
+
+        return $delivery->fresh()->load('items', 'slipVerification', 'bot', 'conversation');
+    }
+
+    private function fakeDecisionApproved(): void
+    {
+        Http::fake([
+            'openrouter.ai/api/v1/decisions' => Http::response([
+                'answers' => [
+                    'order_matches_chat' => ['type' => 'noul', 'noul' => 0.94],
+                    'has_anomaly_or_hold_signal' => ['type' => 'noul', 'noul' => 0.05],
+                    'multiple_orders_ambiguous' => ['type' => 'noul', 'noul' => 0.03],
+                ],
+            ]),
+        ]);
+    }
+
+    /**
+     * ผูกม็อกบริการส่งของ — ควบคุมพฤติกรรม deliver() เอง (พฤติกรรมภายในของ deliver()
+     * เช่น การคืน stock/แบ่งรอบ ครอบไว้แล้วใน AccountDeliveryDeliverTest)
+     * $behavior = Closure (AccountDelivery, string): คืนค่า/โยน = ผลของรอบส่ง
+     */
+    private function mockService(?callable $behavior = null): void
+    {
+        $service = Mockery::mock(AccountDeliveryService::class);
+        if ($behavior === null) {
+            $service->shouldReceive('deliver')->never();
+        } else {
+            $service->shouldReceive('deliver')->once()
+                ->withArgs(fn (AccountDelivery $d, string $name): bool => $name === 'Auto')
+                ->andReturnUsing($behavior);
+        }
+        $this->app->instance(AccountDeliveryService::class, $service);
+    }
+
+    private function runJob(AccountDelivery $delivery, bool $hasDuplicateWarning = false, string $duplicatePrefix = ''): void
+    {
+        $job = new ProcessAutoDelivery($delivery->id, $hasDuplicateWarning, $duplicatePrefix);
+        $job->handle(
+            app(AccountDeliveryService::class),
+            app(AutoDeliveryEligibility::class),
+            app(DeliveryDecisionsService::class),
+        );
+    }
+
+    // ── โหมด	on: ส่งเองจริง + การ์ดแจ้งผลใบเดียว ──────────────────────────────
+
+    public function test_on_mode_auto_delivers_and_dispatches_single_auto_sent_notice(): void
+    {
+        Bus::fake();
+        $this->fakeDecisionApproved();
+        $delivery = $this->makeDelivery();
+
+        $this->mockService(function (AccountDelivery $d): void {
+            $d->update([
+                'status' => AccountDelivery::STATUS_DELIVERED,
+                'confirmed_by' => 'Auto',
+                'delivered_at' => now(),
+            ]);
+        });
+
+        $this->runJob($delivery);
+
+        $fresh = $delivery->fresh();
+        $this->assertSame(AccountDelivery::STATUS_DELIVERED, $fresh->status);
+        $this->assertSame('Auto', $fresh->confirmed_by);
+        $this->assertSame(AccountDelivery::DECISION_AUTO_SENT, $fresh->auto_send_decision);
+        $this->assertSame('ok', $fresh->auto_send_reason);
+        $this->assertSame(['match' => 0.94, 'risk' => 0.05, 'ambiguous' => 0.03], $fresh->auto_send_scores);
+        $this->assertSame('google/gemini-decision-2', $fresh->auto_send_model);
+        $this->assertIsInt($fresh->auto_send_latency_ms);
+
+        // การ์ดใบเดียวไม่มีคำเตือน/เหตุผล (ส่งเองแล้ว) — เกณฑ์ข้อ 3
+        Bus::assertDispatchedTimes(SendDeliveryCard::class, 1);
+        Bus::assertDispatched(SendDeliveryCard::class, fn (SendDeliveryCard $job): bool => $job->deliveryId === $delivery->id && $job->prefix === '');
+    }
+
+    // ── โหมดซ้อม (shadow): บันทึกผล แต่ไม่ส่ง ไม่ชี้นำคนกด ─────────────────────
+
+    public function test_shadow_mode_evaluates_decision_records_would_send_never_delivers_and_sends_normal_card(): void
+    {
+        Bus::fake();
+        $this->fakeDecisionApproved();
+        $this->bot->update(['auto_send_mode' => 'shadow']);
+        $delivery = $this->makeDelivery();
+
+        $this->mockService(); // deliver ต้องไม่ถูกเรียก
+
+        $this->runJob($delivery);
+
+        $fresh = $delivery->fresh();
+        $this->assertSame(AccountDelivery::STATUS_RESERVED, $fresh->status);
+        $this->assertSame(AccountDelivery::DECISION_WOULD_SEND, $fresh->auto_send_decision);
+        $this->assertSame('ok', $fresh->auto_send_reason);
+        $this->assertSame(['match' => 0.94, 'risk' => 0.05, 'ambiguous' => 0.03], $fresh->auto_send_scores);
+
+        // การ์ดเดิมทุกประการ ไม่มีป้ายซ้อม/ผลตัดสิน (ไม่ชี้นำ) — เกณฑ์ข้อ 2
+        Bus::assertDispatchedTimes(SendDeliveryCard::class, 1);
+        Bus::assertDispatched(SendDeliveryCard::class, fn (SendDeliveryCard $job): bool => $job->prefix === '');
+    }
+
+    public function test_shadow_hold_does_not_leak_verdict_to_card(): void
+    {
+        Bus::fake();
+        Http::fake(); // ด่านตายตัวไม่ผ่าน → ต้องไม่มีการยิง
+        $this->bot->update(['auto_send_mode' => 'shadow']);
+        $delivery = $this->makeDelivery(['order_source' => 'llm']);
+
+        $this->mockService();
+
+        $this->runJob($delivery);
+
+        $fresh = $delivery->fresh();
+        $this->assertSame(AccountDelivery::DECISION_HOLD, $fresh->auto_send_decision); // บันทึกในฐาน
+        $this->assertSame('order_source_llm', $fresh->auto_send_reason);
+        Http::assertNothingSent();
+
+        // แต่การ์ดไม่บอกผลตัดสิน ( Prefix ว่างเหมือนโหมด off) — เกณฑ์ข้อ 2
+        Bus::assertDispatched(SendDeliveryCard::class, fn (SendDeliveryCard $job): bool => $job->prefix === '');
+    }
+
+    // ── ด่านตายตัวไม่ผ่าน: ไม่เรียก Decisions API แม้คะแนนเต็ม ──────────────────
+
+    public function test_hard_gate_failure_never_calls_decisions_api_and_dispatches_card_with_reason(): void
+    {
+        Bus::fake();
+        Http::fake(); // จับทุกการยิง — ต้องไม่มีเลย
+        $delivery = $this->makeDelivery(['order_source' => 'llm']);
+
+        $this->mockService();
+
+        $this->runJob($delivery);
+
+        Http::assertNothingSent(); // ด่านตายตัวไม่ผ่าน = ไม่เรียก decision (เกณฑ์ข้อ 4)
+        $fresh = $delivery->fresh();
+        $this->assertSame(AccountDelivery::DECISION_HOLD, $fresh->auto_send_decision);
+        $this->assertSame('order_source_llm', $fresh->auto_send_reason);
+        $this->assertNull($fresh->auto_send_scores); // ยังไม่ได้ยิง = ไม่มีคะแนน
+
+        // โหมด	on → การ์ดพร้อมเหตุผลภาษาไทยสั้น ๆ (ห้ามแสดงรหัสเหตุผล) — จุดแก้ 6
+        Bus::assertDispatchedTimes(SendDeliveryCard::class, 1);
+        Bus::assertDispatched(SendDeliveryCard::class, function (SendDeliveryCard $job): bool {
+            return str_contains($job->prefix, 'ยังไม่ส่งอัตโนมัติ')
+                && str_contains($job->prefix, 'ระบบเดออเดอร์จากแชท')
+                && ! str_contains($job->prefix, 'order_source_llm');
+        });
+    }
+
+    // ── ด่าน Decision ไม่ผ่าน/ล่ม/ช้า: ไม่ส่ง + การ์ด + ไม่เกิน 1 ยิง ─────────────
+
+    public function test_decision_rejection_holds_and_dispatches_card_with_reason(): void
+    {
+        Bus::fake();
+        Http::fake([
+            'openrouter.ai/api/v1/decisions' => Http::response([
+                'answers' => [
+                    'order_matches_chat' => ['type' => 'noul', 'noul' => 0.5],
+                    'has_anomaly_or_hold_signal' => ['type' => 'noul', 'noul' => 0.05],
+                    'multiple_orders_ambiguous' => ['type' => 'noul', 'noul' => 0.03],
+                ],
+            ]),
+        ]);
+        $delivery = $this->makeDelivery();
+
+        $this->mockService();
+
+        $this->runJob($delivery);
+
+        $fresh = $delivery->fresh();
+        $this->assertSame(AccountDelivery::STATUS_RESERVED, $fresh->status);
+        $this->assertSame(AccountDelivery::DECISION_HOLD, $fresh->auto_send_decision);
+        $this->assertSame('decision_low_match', $fresh->auto_send_reason);
+        $this->assertSame(['match' => 0.5, 'risk' => 0.05, 'ambiguous' => 0.03], $fresh->auto_send_scores);
+
+        Bus::assertDispatched(SendDeliveryCard::class, function (SendDeliveryCard $job): bool {
+            return str_contains($job->prefix, 'ยังไม่ส่งอัตโนมัติ')
+                && ! str_contains($job->prefix, 'decision_low_match');
+        });
+    }
+
+    public function test_decision_connection_failure_holds_without_retry_and_alerts_human(): void
+    {
+        Bus::fake();
+        Http::fake([
+            'openrouter.ai/api/v1/decisions' => fn () => throw new ConnectionException('timed out'),
+        ]);
+        $delivery = $this->makeDelivery();
+
+        $this->mockService();
+
+        $this->runJob($delivery);
+
+        $fresh = $delivery->fresh();
+        $this->assertSame(AccountDelivery::DECISION_HOLD, $fresh->auto_send_decision);
+        $this->assertSame('decision_connection', $fresh->auto_send_reason);
+
+        // เรียกไม่เกิน 1 ครั้ง (เกณฑ์ข้อ 5) — ไม่มี retry
+        Http::assertSentCount(1);
+        Bus::assertDispatchedTimes(SendDeliveryCard::class, 1);
+    }
+
+    // ── LINE พัง: ไม่ส่งซ้ำ ไม่คืน stock คนได้การ์ดเสมอ (เกณฑ์ข้อ 6) ────────────
+
+    public function test_line_4xx_failure_marks_auto_failed_does_not_retry_does_not_return_stock_and_alerts_human(): void
+    {
+        Bus::fake();
+        $this->fakeDecisionApproved();
+        $delivery = $this->makeDelivery();
+
+        // deliver() พังชัดเจนก่อนถึงลูกค้า (LINE 4xx) → สถานะกลับ reserved ของยังจองไว้
+        $this->mockService(function (AccountDelivery $d): void {
+            $d->update(['status' => AccountDelivery::STATUS_RESERVED]);
+
+            throw new LINEException('Failed to send LINE push: rejected', 400);
+        });
+
+        $this->runJob($delivery);
+
+        $fresh = $delivery->fresh();
+        $this->assertSame(AccountDelivery::STATUS_RESERVED, $fresh->status);
+        $this->assertSame(AccountDelivery::DECISION_AUTO_FAILED, $fresh->auto_send_decision);
+        $this->assertSame('deliver_failed', $fresh->auto_send_reason);
+
+        // การ์ดแจ้งคนพร้อมปุ่มกดส่ง/ยกเลิกได้ (สถานะยัง reserved → sendCard ใส่ปุ่มตามเดิม)
+        Bus::assertDispatchedTimes(SendDeliveryCard::class, 1);
+        Bus::assertDispatched(SendDeliveryCard::class, fn (SendDeliveryCard $job): bool => str_contains($job->prefix, 'ส่งอัตโนมัติไม่สำเร็จ'));
+    }
+
+    public function test_line_5xx_or_timeout_marks_auto_unknown_alerts_human_without_cancel(): void
+    {
+        Bus::fake();
+        $this->fakeDecisionApproved();
+        $delivery = $this->makeDelivery();
+
+        // ผลกำกวม (LINE 5xx/หมดเวลา) → ไม่รู้ว่าถึงลูกค้าหรือยัง ห้ามกลับ reserved
+        $this->mockService(function (AccountDelivery $d): void {
+            $d->update(['status' => AccountDelivery::STATUS_DELIVERY_UNKNOWN]);
+
+            throw new LINEException('Failed to send LINE push: server error', 500);
+        });
+
+        $this->runJob($delivery);
+
+        $fresh = $delivery->fresh();
+        $this->assertSame(AccountDelivery::STATUS_DELIVERY_UNKNOWN, $fresh->status);
+        $this->assertSame(AccountDelivery::DECISION_AUTO_UNKNOWN, $fresh->auto_send_decision);
+        $this->assertSame('deliver_unknown', $fresh->auto_send_reason);
+
+        // การ์ดเตือนเช็คแชท (ไม่มีปุ่ม — sendCard วาง keyboard=null ให้สถานะนี้) + ไม่เรียก cancel()
+        Bus::assertDispatchedTimes(SendDeliveryCard::class, 1);
+        Bus::assertDispatched(SendDeliveryCard::class, fn (SendDeliveryCard $job): bool => str_contains($job->prefix, 'ผลกำกวม'));
+    }
+
+    public function test_already_handled_delivery_skips_silently_without_duplicate_card(): void
+    {
+        Bus::fake();
+        $this->fakeDecisionApproved();
+        $delivery = $this->makeDelivery();
+
+        // คนกดปุ่มไปก่อนจ็อบถึง — deliver() โยน DeliveryAlreadyHandledException
+        $this->mockService(function (): void {
+            throw new DeliveryAlreadyHandledException('delivered');
+        });
+
+        $this->runJob($delivery);
+
+        // ต้องจบเงียบ ๆ ไม่ยิงการ์ดซ้ำ (กันสองใบต่องาน)
+        Bus::assertNotDispatched(SendDeliveryCard::class);
+    }
+
+    // ── สวิตช์: สลับเป็น off ระหว่างงานรอคิว (เกณฑ์ข้อ 7) ────────────────────────
+
+    public function test_toggling_off_mid_queue_prevents_auto_send(): void
+    {
+        Bus::fake();
+        Http::fake(); // จับทุกการยิง — โหมด off ต้องไม่เรียกอะไรเลย
+        $delivery = $this->makeDelivery();
+
+        // จ็อบถูกส่งตอนโหมด	on แต่สลับเป็น off ก่อนจ็อบรัน → อ่านสดจากฐานต้องเห็น off
+        $this->bot->update(['auto_send_mode' => 'off']);
+
+        $this->mockService();
+
+        $this->runJob($delivery);
+
+        Http::assertNothingSent();
+        $fresh = $delivery->fresh();
+        $this->assertSame(AccountDelivery::STATUS_RESERVED, $fresh->status);
+        $this->assertNull($fresh->auto_send_decision); // โหมด off = พฤติกรรมเดิม ไม่มี audit
+        Bus::assertDispatchedTimes(SendDeliveryCard::class, 1); // กลับไปการ์ดปุ่มเดิม
+    }
+
+    // ── งานตายกลางทาง (จุดแก้ 2): failed() ออกการ์ดให้คนเสมอ อ่านสถานะล่าสุด ──────
+
+    public function test_failed_alerts_human_with_review_card_when_still_reserved(): void
+    {
+        Bus::fake();
+        $delivery = $this->makeDelivery();
+
+        (new ProcessAutoDelivery($delivery->id))->failed(new \RuntimeException('worker died'));
+
+        $fresh = $delivery->fresh();
+        $this->assertSame(AccountDelivery::DECISION_HOLD, $fresh->auto_send_decision);
+        $this->assertSame('job_died', $fresh->auto_send_reason);
+        // สถานะยัง reserved → การ์ดรีวิวปกติ (พร้อมปุ่ม) ไม่มีคำเตือนกำกวม
+        Bus::assertDispatched(SendDeliveryCard::class, fn (SendDeliveryCard $job): bool => $job->prefix === '');
+    }
+
+    public function test_failed_warns_check_chat_without_buttons_when_status_unknown(): void
+    {
+        Bus::fake();
+        $delivery = $this->makeDelivery();
+        $delivery->update(['status' => AccountDelivery::STATUS_DELIVERY_UNKNOWN]);
+
+        (new ProcessAutoDelivery($delivery->id))->failed(new \RuntimeException('worker died mid-push'));
+
+        $fresh = $delivery->fresh();
+        $this->assertSame(AccountDelivery::DECISION_AUTO_UNKNOWN, $fresh->auto_send_decision);
+        $this->assertSame('job_died_unknown', $fresh->auto_send_reason);
+        // ผลกำกวม → เตือนเช็คแชท ห้ามส่งซ้ำ ( Prefix กำกวม → sendCard ไม่มีปุ่ม)
+        Bus::assertDispatched(SendDeliveryCard::class, fn (SendDeliveryCard $job): bool => str_contains($job->prefix, 'ผลกำกวม'));
+    }
+
+    // ── dispatch ไม่สำเร็จ: ถอยไป SendDeliveryCard ทันที (จุดแก้ 2) ──────────────
+
+    public function test_dispatch_failure_falls_back_to_send_delivery_card(): void
+    {
+        $delivery = $this->makeDelivery();
+
+        $calls = [];
+        $dispatcher = Mockery::mock(Dispatcher::class);
+        $dispatcher->shouldReceive('dispatch')->andReturnUsing(function (object $job) use (&$calls): null {
+            $calls[] = $job::class;
+            if (count($calls) === 1) {
+                throw new \RuntimeException('queue down'); // คิวล่มตอนยิง ProcessAutoDelivery
+            }
+
+            return null;
+        });
+        $this->app->instance(Dispatcher::class, $dispatcher);
+
+        ProcessAutoDelivery::dispatchSafely($delivery->id, false, '');
+
+        // ยิง ProcessAutoDelivery พัง → ถอยไป SendDeliveryCard ทันที (คนได้การ์ดเสมอ)
+        $this->assertSame([ProcessAutoDelivery::class, SendDeliveryCard::class], $calls);
+    }
+}
