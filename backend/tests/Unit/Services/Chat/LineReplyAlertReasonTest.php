@@ -96,20 +96,28 @@ class LineReplyAlertReasonTest extends TestCase
     }
 
     // -------------------------------------------------------------------------
-    // fix4 — criterion 3: the 429 reason must say the message did NOT reach the
-    // customer and that it is usually the monthly quota (429 can also be rate
-    // limiting, so "ส่วนใหญ่" / usually, not "always"). On the old head the
-    // wording reads "การส่งข้อความนี้ถึงลูกค้าไม่ได้" and lacks "ส่งไม่ถึงลูกค้า".
+    // fix5 — criterion 3: the 429 reason is trimmed to "LINE ไม่รับข้อความ (429)
+    // ส่วนใหญ่เกิดจากโควต้าเดือนนี้เต็ม" — the trailing "ข้อความนี้ส่งไม่ถึงลูกค้า"
+    // is removed because the full-alert footer now carries the "did not reach /
+    // check the chat first" guidance. On 565a0bf4 the reason still carries the
+    // untrimmed trailing clause, so this fails with that symptom.
     // -------------------------------------------------------------------------
 
-    public function test_quota_full_429_reason_says_message_did_not_reach_customer(): void
+    public function test_quota_full_429_reason_is_trimmed(): void
     {
         $reason = LineReplyAlertService::reasonFor(
             new LINEException('Failed to send LINE push: You have reached your monthly limit.', 429)
         );
 
-        $this->assertStringContainsString('429', $reason);
-        $this->assertStringContainsString('โควต้าเดือนนี้เต็ม', $reason);
-        $this->assertStringContainsString('ส่งไม่ถึงลูกค้า', $reason);
+        $this->assertSame(
+            'LINE ไม่รับข้อความ (429) ส่วนใหญ่เกิดจากโควต้าเดือนนี้เต็ม',
+            $reason,
+            'The 429 reason must be the trimmed quota-full phrase.'
+        );
+        $this->assertStringNotContainsString(
+            'ส่งไม่ถึงลูกค้า',
+            $reason,
+            'The trailing "did not reach the customer" clause is removed (the footer carries it now).'
+        );
     }
 }

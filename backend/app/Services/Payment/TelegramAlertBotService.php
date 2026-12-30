@@ -140,14 +140,16 @@ class TelegramAlertBotService
     /**
      * แจ้งเจ้าของว่า "ข้อความตอบลูกค้าผ่าน LINE ส่งไม่สำเร็จ" (เหตุการณ์ 30 ธ.ค. 2026:
      * โควต้า push หมด + MultipleBubblesService กลบ exception → งานขึ้น DONE แต่ลูกค้า
-     * ไม่ได้ข้อความ) เจ้าของต้องตอบลูกค้าผ่าน LINE OA เอง
+     * ไม่ได้ข้อความ) — fix5: หัวข้อและบรรทัดท้ายไม่ชวนให้ตอบซ้ำเมื่อไม่รู้ผล
+     * (ดู $unknownResult: หมดเวลา / 5xx → "ไม่รู้ว่าถึงหรือไม่" + ชวนเปิดแชทดูก่อน)
      * ไม่มีทางโยน exception — ไม่มี plugin / config หาย / API ล่ม = log แล้วจบ
      *
+     * @param  bool  $unknownResult  ผลการส่งไม่รู้ (timeout / LINE 5xx) → หัวข้อ "ไม่รู้ว่าถึงหรือไม่"
      * @return bool true = ส่งเข้า Telegram สำเร็จ (ผู้เรียกกันแจ้งซ้ำได้);
      *              false = ไม่ได้ส่ง (ไม่มีเป้าหมาย / API ล้ม) — ผู้เรียกต้องคืนช่อง
      *              throttle ให้เหตุการณ์ถัดไปลองใหม่ (fix3 criterion 3)
      */
-    public function notifyLineUndelivered(Bot $bot, string $roomLabel, string $reason): bool
+    public function notifyLineUndelivered(Bot $bot, string $roomLabel, string $reason, bool $unknownResult = false): bool
     {
         try {
             $targets = $this->alertTargets($bot, 'LINE undelivered alert');
@@ -157,10 +159,14 @@ class TelegramAlertBotService
             }
             [$token, $chatId] = $targets;
 
-            $text = '🚨 <b>LINE ข้อความถึงลูกค้าไม่สำเร็จ</b> ('.self::esc($bot->name).")\n"
+            $header = $unknownResult
+                ? '🚨 <b>LINE ไม่รู้ว่าข้อความถึงลูกค้าหรือไม่</b>'
+                : '🚨 <b>LINE ข้อความถึงลูกค้าไม่สำเร็จ</b>';
+
+            $text = $header.' ('.self::esc($bot->name).")\n"
                 .'ห้อง: '.self::esc($roomLabel)."\n"
                 .'เหตุผล: '.self::esc($reason)."\n"
-                .'กรุณาตอบลูกค้าผ่าน LINE OA เอง';
+                .'เปิดแชทใน LINE OA ดูก่อน ถ้าลูกค้ายังไม่ได้คำตอบครบ ค่อยตอบเอง';
 
             return $this->sendMessage($token, $chatId, $text) !== null;
         } catch (\Throwable $e) {

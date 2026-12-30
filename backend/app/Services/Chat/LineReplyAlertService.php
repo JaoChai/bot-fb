@@ -31,7 +31,7 @@ class LineReplyAlertService
      * carry raw LINE / exception text (it can contain LINE user ids or Telegram
      * keys) — only these strings, which keep the four categories distinct.
      */
-    public const REASON_QUOTA_FULL = 'LINE ไม่รับข้อความ (429) ส่วนใหญ่เกิดจากโควต้าเดือนนี้เต็ม ข้อความนี้ส่งไม่ถึงลูกค้า';
+    public const REASON_QUOTA_FULL = 'LINE ไม่รับข้อความ (429) ส่วนใหญ่เกิดจากโควต้าเดือนนี้เต็ม';
 
     public const REASON_UNKNOWN = 'เชื่อมต่อ LINE ไม่สำเร็จหรือหมดเวลา — ไม่รู้ผลว่าส่งถึงลูกค้าหรือไม่ กรุณาดูแชทก่อนตอบลูกค้าซ้ำเพื่อเลี่ยงข้อความซ้ำ';
 
@@ -121,7 +121,16 @@ class LineReplyAlertService
                     ? "แชท #{$conversation->id}"
                     : 'ห้อง LINE ไม่ระบุห้องแชท');
 
-            $sent = $this->telegram->notifyLineUndelivered($bot, $roomLabel, mb_substr($reason, 0, 200));
+            // fix5: the unknown-result reason (timeout / LINE 5xx) gets a header
+            // that says the delivery result is UNKNOWN, not "failed" — so the
+            // owner checks the chat before replying instead of duplicating a
+            // message that may already have been delivered.
+            $sent = $this->telegram->notifyLineUndelivered(
+                $bot,
+                $roomLabel,
+                mb_substr($reason, 0, 200),
+                $reason === self::REASON_UNKNOWN,
+            );
 
             if (! $sent) {
                 // Telegram did not accept the alert — release the throttle slot

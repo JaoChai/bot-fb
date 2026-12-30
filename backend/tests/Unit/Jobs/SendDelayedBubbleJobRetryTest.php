@@ -27,6 +27,12 @@ use Tests\TestCase;
  * job once (the payload the queue stores), then unserialize a FRESH copy per
  * attempt — so any property mutated inside handle() is correctly lost.
  *
+ * fix5: the legacy-job (no pushRetryKey) case is now covered through the REAL
+ * database queue + worker in SendDelayedBubbleJobQueueWorkerTest, because the
+ * retry key for old jobs comes from the queue payload UUID ($this->job?->uuid())
+ * — which only exists when the job runs through a queue, not via a direct
+ * handle() call.
+ *
  * @see https://developers.line.biz/en/docs/messaging-api/retrying-api-request/
  */
 class SendDelayedBubbleJobRetryTest extends TestCase
@@ -145,54 +151,5 @@ class SendDelayedBubbleJobRetryTest extends TestCase
             $result['keys'][1],
             'The retry key must still be reused even when the 409 counts as a failure.'
         );
-    }
-
-    /**
-     * Criterion 1: a job queued by OLDER code (payload has no retry-key
-     * property) must still work and reuse one key across attempts — a stable
-     * derived key, because a randomly generated key would change every attempt.
-     */
-    public function test_old_queued_job_reuses_a_stable_derived_key(): void
-    {
-        $bot = $this->persistedBot();
-        $job = new SendDelayedBubbleJob($bot, self::LINE_USER, 'Hello bubble 2', 2, 3);
-
-        // Jobs queued before the retry-key property existed carry no key in
-        // their payload. Simulate that by clearing the property when it exists.
-        if (property_exists($job, 'pushRetryKey')) {
-            $job->pushRetryKey = null;
-        }
-
-        $payload = serialize($job);
-
-        $keys = [];
-        $attempts = 0;
-
-        Http::fake([
-            'api.line.me/*' => function ($request) use (&$keys, &$attempts) {
-                $keys[] = $request->header('X-Line-Retry-Key')[0] ?? null;
-                $attempts++;
-
-                return $attempts === 1
-                    ? Http::response(['message' => 'Internal Server Error'], 500)
-                    : Http::response([], 200);
-            },
-        ]);
-
-        foreach ([0, 1] as $i) {
-            try {
-                unserialize($payload)->handle(app(LINEService::class));
-            } catch (\Throwable) {
-                // attempt 1 fails on the 500; attempt 2 succeeds.
-            }
-        }
-
-        $this->assertCount(2, $keys);
-        $this->assertSame(
-            $keys[0],
-            $keys[1],
-            'An old-generation job must reuse the same (derived) key across attempts.'
-        );
-        $this->assertTrue(Str::isUuid($keys[0]), 'The derived retry key must be a UUID.');
     }
 }

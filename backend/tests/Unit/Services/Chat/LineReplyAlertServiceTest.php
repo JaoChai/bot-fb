@@ -69,7 +69,7 @@ class LineReplyAlertServiceTest extends TestCase
         $telegram = Mockery::mock(TelegramAlertBotService::class);
         $telegram->shouldReceive('hasAlertTarget')->once()->andReturn(true);
         $telegram->shouldReceive('notifyLineUndelivered')->once()
-            ->with(Mockery::type(Bot::class), 'คุณสมชาย', 'push failed: 429');
+            ->withAndOthers(Mockery::type(Bot::class), 'คุณสมชาย', 'push failed: 429');
 
         $service = new LineReplyAlertService($telegram);
         $service->notifyUndelivered(
@@ -92,7 +92,7 @@ class LineReplyAlertServiceTest extends TestCase
         $conversation = $this->makePersistedConversation('U_room_123', null);
 
         $telegram->shouldReceive('notifyLineUndelivered')->once()
-            ->with(Mockery::type(Bot::class), 'แชท #'.$conversation->id, 'push failed: 429');
+            ->withAndOthers(Mockery::type(Bot::class), 'แชท #'.$conversation->id, 'push failed: 429');
 
         $service = new LineReplyAlertService($telegram);
         $service->notifyUndelivered(
@@ -110,7 +110,7 @@ class LineReplyAlertServiceTest extends TestCase
         $telegram = Mockery::mock(TelegramAlertBotService::class);
         $telegram->shouldReceive('hasAlertTarget')->andReturn(true);
         $telegram->shouldReceive('notifyLineUndelivered')->twice()
-            ->with(
+            ->withAndOthers(
                 Mockery::type(Bot::class),
                 Mockery::on(fn ($label) => ! str_contains((string) $label, 'U_secret')
                     && ! str_contains((string) $label, 'U_another')),
