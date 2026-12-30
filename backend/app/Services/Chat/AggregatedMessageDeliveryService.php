@@ -16,7 +16,7 @@ class AggregatedMessageDeliveryService
         private LINEService $line,
         private MultipleBubblesService $bubbles,
         private PaymentFlexService $paymentFlex,
-        private ?LineReplyAlertService $alerts = null,
+        private LineReplyAlertService $alerts,
     ) {}
 
     /**
@@ -105,6 +105,6 @@ class AggregatedMessageDeliveryService
 
     private function alertUndelivered(Bot $bot, Conversation $conversation, string $userId, string $reason): void
     {
-        $this->alerts?->notifyUndelivered($bot, $conversation, $userId, $reason);
+        $this->alerts->notifyUndelivered($bot, $conversation, $userId, $reason);
     }
 }

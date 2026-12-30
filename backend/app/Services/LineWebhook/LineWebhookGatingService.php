@@ -12,7 +12,7 @@ class LineWebhookGatingService
     public function __construct(
         private readonly RateLimitService $rateLimit,
         private readonly LINEService $line,
-        private readonly ?LineReplyAlertService $alerts = null,
+        private readonly LineReplyAlertService $alerts,
     ) {}
 
     public function check(WebhookContext $ctx): void
@@ -58,7 +58,7 @@ class LineWebhookGatingService
 
             // The customer got nothing and nobody knew (2026-12-30 incident
             // class) — alert the owner, throttled per room, 30 min.
-            $this->alerts?->notifyUndelivered(
+            $this->alerts->notifyUndelivered(
                 $ctx->bot,
                 $ctx->conversation,
                 $userId,

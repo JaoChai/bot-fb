@@ -58,7 +58,7 @@ class VisionHandler
         private readonly MultipleBubblesService $bubblesService,
         private readonly PaymentFlexService $paymentFlexService,
         private readonly FlowPluginService $flowPluginService,
-        private readonly ?LineReplyAlertService $alerts = null,
+        private readonly LineReplyAlertService $alerts,
     ) {}
 
     /**
@@ -204,7 +204,7 @@ class VisionHandler
                     : $this->bubblesService->sendBubbles($this->bot, $userId, null, $bubbles, $conversation);
 
                 if (! $ok) {
-                    $this->alerts?->notifyUndelivered($this->bot, $conversation, $userId, 'bubble delivery failed (see logs)');
+                    $this->alerts->notifyUndelivered($this->bot, $conversation, $userId, 'bubble delivery failed (see logs)');
                 }
             } else {
                 $transformed = $this->paymentFlexService->tryConvertToFlex($responseContent, $conversation);
@@ -213,7 +213,7 @@ class VisionHandler
                 try {
                     $lineService->replyWithFallback($this->bot, $replyToken, $userId, [$transformed], $retryKey);
                 } catch (\Exception $e) {
-                    $this->alerts?->notifyUndelivered($this->bot, $conversation, $userId, 'reply delivery failed: '.$e->getMessage());
+                    $this->alerts->notifyUndelivered($this->bot, $conversation, $userId, 'reply delivery failed: '.$e->getMessage());
 
                     throw $e;
                 }
