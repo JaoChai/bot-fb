@@ -116,7 +116,7 @@ class ResponseHoursReplyService
                 $bot,
                 $conversation,
                 $userId,
-                'holiday message failed: '.$e->getMessage(),
+                LineReplyAlertService::reasonFor($e),
             );
 
             return false;
@@ -151,7 +151,7 @@ class ResponseHoursReplyService
                 $bot,
                 $conversation,
                 $userId,
-                'offline message failed: '.$e->getMessage(),
+                LineReplyAlertService::reasonFor($e),
             );
 
             return false;

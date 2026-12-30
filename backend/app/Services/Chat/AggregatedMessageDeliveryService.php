@@ -2,13 +2,13 @@
 
 namespace App\Services\Chat;
 
+use App\Exceptions\LineDeliveryUnknownException;
 use App\Models\Bot;
 use App\Models\Conversation;
 use App\Models\Message;
 use App\Services\LINEService;
 use App\Services\MultipleBubblesService;
 use App\Services\PaymentFlexService;
-use RuntimeException;
 
 class AggregatedMessageDeliveryService
 {
@@ -41,7 +41,7 @@ class AggregatedMessageDeliveryService
         try {
             $this->deliverInner($bot, $conversation, $botMessage, $externalUserId, $replyToken);
         } catch (\Throwable $e) {
-            $this->alertUndelivered($bot, $conversation, $externalUserId, $e->getMessage());
+            $this->alertUndelivered($bot, $conversation, $externalUserId, LineReplyAlertService::reasonFor($e));
 
             throw $e;
         }
@@ -73,7 +73,7 @@ class AggregatedMessageDeliveryService
                 // MultipleBubblesService swallows per-bubble exceptions and
                 // reports failure by return value only — surface it to the
                 // owner instead of letting the job die silently.
-                $this->alertUndelivered($bot, $conversation, $externalUserId, 'bubble delivery failed (see logs)');
+                $this->alertUndelivered($bot, $conversation, $externalUserId, LineReplyAlertService::REASON_OTHER);
             }
 
             return;
@@ -99,7 +99,7 @@ class AggregatedMessageDeliveryService
         $result = $this->line->replyOrPush($bot, $replyToken, $userId, $messages, $this->line->generateRetryKey());
 
         if (($result['method'] ?? null) === 'unknown') {
-            throw new RuntimeException('LINE reply result unknown (timeout): message may or may not have been delivered');
+            throw new LineDeliveryUnknownException('LINE reply result unknown (timeout): message may or may not have been delivered');
         }
     }
 

@@ -373,7 +373,7 @@ class ProcessLINEWebhook implements ShouldQueue
                     $this->bot,
                     null,
                     $userId,
-                    'circuit fallback push failed: '.$e->getMessage(),
+                    LineReplyAlertService::reasonFor($e),
                 );
             } catch (\Throwable $alertError) {
                 Log::warning('circuitFallback alert failed', [
@@ -996,7 +996,7 @@ class ProcessLINEWebhook implements ShouldQueue
                 $this->bot,
                 $conversation,
                 $userId,
-                'reply delivery failed: '.$e->getMessage()
+                LineReplyAlertService::reasonFor($e)
             );
 
             throw $e;
@@ -1027,7 +1027,7 @@ class ProcessLINEWebhook implements ShouldQueue
                 $this->bot,
                 $conversation,
                 $userId,
-                'bubble delivery failed (see logs)'
+                LineReplyAlertService::REASON_OTHER
             );
         }
     }
@@ -1068,7 +1068,7 @@ class ProcessLINEWebhook implements ShouldQueue
                 $this->bot,
                 null,
                 $userId,
-                'rate-limit notice failed: '.$e->getMessage(),
+                LineReplyAlertService::reasonFor($e),
             );
         }
     }

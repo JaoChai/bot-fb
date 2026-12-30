@@ -507,7 +507,7 @@ class LineWebhookOutputServiceTest extends TestCase
 
         $alerts = Mockery::mock(LineReplyAlertService::class);
         $alerts->shouldReceive('notifyUndelivered')->once()
-            ->with(Mockery::type(Bot::class), $conv, 'U_test', 'bubble delivery failed (see logs)');
+            ->with(Mockery::type(Bot::class), $conv, 'U_test', LineReplyAlertService::REASON_OTHER);
 
         $paymentFlex = Mockery::mock(PaymentFlexService::class);
         $paymentFlex->shouldReceive('tryConvertToFlex')

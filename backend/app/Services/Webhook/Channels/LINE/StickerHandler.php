@@ -121,7 +121,7 @@ class StickerHandler
                     $this->bot,
                     $conversation,
                     $userId,
-                    'sticker reply failed: '.$e->getMessage(),
+                    LineReplyAlertService::reasonFor($e),
                 );
             } catch (\Throwable $alertError) {
                 Log::warning('StickerHandler alert failed', [

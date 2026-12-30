@@ -136,17 +136,29 @@ class LineReplyAlertContainerWiringTest extends TestCase
     }
 
     /**
-     * A Telegram alert naming the customer was sent (the throttle keeps it to
-     * one per room per 30 minutes, and each test triggers a single failure).
+     * A Telegram alert naming the customer was sent — EXACTLY ONE (QA fix3:
+     * Http::assertSent alone misses duplicates, so count the recorded
+     * Telegram requests). The alert must not carry the LINE user id and must
+     * not carry raw LINE / exception text (fix3 criterion 4): on the old head
+     * the reason is the raw LINE message, so the "no raw text" assertion fails.
      */
     private function assertTelegramAlertNamingCustomer(): void
     {
-        Http::assertSent(function ($request) {
+        $alerts = Http::recorded(fn ($request) => str_contains($request->url(), 'api.telegram.org'));
+
+        $this->assertCount(1, $alerts, 'Exactly one Telegram alert per failure event.');
+
+        foreach ($alerts as [$request, $response]) {
             $text = json_decode((string) $request->body(), true)['text'] ?? '';
 
-            return str_contains($request->url(), 'api.telegram.org')
-                && str_contains($text, self::CUSTOMER_NAME);
-        });
+            $this->assertStringContainsString(self::CUSTOMER_NAME, $text);
+            $this->assertStringNotContainsString(self::LINE_USER, $text);
+            $this->assertStringNotContainsString(
+                'You have reached your monthly limit',
+                $text,
+                'The alert must use a controlled reason, not the raw LINE message.'
+            );
+        }
     }
 
     // -------------------------------------------------------------------------

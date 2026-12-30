@@ -62,7 +62,7 @@ class LineWebhookGatingService
                 $ctx->bot,
                 $ctx->conversation,
                 $userId,
-                'rate-limit notice failed: '.$e->getMessage(),
+                LineReplyAlertService::reasonFor($e),
             );
         }
     }

@@ -163,8 +163,34 @@ class LineReplyAlertServiceTest extends TestCase
     {
         $telegram = Mockery::mock(TelegramAlertBotService::class);
         $telegram->shouldReceive('hasAlertTarget')->andReturn(true);
-        // Two failures in the same room inside the TTL → one alert.
-        $telegram->shouldReceive('notifyLineUndelivered')->once();
+        // Two failures in the same room inside the TTL → one alert (the send
+        // SUCCEEDS, so the throttle slot stays reserved).
+        $telegram->shouldReceive('notifyLineUndelivered')->once()->andReturn(true);
+
+        $service = new LineReplyAlertService($telegram);
+        $conversation = $this->makeConversation('U_room_123');
+
+        $service->notifyUndelivered($this->makeBot(), $conversation, 'U_x', 'reason 1');
+        $service->notifyUndelivered($this->makeBot(), $conversation, 'U_x', 'reason 2');
+
+        $this->addToAssertionCount(1);
+    }
+
+    /**
+     * fix3 (2026-12-30) QA finding — criterion 3: when the Telegram send
+     * FAILS, the throttle slot must be released so the next failure in the
+     * same room can still alert. A failed alert must not silence the room for
+     * 30 minutes. On the old head the slot is reserved before the send and
+     * never released, so the second event is throttled and this test fails.
+     */
+    public function test_failed_telegram_send_releases_throttle_for_next_event(): void
+    {
+        $telegram = Mockery::mock(TelegramAlertBotService::class);
+        $telegram->shouldReceive('hasAlertTarget')->andReturn(true);
+        // First event: the Telegram send fails. Second event (same room): must
+        // still be able to alert.
+        $telegram->shouldReceive('notifyLineUndelivered')->twice()
+            ->andReturn(false, true);
 
         $service = new LineReplyAlertService($telegram);
         $conversation = $this->makeConversation('U_room_123');

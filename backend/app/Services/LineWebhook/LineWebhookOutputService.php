@@ -47,7 +47,7 @@ class LineWebhookOutputService
         try {
             $this->line->replyWithFallback($bot, $replyToken, $userId, $messages, $retryKey);
         } catch (\Exception $e) {
-            $this->alerts->notifyUndelivered($bot, $conv, $userId, 'reply delivery failed: '.$e->getMessage());
+            $this->alerts->notifyUndelivered($bot, $conv, $userId, LineReplyAlertService::reasonFor($e));
 
             throw $e;
         }
@@ -73,7 +73,7 @@ class LineWebhookOutputService
             : $this->bubbles->sendBubbles($bot, $userId, null, $bubbles, $conv);
 
         if (! $ok) {
-            $this->alerts->notifyUndelivered($bot, $conv, $userId, 'bubble delivery failed (see logs)');
+            $this->alerts->notifyUndelivered($bot, $conv, $userId, LineReplyAlertService::REASON_OTHER);
         }
     }
 

@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Services\LINEService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 use Mockery;
 use Tests\TestCase;
 
@@ -48,15 +49,19 @@ class SendDelayedBubbleJobTest extends TestCase
     {
         $bot = $this->createBotInstance();
 
-        // Mock LINEService to verify push is called correctly with retry key
+        // The job uses pushFollowUp (outcome-based; handles the LINE 409
+        // dedup) and a retry key fixed at dispatch time — a UUID, reused on
+        // every attempt so a retry of an accepted request is deduplicated.
         $lineService = Mockery::mock(LINEService::class);
-        $lineService->shouldReceive('generateRetryKey')
+        $lineService->shouldReceive('pushFollowUp')
             ->once()
-            ->andReturn('retry-key');
-        $lineService->shouldReceive('push')
-            ->once()
-            ->with($bot, 'U_user_123', ['Hello bubble 2'], 'retry-key')
-            ->andReturn(true);
+            ->with(
+                $bot,
+                'U_user_123',
+                'Hello bubble 2',
+                Mockery::on(fn ($key) => Str::isUuid((string) $key))
+            )
+            ->andReturn(['outcome' => 'accepted', 'status' => 200, 'request_id' => null]);
 
         $job = new SendDelayedBubbleJob(
             $bot,
@@ -92,14 +97,13 @@ class SendDelayedBubbleJobTest extends TestCase
     {
         $bot = $this->createBotInstance();
 
-        // Mock LINEService to simulate API failure
+        // pushFollowUp never throws — it reports the outcome. A retryable
+        // outcome (5xx / timeout / connection error) makes the job throw so the
+        // queue retries it with the SAME retry key.
         $lineService = Mockery::mock(LINEService::class);
-        $lineService->shouldReceive('generateRetryKey')
+        $lineService->shouldReceive('pushFollowUp')
             ->once()
-            ->andReturn('retry-key');
-        $lineService->shouldReceive('push')
-            ->once()
-            ->andThrow(new \Exception('LINE API error'));
+            ->andReturn(['outcome' => 'retryable', 'status' => 500, 'request_id' => null]);
 
         $job = new SendDelayedBubbleJob(
             $bot,

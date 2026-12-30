@@ -141,14 +141,18 @@ class TelegramAlertBotService
      * โควต้า push หมด + MultipleBubblesService กลบ exception → งานขึ้น DONE แต่ลูกค้า
      * ไม่ได้ข้อความ) เจ้าของต้องตอบลูกค้าผ่าน LINE OA เอง
      * ไม่มีทางโยน exception — ไม่มี plugin / config หาย / API ล่ม = log แล้วจบ
+     *
+     * @return bool true = ส่งเข้า Telegram สำเร็จ (ผู้เรียกกันแจ้งซ้ำได้);
+     *              false = ไม่ได้ส่ง (ไม่มีเป้าหมาย / API ล้ม) — ผู้เรียกต้องคืนช่อง
+     *              throttle ให้เหตุการณ์ถัดไปลองใหม่ (fix3 criterion 3)
      */
-    public function notifyLineUndelivered(Bot $bot, string $roomLabel, string $reason): void
+    public function notifyLineUndelivered(Bot $bot, string $roomLabel, string $reason): bool
     {
         try {
             $targets = $this->alertTargets($bot, 'LINE undelivered alert');
 
             if ($targets === null) {
-                return;
+                return false;
             }
             [$token, $chatId] = $targets;
 
@@ -157,12 +161,14 @@ class TelegramAlertBotService
                 .'เหตุผล: '.self::esc($reason)."\n"
                 .'กรุณาตอบลูกค้าผ่าน LINE OA เอง';
 
-            $this->sendMessage($token, $chatId, $text);
+            return $this->sendMessage($token, $chatId, $text) !== null;
         } catch (\Throwable $e) {
             Log::warning('LINE undelivered alert failed', [
                 'bot_id' => $bot->id,
                 'error' => $e->getMessage(),
             ]);
+
+            return false;
         }
     }
 
@@ -287,7 +293,9 @@ class TelegramAlertBotService
 
             return $res->successful() && ($res->json('ok') === true);
         } catch (\Throwable $e) {
-            Log::warning('Telegram alert setWebhook failed', ['error' => $e->getMessage()]);
+            // The exception message can carry the full request URL (token
+            // included) — log the error TYPE only (fix3 criterion 5).
+            Log::warning('Telegram alert setWebhook failed', ['error' => get_class($e)]);
 
             return false;
         }
@@ -305,10 +313,11 @@ class TelegramAlertBotService
             $res = Http::timeout(self::TIMEOUT_SECONDS)->retry(2, 500)->post(self::BASE.$token.'/'.$method, $params);
 
             if (! $res->successful() || $res->json('ok') === false) {
+                // No URL / body / key in the log — only method + status (fix3
+                // criterion 5).
                 Log::warning('Telegram alert API non-OK response', [
                     'method' => $method,
                     'status' => $res->status(),
-                    'body' => $res->body(),
                 ]);
 
                 return null;
@@ -318,7 +327,9 @@ class TelegramAlertBotService
 
             return is_array($result) ? $result : [];
         } catch (\Throwable $e) {
-            Log::warning('Telegram alert API call failed', ['method' => $method, 'error' => $e->getMessage()]);
+            // The exception message can carry the full request URL (token
+            // included) — log the error TYPE only (fix3 criterion 5).
+            Log::warning('Telegram alert API call failed', ['method' => $method, 'error' => get_class($e)]);
 
             return null;
         }
