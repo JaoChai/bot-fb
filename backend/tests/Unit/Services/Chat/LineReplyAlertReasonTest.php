@@ -72,4 +72,44 @@ class LineReplyAlertReasonTest extends TestCase
         $this->assertStringNotContainsString('U_secret_line_user', $reason);
         $this->assertStringNotContainsString('leaked', $reason);
     }
+
+    // -------------------------------------------------------------------------
+    // fix4 (2026-12-30) — criterion 2: LINE 5xx must map to "unknown result",
+    // NOT "rejected". LINE's own docs (developers.line.biz retrying-api-request)
+    // say a 5xx may have been accepted, so the owner must be told to check the
+    // chat before replying again — the same guidance as a timeout.
+    // -------------------------------------------------------------------------
+
+    public function test_line_5xx_maps_to_unknown_reason_not_rejected(): void
+    {
+        foreach ([500, 502, 503] as $status) {
+            $reason = LineReplyAlertService::reasonFor(
+                new LINEException('Failed to send LINE reply: Internal Server Error', $status)
+            );
+
+            $this->assertSame(
+                LineReplyAlertService::REASON_UNKNOWN,
+                $reason,
+                "LINE {$status} may have been accepted — must map to unknown, not rejected."
+            );
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // fix4 — criterion 3: the 429 reason must say the message did NOT reach the
+    // customer and that it is usually the monthly quota (429 can also be rate
+    // limiting, so "ส่วนใหญ่" / usually, not "always"). On the old head the
+    // wording reads "การส่งข้อความนี้ถึงลูกค้าไม่ได้" and lacks "ส่งไม่ถึงลูกค้า".
+    // -------------------------------------------------------------------------
+
+    public function test_quota_full_429_reason_says_message_did_not_reach_customer(): void
+    {
+        $reason = LineReplyAlertService::reasonFor(
+            new LINEException('Failed to send LINE push: You have reached your monthly limit.', 429)
+        );
+
+        $this->assertStringContainsString('429', $reason);
+        $this->assertStringContainsString('โควต้าเดือนนี้เต็ม', $reason);
+        $this->assertStringContainsString('ส่งไม่ถึงลูกค้า', $reason);
+    }
 }

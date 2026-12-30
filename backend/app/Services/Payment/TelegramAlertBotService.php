@@ -3,6 +3,7 @@
 namespace App\Services\Payment;
 
 use App\Models\Bot;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -328,8 +329,18 @@ class TelegramAlertBotService
             return is_array($result) ? $result : [];
         } catch (\Throwable $e) {
             // The exception message can carry the full request URL (token
-            // included) — log the error TYPE only (fix3 criterion 5).
-            Log::warning('Telegram alert API call failed', ['method' => $method, 'error' => get_class($e)]);
+            // included) — log the error TYPE only (fix3 criterion 5). fix4
+            // criterion 4: a non-2xx answer is thrown as a RequestException
+            // (retry() exhausts and calls throw()), so ALSO log the HTTP
+            // STATUS — otherwise a bad key (401) is indistinguishable from
+            // rate limiting (429). Still no URL / key / body / message.
+            $context = ['method' => $method, 'error' => get_class($e)];
+
+            if ($e instanceof RequestException && $e->response !== null) {
+                $context['status'] = $e->response->status();
+            }
+
+            Log::warning('Telegram alert API call failed', $context);
 
             return null;
         }

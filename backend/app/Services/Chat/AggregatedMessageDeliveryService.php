@@ -65,15 +65,17 @@ class AggregatedMessageDeliveryService
         if ($this->bubbles->isEnabled($bot)) {
             $parsed = $this->bubbles->parseIntoBubbles($botMessage->content, $bot);
 
+            // fix4 (2026-12-30): MultipleBubblesService swallows per-bubble
+            // exceptions and reports failure by return value only — capture
+            // the REAL failure via the out-param so the owner alert carries
+            // the actual reason (429 / timeout / rejection), not REASON_OTHER.
+            $failure = null;
             $ok = $replyToken !== null
-                ? $this->bubbles->sendBubblesAsReplyBatch($bot, $externalUserId, $replyToken, $parsed, $conversation)
-                : $this->bubbles->sendBubbles($bot, $externalUserId, null, $parsed, $conversation);
+                ? $this->bubbles->sendBubblesAsReplyBatch($bot, $externalUserId, $replyToken, $parsed, $conversation, $failure)
+                : $this->bubbles->sendBubbles($bot, $externalUserId, null, $parsed, $conversation, $failure);
 
             if (! $ok) {
-                // MultipleBubblesService swallows per-bubble exceptions and
-                // reports failure by return value only — surface it to the
-                // owner instead of letting the job die silently.
-                $this->alertUndelivered($bot, $conversation, $externalUserId, LineReplyAlertService::REASON_OTHER);
+                $this->alertUndelivered($bot, $conversation, $externalUserId, LineReplyAlertService::reasonFor($failure));
             }
 
             return;

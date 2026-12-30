@@ -199,12 +199,16 @@ class VisionHandler
             // exceptions ("fail silently"), so the owner must hear about it.
             if ($this->bubblesService->isEnabled($this->bot)) {
                 $bubbles = $this->bubblesService->parseIntoBubbles($responseContent, $this->bot);
+                // fix4 (2026-12-30): capture the REAL failure via the out-param
+                // so the owner alert carries the actual reason (429 / timeout /
+                // rejection), not REASON_OTHER.
+                $failure = null;
                 $ok = $replyToken !== null
-                    ? $this->bubblesService->sendBubblesAsReplyBatch($this->bot, $userId, $replyToken, $bubbles, $conversation)
-                    : $this->bubblesService->sendBubbles($this->bot, $userId, null, $bubbles, $conversation);
+                    ? $this->bubblesService->sendBubblesAsReplyBatch($this->bot, $userId, $replyToken, $bubbles, $conversation, $failure)
+                    : $this->bubblesService->sendBubbles($this->bot, $userId, null, $bubbles, $conversation, $failure);
 
                 if (! $ok) {
-                    $this->alerts->notifyUndelivered($this->bot, $conversation, $userId, LineReplyAlertService::REASON_OTHER);
+                    $this->alerts->notifyUndelivered($this->bot, $conversation, $userId, LineReplyAlertService::reasonFor($failure));
                 }
             } else {
                 $transformed = $this->paymentFlexService->tryConvertToFlex($responseContent, $conversation);

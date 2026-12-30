@@ -227,7 +227,7 @@ class LineWebhookOutputServiceTest extends TestCase
         // reply request (quota-free), same path as the aggregation delivery.
         $bubbles->shouldReceive('sendBubblesAsReplyBatch')
             ->once()
-            ->with($bot, 'U_test', 'rt_test', [['type' => 'bubble']], $conv)
+            ->withAndOthers($bot, 'U_test', 'rt_test', [['type' => 'bubble']], $conv)
             ->andReturn(true);
         $bubbles->shouldNotReceive('sendBubbles');
 
@@ -408,7 +408,7 @@ class LineWebhookOutputServiceTest extends TestCase
         // Token present → one reply request for the whole batch (no push).
         $bubbles->shouldReceive('sendBubblesAsReplyBatch')
             ->once()
-            ->with($bot, 'U_test', 'rt_image', [['type' => 'bubble']], $conv)
+            ->withAndOthers($bot, 'U_test', 'rt_image', [['type' => 'bubble']], $conv)
             ->andReturn(true);
         $bubbles->shouldNotReceive('sendBubbles');
 
@@ -501,7 +501,7 @@ class LineWebhookOutputServiceTest extends TestCase
             ->andReturn(['A', 'B']);
         $bubbles->shouldReceive('sendBubblesAsReplyBatch')
             ->once()
-            ->with($bot, 'U_test', 'rt_test', ['A', 'B'], $conv)
+            ->withAndOthers($bot, 'U_test', 'rt_test', ['A', 'B'], $conv)
             ->andReturn(false);
         $bubbles->shouldNotReceive('sendBubbles');
 

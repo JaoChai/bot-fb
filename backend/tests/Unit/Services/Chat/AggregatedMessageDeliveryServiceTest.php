@@ -77,7 +77,7 @@ class AggregatedMessageDeliveryServiceTest extends TestCase
         $bubbles = Mockery::mock(MultipleBubblesService::class);
         $bubbles->shouldReceive('isEnabled')->once()->with($bot)->andReturn(true);
         $bubbles->shouldReceive('parseIntoBubbles')->once()->with('Bubble reply', $bot)->andReturn($parsed);
-        $bubbles->shouldReceive('sendBubbles')->once()->with($bot, 'U_test', null, $parsed, $conversation)->andReturn(true);
+        $bubbles->shouldReceive('sendBubbles')->once()->withAndOthers($bot, 'U_test', null, $parsed, $conversation)->andReturn(true);
 
         $payment = Mockery::mock(PaymentFlexService::class);
         $payment->shouldReceive('tryConvertToFlex')->once()->with('Bubble reply', $conversation)->andReturn('Bubble reply');

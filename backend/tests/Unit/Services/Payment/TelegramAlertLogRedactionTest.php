@@ -4,6 +4,7 @@ namespace Tests\Unit\Services\Payment;
 
 use App\Services\Payment\TelegramAlertBotService;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Tests\TestCase;
@@ -117,6 +118,46 @@ class TelegramAlertLogRedactionTest extends TestCase
             );
             $this->assertStringNotContainsString('tg-token-SECRET', json_encode($context));
             $this->assertStringNotContainsString('api.telegram.org', json_encode($context));
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // fix4 (2026-12-30) — criterion 4: when Telegram answers non-2xx, the HTTP
+    // client's retry() exhausts its attempts and throws a RequestException, so
+    // the failure lands in the "call failed" branch. That log must carry the
+    // HTTP STATUS (method + type + status) — a non-2xx is otherwise indistinguishable
+    // from a connection error, and the owner cannot tell a bad key (401) from
+    // rate limiting (429). On the old head the branch logs only the type.
+    // -------------------------------------------------------------------------
+
+    public function test_call_non_2xx_log_has_method_type_and_status(): void
+    {
+        Http::fake([
+            'api.telegram.org/*' => Http::response([
+                'ok' => false,
+                'description' => 'Too Many Requests: retry after 42',
+            ], 429),
+        ]);
+
+        $logged = [];
+        $this->captureWarnings($logged);
+
+        app(TelegramAlertBotService::class)->sendMessage('tg-token-SECRET', '999', 'hello');
+
+        $branches = array_filter($logged, fn ($entry) => $entry[0] === 'Telegram alert API call failed');
+        $this->assertNotEmpty($branches, 'A non-2xx response must hit the call-failure branch (retry throws).');
+
+        foreach ($branches as [$message, $context]) {
+            $this->assertSame('sendMessage', $context['method'] ?? null);
+            $this->assertSame(429, $context['status'] ?? null, 'The log must carry the HTTP status code.');
+            $this->assertSame(
+                RequestException::class,
+                $context['error'] ?? null,
+                'The log must carry the error TYPE, not the raw message.'
+            );
+            $this->assertStringNotContainsString('tg-token-SECRET', json_encode($context));
+            $this->assertStringNotContainsString('api.telegram.org', json_encode($context));
+            $this->assertArrayNotHasKey('body', $context, 'The log must not carry the response body.');
         }
     }
 }

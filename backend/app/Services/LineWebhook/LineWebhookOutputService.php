@@ -68,12 +68,16 @@ class LineWebhookOutputService
         array $bubbles,
         Conversation $conv
     ): void {
+        // fix4 (2026-12-30): capture the REAL failure via the out-param so the
+        // owner alert carries the actual reason (429 / timeout / rejection),
+        // not REASON_OTHER.
+        $failure = null;
         $ok = $replyToken !== null
-            ? $this->bubbles->sendBubblesAsReplyBatch($bot, $userId, $replyToken, $bubbles, $conv)
-            : $this->bubbles->sendBubbles($bot, $userId, null, $bubbles, $conv);
+            ? $this->bubbles->sendBubblesAsReplyBatch($bot, $userId, $replyToken, $bubbles, $conv, $failure)
+            : $this->bubbles->sendBubbles($bot, $userId, null, $bubbles, $conv, $failure);
 
         if (! $ok) {
-            $this->alerts->notifyUndelivered($bot, $conv, $userId, LineReplyAlertService::REASON_OTHER);
+            $this->alerts->notifyUndelivered($bot, $conv, $userId, LineReplyAlertService::reasonFor($failure));
         }
     }
 

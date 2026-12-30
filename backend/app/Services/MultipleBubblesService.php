@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Exceptions\LineDeliveryUnknownException;
 use App\Jobs\SendDelayedBubbleJob;
 use App\Models\Bot;
 use App\Models\Conversation;
@@ -152,6 +153,10 @@ INSTRUCTION;
      * Send bubbles to user via LINE.
      * First bubble uses reply (fast), subsequent dispatched as async jobs with delays.
      *
+     * @param  \Throwable|null  $lastFailure  Out-param (fix4): when the method
+     *                                        returns false, this carries the REAL failure (the caught
+     *                                        exception) so the caller can alert the owner with the actual
+     *                                        reason. Call-local — nothing lingers across messages.
      * @return bool True if at least the first bubble was sent/dispatched
      */
     public function sendBubbles(
@@ -159,7 +164,8 @@ INSTRUCTION;
         string $userId,
         ?string $replyToken,
         array $bubbles,
-        ?Conversation $conversation = null
+        ?Conversation $conversation = null,
+        ?\Throwable &$lastFailure = null
     ): bool {
         if (empty($bubbles)) {
             return false;
@@ -218,6 +224,12 @@ INSTRUCTION;
 
             return true;
         } catch (\Exception $e) {
+            // fix4 (2026-12-30): surface the REAL failure to the caller so it
+            // can alert the owner with the actual reason (429 / timeout / …)
+            // instead of a generic "other". Call-local out-param — no state
+            // lingers across messages.
+            $lastFailure = $e;
+
             Log::error('Failed to send bubbles', [
                 'bot_id' => $bot->id,
                 'user_id' => $userId,
@@ -242,6 +254,11 @@ INSTRUCTION;
      *   unknown (timeout) case, where NO retry is attempted because the
      *   message may already have been delivered (duplicate risk)
      *
+     * @param  \Throwable|null  $lastFailure  Out-param (fix4): when the method
+     *                                        returns false, this carries the REAL failure — the caught
+     *                                        exception, or a LineDeliveryUnknownException for the timeout
+     *                                        (unknown-result) case — so the caller can alert the owner with
+     *                                        the actual reason. Call-local — nothing lingers across messages.
      * @return bool True if the batch (and any remainder) was sent/dispatched
      */
     public function sendBubblesAsReplyBatch(
@@ -249,7 +266,8 @@ INSTRUCTION;
         string $userId,
         string $replyToken,
         array $bubbles,
-        ?Conversation $conversation = null
+        ?Conversation $conversation = null,
+        ?\Throwable &$lastFailure = null
     ): bool {
         if (empty($bubbles)) {
             return false;
@@ -272,6 +290,13 @@ INSTRUCTION;
             if (($result['method'] ?? null) === 'unknown') {
                 // The reply may have been delivered — a retry would risk a
                 // duplicate. Report failure; the caller alerts the owner.
+                // fix4: carry an explicit unknown-result throwable so the
+                // owner alert says "unknown, check the chat first" (the reply
+                // may have gone through), not a generic failure.
+                $lastFailure = new LineDeliveryUnknownException(
+                    'LINE bubble batch result unknown (timeout) — may have been delivered'
+                );
+
                 Log::error('LINE bubble batch result unknown (timeout) — not retrying', [
                     'bot_id' => $bot->id,
                     'user_id' => $userId,
@@ -290,6 +315,10 @@ INSTRUCTION;
 
             return true;
         } catch (\Exception $e) {
+            // fix4: surface the REAL failure (429 / rejection / …) so the
+            // caller alerts the owner with the actual reason.
+            $lastFailure = $e;
+
             Log::error('Failed to send bubble batch', [
                 'bot_id' => $bot->id,
                 'user_id' => $userId,

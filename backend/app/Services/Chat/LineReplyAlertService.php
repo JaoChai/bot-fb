@@ -31,7 +31,7 @@ class LineReplyAlertService
      * carry raw LINE / exception text (it can contain LINE user ids or Telegram
      * keys) — only these strings, which keep the four categories distinct.
      */
-    public const REASON_QUOTA_FULL = 'LINE โควต้าส่งข้อความเดือนนี้เต็มแล้ว (HTTP 429) — การส่งข้อความนี้ถึงลูกค้าไม่ได้';
+    public const REASON_QUOTA_FULL = 'LINE ไม่รับข้อความ (429) ส่วนใหญ่เกิดจากโควต้าเดือนนี้เต็ม ข้อความนี้ส่งไม่ถึงลูกค้า';
 
     public const REASON_UNKNOWN = 'เชื่อมต่อ LINE ไม่สำเร็จหรือหมดเวลา — ไม่รู้ผลว่าส่งถึงลูกค้าหรือไม่ กรุณาดูแชทก่อนตอบลูกค้าซ้ำเพื่อเลี่ยงข้อความซ้ำ';
 
@@ -44,13 +44,20 @@ class LineReplyAlertService
     ) {}
 
     /**
-     * Map a delivery failure to a controlled Thai reason (fix3 criterion 4).
-     * Never returns raw exception text. At minimum these are distinct:
-     * quota full (429), unknown result (timeout / connection), LINE rejected
-     * (with HTTP status), and anything else.
+     * Map a delivery failure to a controlled Thai reason (fix3 criterion 4,
+     * fix4 criteria 2-3). Never returns raw exception text. At minimum these
+     * are distinct: quota full (429), unknown result (timeout / connection /
+     * LINE 5xx), LINE rejected (with HTTP status), and anything else.
+     *
+     * @param  \Throwable|null  $e  The failure; null (no failure captured)
+     *                              maps to the generic reason so mocked/partial callers stay safe.
      */
-    public static function reasonFor(\Throwable $e): string
+    public static function reasonFor(?\Throwable $e): string
     {
+        if ($e === null) {
+            return self::REASON_OTHER;
+        }
+
         if ($e instanceof ConnectionException || $e instanceof LineDeliveryUnknownException) {
             return self::REASON_UNKNOWN;
         }
@@ -61,6 +68,14 @@ class LineReplyAlertService
             }
 
             $status = (int) $e->getCode();
+
+            // fix4 criterion 2: LINE's own docs (developers.line.biz
+            // retrying-api-request) say a 5xx MAY have been accepted, so the
+            // owner must be told to check the chat before replying again —
+            // the same guidance as a timeout, NOT "rejected".
+            if ($status >= 500 && $status <= 599) {
+                return self::REASON_UNKNOWN;
+            }
 
             return $status > 0
                 ? sprintf(self::REASON_REJECTED, $status)

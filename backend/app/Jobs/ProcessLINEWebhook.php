@@ -1018,16 +1018,20 @@ class ProcessLINEWebhook implements ShouldQueue
         array $bubbles,
         Conversation $conversation
     ): void {
+        // fix4 (2026-12-30): capture the REAL failure via the out-param so the
+        // owner alert carries the actual reason (429 / timeout / rejection),
+        // not REASON_OTHER.
+        $failure = null;
         $ok = $replyToken !== null
-            ? $bubblesService->sendBubblesAsReplyBatch($this->bot, $userId, $replyToken, $bubbles, $conversation)
-            : $bubblesService->sendBubbles($this->bot, $userId, null, $bubbles, $conversation);
+            ? $bubblesService->sendBubblesAsReplyBatch($this->bot, $userId, $replyToken, $bubbles, $conversation, $failure)
+            : $bubblesService->sendBubbles($this->bot, $userId, null, $bubbles, $conversation, $failure);
 
         if (! $ok) {
             app(LineReplyAlertService::class)->notifyUndelivered(
                 $this->bot,
                 $conversation,
                 $userId,
-                LineReplyAlertService::REASON_OTHER
+                LineReplyAlertService::reasonFor($failure)
             );
         }
     }

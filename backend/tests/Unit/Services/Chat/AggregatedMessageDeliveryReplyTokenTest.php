@@ -117,7 +117,7 @@ class AggregatedMessageDeliveryReplyTokenTest extends TestCase
         $bubbles->shouldReceive('isEnabled')->once()->with($bot)->andReturn(true);
         $bubbles->shouldReceive('parseIntoBubbles')->once()->with('B1|||B2', $bot)->andReturn(['B1', 'B2']);
         $bubbles->shouldReceive('sendBubblesAsReplyBatch')->once()
-            ->with($bot, 'U_test', 'rt_x', ['B1', 'B2'], $conversation)
+            ->withAndOthers($bot, 'U_test', 'rt_x', ['B1', 'B2'], $conversation)
             ->andReturn(true);
         $bubbles->shouldNotReceive('sendBubbles');
 
