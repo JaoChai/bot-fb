@@ -230,7 +230,7 @@ class ProcessLINEWebhook implements ShouldQueue
                 );
                 if ($fallback) {
                     ProcessAggregatedMessages::dispatch(
-                        $ctx->bot, $ctx->conversation, $fallback['group_id'], $ctx->userId(), 15000
+                        $ctx->bot, $ctx->conversation, $fallback['group_id'], $ctx->userId(), 15000, $ctx->replyToken()
                     )->onConnection(QueueRouter::connection())->onQueue(QueueRouter::llmQueue())->delay(now()->addSeconds(15));
                 }
 
@@ -721,7 +721,8 @@ class ProcessLINEWebhook implements ShouldQueue
                         $conversation,
                         $fallbackResult['group_id'],
                         $userId,
-                        15000
+                        15000,
+                        $replyToken
                     )->onConnection(QueueRouter::connection())->onQueue(QueueRouter::llmQueue())->delay(now()->addSeconds(15));
                 }
 
@@ -822,7 +823,8 @@ class ProcessLINEWebhook implements ShouldQueue
                 $conversation,
                 $aggregationGroupId,
                 $userId,
-                $delayMs
+                $delayMs,
+                $replyToken
             )->onConnection(QueueRouter::connection())->onQueue(QueueRouter::llmQueue())->delay(now()->addMilliseconds($delayMs));
 
             Log::info('Dispatched aggregated message job', [

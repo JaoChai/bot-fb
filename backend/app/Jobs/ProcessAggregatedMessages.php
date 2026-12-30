@@ -78,6 +78,11 @@ class ProcessAggregatedMessages implements ShouldQueue
 
     /**
      * Create a new job instance.
+     *
+     * $replyToken rides in the job payload (serialized with the job) so the
+     * delivery can use the quota-free LINE reply instead of push. Old queued
+     * jobs serialized before this field existed deserialize with null and
+     * keep the legacy push path.
      */
     public function __construct(
         public Bot $bot,
@@ -85,6 +90,7 @@ class ProcessAggregatedMessages implements ShouldQueue
         public string $groupId,
         public string $externalUserId,
         ?int $intendedDebounceMs = null,
+        public ?string $replyToken = null,
         int $leaseWaitAttempts = 0
     ) {
         $this->intendedDebounceMs = $intendedDebounceMs;
@@ -467,6 +473,7 @@ class ProcessAggregatedMessages implements ShouldQueue
             $this->groupId,
             $this->externalUserId,
             $this->intendedDebounceMs,
+            $this->replyToken,
             $this->leaseWaitAttempts + 1
         )->onConnection(QueueRouter::connection())->onQueue(QueueRouter::llmQueue())->delay(now()->addSeconds($delaySeconds));
 
@@ -526,7 +533,7 @@ class ProcessAggregatedMessages implements ShouldQueue
             app(OutageNoticeService::class)->tagIfAuthError($botMessage, $e);
 
             try {
-                ReplyPhaseTimingCollector::measure($timing, 'send_ms', fn () => $delivery->deliver($this->bot, $this->conversation, $botMessage, $this->externalUserId));
+                ReplyPhaseTimingCollector::measure($timing, 'send_ms', fn () => $delivery->deliver($this->bot, $this->conversation, $botMessage, $this->externalUserId, $this->replyToken));
             } finally {
                 // Owner alert หลัง deliver() และอยู่ใน finally — push ล้มก็ยังแจ้งเจ้านาย
                 // (alertIfAuthError ไม่มีทางโยน exception — การ์ด t_44675510)
@@ -592,7 +599,7 @@ class ProcessAggregatedMessages implements ShouldQueue
             $timing?->recordBotMessage($botMessage);
         }
         if ($botMessage->content) {
-            ReplyPhaseTimingCollector::measure($timing, 'send_ms', fn () => $delivery->deliver($this->bot, $this->conversation, $botMessage, $this->externalUserId));
+            ReplyPhaseTimingCollector::measure($timing, 'send_ms', fn () => $delivery->deliver($this->bot, $this->conversation, $botMessage, $this->externalUserId, $this->replyToken));
         }
 
         return $botMessage;

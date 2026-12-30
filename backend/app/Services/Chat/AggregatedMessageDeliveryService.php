@@ -8,6 +8,7 @@ use App\Models\Message;
 use App\Services\LINEService;
 use App\Services\MultipleBubblesService;
 use App\Services\PaymentFlexService;
+use RuntimeException;
 
 class AggregatedMessageDeliveryService
 {
@@ -15,31 +16,95 @@ class AggregatedMessageDeliveryService
         private LINEService $line,
         private MultipleBubblesService $bubbles,
         private PaymentFlexService $paymentFlex,
+        private ?LineReplyAlertService $alerts = null,
     ) {}
 
+    /**
+     * Deliver the bot reply to the customer.
+     *
+     * Reply-first (2026-12-30 incident: delivery always pushed and died with
+     * 429 once the monthly push quota ran out): when the triggering message's
+     * reply token is available it is used for plain text, payment flex cards
+     * and multi-bubble alike — reply messages do not count towards the quota.
+     * Old queued jobs without a token keep the legacy push path.
+     *
+     * Every undelivered reply alerts the owner (throttled per room) so a
+     * silent 429 can never again leave the customer without an answer.
+     */
     public function deliver(
         Bot $bot,
         Conversation $conversation,
         Message $botMessage,
         string $externalUserId,
+        ?string $replyToken = null,
+    ): void {
+        try {
+            $this->deliverInner($bot, $conversation, $botMessage, $externalUserId, $replyToken);
+        } catch (\Throwable $e) {
+            $this->alertUndelivered($bot, $conversation, $externalUserId, $e->getMessage());
+
+            throw $e;
+        }
+    }
+
+    private function deliverInner(
+        Bot $bot,
+        Conversation $conversation,
+        Message $botMessage,
+        string $externalUserId,
+        ?string $replyToken
     ): void {
         $transformed = $this->paymentFlex->tryConvertToFlex($botMessage->content, $conversation);
 
         if (is_array($transformed)) {
-            $retryKey = $this->line->generateRetryKey();
-            $this->line->push($bot, $externalUserId, [$transformed], $retryKey);
+            $this->sendReplyOrPush($bot, $externalUserId, $replyToken, [$transformed]);
 
             return;
         }
 
         if ($this->bubbles->isEnabled($bot)) {
             $parsed = $this->bubbles->parseIntoBubbles($botMessage->content, $bot);
-            $this->bubbles->sendBubbles($bot, $externalUserId, null, $parsed, $conversation);
+
+            $ok = $replyToken !== null
+                ? $this->bubbles->sendBubblesAsReplyBatch($bot, $externalUserId, $replyToken, $parsed, $conversation)
+                : $this->bubbles->sendBubbles($bot, $externalUserId, null, $parsed, $conversation);
+
+            if (! $ok) {
+                // MultipleBubblesService swallows per-bubble exceptions and
+                // reports failure by return value only — surface it to the
+                // owner instead of letting the job die silently.
+                $this->alertUndelivered($bot, $conversation, $externalUserId, 'bubble delivery failed (see logs)');
+            }
 
             return;
         }
 
-        $retryKey = $this->line->generateRetryKey();
-        $this->line->push($bot, $externalUserId, [$botMessage->content], $retryKey);
+        $this->sendReplyOrPush($bot, $externalUserId, $replyToken, [$botMessage->content]);
+    }
+
+    /**
+     * Plain text / flex card: reply when a token exists (quota-free), push
+     * otherwise (legacy path for old queued jobs). An unknown (timeout)
+     * result throws instead of pushing again — the reply may have been
+     * delivered and a second send would risk a duplicate.
+     */
+    private function sendReplyOrPush(Bot $bot, string $userId, ?string $replyToken, array $messages): void
+    {
+        if ($replyToken === null) {
+            $this->line->push($bot, $userId, $messages, $this->line->generateRetryKey());
+
+            return;
+        }
+
+        $result = $this->line->replyOrPush($bot, $replyToken, $userId, $messages, $this->line->generateRetryKey());
+
+        if (($result['method'] ?? null) === 'unknown') {
+            throw new RuntimeException('LINE reply result unknown (timeout): message may or may not have been delivered');
+        }
+    }
+
+    private function alertUndelivered(Bot $bot, Conversation $conversation, string $userId, string $reason): void
+    {
+        $this->alerts?->notifyUndelivered($bot, $conversation, $userId, $reason);
     }
 }

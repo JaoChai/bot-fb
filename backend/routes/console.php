@@ -83,6 +83,16 @@ Schedule::command('profiles:refresh-line-pictures')
 // (10s cap, ProfilePictureService l.25) — a large run can take tens of
 // minutes, so this needs the full 60-minute ceiling.
 
+// LINE push quota watchdog (2026-12-30 incident: monthly quota exhausted
+// silently) — alerts the owner once per level (80% / full) per bot per
+// month. Reply messages are quota-free; only push counts.
+// expiresAt 10: two GETs per active LINE bot (30s HTTP cap each, LINEService
+// client()) plus at most one Telegram send per alerting bot.
+Schedule::command('line:quota-check')
+    ->everyThirtyMinutes()
+    ->withoutOverlapping(10)
+    ->runInBackground();
+
 // Prune expired cache entries - daily at 02:00
 Schedule::command('cache:prune-stale-tags')->daily()->at('02:00')
     ->withoutOverlapping(10)->runInBackground();

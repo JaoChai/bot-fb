@@ -22,6 +22,8 @@ class ScheduleEntriesTest extends TestCase
     /**
      * The full schedule minus lead-recovery, as "name@cron" — captured from
      * `php artisan schedule:list` at chore/dev-hygiene-phase1 (2026-12-22).
+     * line:quota-check added 2026-12-30 (LINE push quota watchdog,
+     * fix/line-reply-first-quota-alert).
      *
      * @return list<string>
      */
@@ -39,6 +41,7 @@ class ScheduleEntriesTest extends TestCase
             'delivery:remind@*/30 * * * *',
             'health:check-realtime@* * * * *',
             'idempotency:clean@0 * * * *',
+            'line:quota-check@*/30 * * * *',
             'outage:send-recovery-notices@*/5 * * * *',
             'payment:resend-claim-alerts@*/5 * * * *',
             'profiles:refresh-line-pictures@0 4 * * *',

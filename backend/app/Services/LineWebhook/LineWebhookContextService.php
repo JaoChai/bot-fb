@@ -385,7 +385,8 @@ class LineWebhookContextService
                 $ctx->conversation,
                 $aggregationGroupId,
                 $userId,
-                $adaptiveWaitMs ?? $waitTimeMs
+                $adaptiveWaitMs ?? $waitTimeMs,
+                $ctx->replyToken()
             )->onConnection(QueueRouter::connection())->onQueue(QueueRouter::llmQueue())->delay(now()->addMilliseconds($adaptiveWaitMs ?? $waitTimeMs));
         }
 

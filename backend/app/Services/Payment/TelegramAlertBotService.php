@@ -137,6 +137,71 @@ class TelegramAlertBotService
     }
 
     /**
+     * แจ้งเจ้าของว่า "ข้อความตอบลูกค้าผ่าน LINE ส่งไม่สำเร็จ" (เหตุการณ์ 30 ธ.ค. 2026:
+     * โควต้า push หมด + MultipleBubblesService กลบ exception → งานขึ้น DONE แต่ลูกค้า
+     * ไม่ได้ข้อความ) เจ้าของต้องตอบลูกค้าผ่าน LINE OA เอง
+     * ไม่มีทางโยน exception — ไม่มี plugin / config หาย / API ล่ม = log แล้วจบ
+     */
+    public function notifyLineUndelivered(Bot $bot, string $roomLabel, string $reason): void
+    {
+        try {
+            $targets = $this->alertTargets($bot, 'LINE undelivered alert');
+
+            if ($targets === null) {
+                return;
+            }
+            [$token, $chatId] = $targets;
+
+            $text = '🚨 <b>LINE ข้อความถึงลูกค้าไม่สำเร็จ</b> ('.self::esc($bot->name).")\n"
+                .'ห้อง: '.self::esc($roomLabel)."\n"
+                .'เหตุผล: '.self::esc($reason)."\n"
+                .'กรุณาตอบลูกค้าผ่าน LINE OA เอง';
+
+            $this->sendMessage($token, $chatId, $text);
+        } catch (\Throwable $e) {
+            Log::warning('LINE undelivered alert failed', [
+                'bot_id' => $bot->id,
+                'error' => $e->getMessage(),
+            ]);
+        }
+    }
+
+    /**
+     * แจ้งเจ้าของว่าโควต้าส่งข้อความรายเดือนของ LINE ใกล้เต็ม (80%) หรือเต็มแล้ว
+     * (เหตุการณ์ 30 ธ.ค. 2026: โควต้าหมดเงียบ ๆ หลายชั่วโมง) — แจ้งระดับเดียว
+     * ต่อเดือนต่อบอท (การกันแจ้งซ้ำทำที่ผู้เรียก) ข้อความตอบลูกค้าผ่าน reply
+     * ยังใช้ได้ (ไม่กินโควต้า) แต่ push จะถูกปฏิเสธ
+     * ไม่มีทางโยน exception — ไม่มี plugin / config หาย / API ล่ม = log แล้วจบ
+     */
+    public function notifyLineQuota(Bot $bot, string $level, int $used, int $limit): void
+    {
+        try {
+            $targets = $this->alertTargets($bot, 'LINE quota alert');
+
+            if ($targets === null) {
+                return;
+            }
+            [$token, $chatId] = $targets;
+
+            $header = $level === 'full'
+                ? '🚨 <b>LINE โควต้าส่งข้อความเดือนนี้เต็มแล้ว</b>'
+                : '🔶 <b>LINE โควต้าส่งข้อความใกล้เต็ม (80%)</b>';
+
+            $text = $header.' ('.self::esc($bot->name).")\n"
+                .'ใช้ไป '.self::esc((string) $used).' จาก '.self::esc((string) $limit).' ข้อความเดือนนี้'."\n"
+                .'ข้อความตอบลูกค้าผ่าน reply ยังใช้ได้ (ไม่กินโควต้า) — แต่การส่งแบบ push จะถูกปฏิเสธ';
+
+            $this->sendMessage($token, $chatId, $text);
+        } catch (\Throwable $e) {
+            Log::warning('LINE quota alert failed', [
+                'bot_id' => $bot->id,
+                'level' => $level,
+                'error' => $e->getMessage(),
+            ]);
+        }
+    }
+
+    /**
      * token + chat_id ของ plugin telegram ที่เปิดใช้อยู่ใน default flow ของบอท
      * คืน null เมื่อไม่มี plugin หรือ config ไม่ครบ (log ทิ้ง label ของ alert นั้นๆ)
      *

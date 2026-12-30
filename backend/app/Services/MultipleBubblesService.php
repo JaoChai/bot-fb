@@ -230,6 +230,124 @@ INSTRUCTION;
     }
 
     /**
+     * Send bubbles as ONE reply request (quota-free) — the aggregation path's
+     * batch delivery (2026-12-30 incident: bubbles 2+ were pushed individually
+     * and died with 429 once the monthly push quota ran out).
+     *
+     * - all bubbles (up to LINE's 5-message reply limit) go out in a single
+     *   reply request, same order and content, no extra push
+     * - beyond 5 bubbles the remainder keeps the legacy per-bubble path
+     *   (push / delayed jobs)
+     * - returns false when the batch could not be sent — including the
+     *   unknown (timeout) case, where NO retry is attempted because the
+     *   message may already have been delivered (duplicate risk)
+     *
+     * @return bool True if the batch (and any remainder) was sent/dispatched
+     */
+    public function sendBubblesAsReplyBatch(
+        Bot $bot,
+        string $userId,
+        string $replyToken,
+        array $bubbles,
+        ?Conversation $conversation = null
+    ): bool {
+        if (empty($bubbles)) {
+            return false;
+        }
+
+        // Transform text bubbles to Flex messages where applicable
+        $bubbles = $this->transformBubbles($bubbles, $conversation);
+        $totalBubbles = count($bubbles);
+
+        try {
+            $batch = array_slice($bubbles, 0, 5);
+            $result = $this->lineService->replyOrPush(
+                $bot,
+                $replyToken,
+                $userId,
+                $batch,
+                $this->lineService->generateRetryKey()
+            );
+
+            if (($result['method'] ?? null) === 'unknown') {
+                // The reply may have been delivered — a retry would risk a
+                // duplicate. Report failure; the caller alerts the owner.
+                Log::error('LINE bubble batch result unknown (timeout) — not retrying', [
+                    'bot_id' => $bot->id,
+                    'user_id' => $userId,
+                    'bubble_count' => $totalBubbles,
+                ]);
+
+                return false;
+            }
+
+            if ($totalBubbles <= 5) {
+                return true;
+            }
+
+            // Beyond the 5-message reply limit: legacy path for the remainder.
+            $this->sendRemainderBubbles($bot, $userId, array_values(array_slice($bubbles, 5)), 5, $totalBubbles);
+
+            return true;
+        } catch (\Exception $e) {
+            Log::error('Failed to send bubble batch', [
+                'bot_id' => $bot->id,
+                'user_id' => $userId,
+                'bubble_count' => $totalBubbles,
+                'error' => $e->getMessage(),
+            ]);
+
+            return false;
+        }
+    }
+
+    /**
+     * Legacy per-bubble delivery for the bubbles after the first $offset
+     * (0-based count of already-sent bubbles). Mirrors sendBubbles()'s loop:
+     * Flex and zero-delay text go straight to push; delayed text goes to
+     * SendDelayedBubbleJob with the cumulative delay (bubble N arrives at
+     * (N-1) × delayMs, exactly as the single-bubble-first path does).
+     */
+    private function sendRemainderBubbles(
+        Bot $bot,
+        string $userId,
+        array $bubbles,
+        int $offset,
+        int $totalBubbles
+    ): void {
+        $delayMs = $this->getDelayMs($bot);
+
+        foreach ($bubbles as $j => $bubble) {
+            // 0-based index of this bubble in the ORIGINAL bubble list
+            $index = $offset + $j;
+
+            if (is_array($bubble)) {
+                // Flex message: delayed job only supports text → push now
+                $this->lineService->push($bot, $userId, [$bubble], $this->lineService->generateRetryKey());
+            } elseif ($delayMs > 0) {
+                SendDelayedBubbleJob::dispatch(
+                    $bot,
+                    $userId,
+                    $bubble,
+                    $index + 1, // 1-indexed for logging
+                    $totalBubbles
+                )->onConnection(QueueRouter::connection())->onQueue(QueueRouter::llmQueue())
+                    ->delay(now()->addMilliseconds($delayMs * $index));
+
+                Log::debug('Dispatched delayed bubble job', [
+                    'bot_id' => $bot->id,
+                    'user_id' => $userId,
+                    'bubble_index' => $index + 1,
+                    'total_bubbles' => $totalBubbles,
+                    'delay_ms' => $delayMs * $index,
+                ]);
+            } else {
+                $this->lineService->push($bot, $userId, [$bubble], $this->lineService->generateRetryKey());
+            }
+        }
+    }
+
+    /**
      * Check if content contains payment instruction data (bank account number).
      * Used to prevent splitting payment info across multiple bubbles.
      */
