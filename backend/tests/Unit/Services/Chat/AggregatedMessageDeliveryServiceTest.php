@@ -6,6 +6,7 @@ use App\Models\Bot;
 use App\Models\Conversation;
 use App\Models\Message;
 use App\Services\Chat\AggregatedMessageDeliveryService;
+use App\Services\Chat\LineReplyAlertService;
 use App\Services\LINEService;
 use App\Services\MultipleBubblesService;
 use App\Services\PaymentFlexService;
@@ -56,7 +57,10 @@ class AggregatedMessageDeliveryServiceTest extends TestCase
         $payment = Mockery::mock(PaymentFlexService::class);
         $payment->shouldReceive('tryConvertToFlex')->once()->with('Pay now', $conversation)->andReturn($flex);
 
-        (new AggregatedMessageDeliveryService($line, $bubbles, $payment))
+        $alerts = Mockery::mock(LineReplyAlertService::class);
+        $alerts->shouldNotReceive('notifyUndelivered');
+
+        (new AggregatedMessageDeliveryService($line, $bubbles, $payment, $alerts))
             ->deliver($bot, $conversation, $message, 'U_test');
 
         $this->addToAssertionCount(1);
@@ -73,12 +77,15 @@ class AggregatedMessageDeliveryServiceTest extends TestCase
         $bubbles = Mockery::mock(MultipleBubblesService::class);
         $bubbles->shouldReceive('isEnabled')->once()->with($bot)->andReturn(true);
         $bubbles->shouldReceive('parseIntoBubbles')->once()->with('Bubble reply', $bot)->andReturn($parsed);
-        $bubbles->shouldReceive('sendBubbles')->once()->with($bot, 'U_test', null, $parsed, $conversation);
+        $bubbles->shouldReceive('sendBubbles')->once()->withAndOthers($bot, 'U_test', null, $parsed, $conversation)->andReturn(true);
 
         $payment = Mockery::mock(PaymentFlexService::class);
         $payment->shouldReceive('tryConvertToFlex')->once()->with('Bubble reply', $conversation)->andReturn('Bubble reply');
 
-        (new AggregatedMessageDeliveryService($line, $bubbles, $payment))
+        $alerts = Mockery::mock(LineReplyAlertService::class);
+        $alerts->shouldNotReceive('notifyUndelivered');
+
+        (new AggregatedMessageDeliveryService($line, $bubbles, $payment, $alerts))
             ->deliver($bot, $conversation, $message, 'U_test');
 
         $this->addToAssertionCount(1);
@@ -98,7 +105,10 @@ class AggregatedMessageDeliveryServiceTest extends TestCase
         $payment = Mockery::mock(PaymentFlexService::class);
         $payment->shouldReceive('tryConvertToFlex')->once()->with('Plain reply', $conversation)->andReturn('Plain reply');
 
-        (new AggregatedMessageDeliveryService($line, $bubbles, $payment))
+        $alerts = Mockery::mock(LineReplyAlertService::class);
+        $alerts->shouldNotReceive('notifyUndelivered');
+
+        (new AggregatedMessageDeliveryService($line, $bubbles, $payment, $alerts))
             ->deliver($bot, $conversation, $message, 'U_test');
 
         $this->addToAssertionCount(1);
@@ -118,10 +128,13 @@ class AggregatedMessageDeliveryServiceTest extends TestCase
         $payment = Mockery::mock(PaymentFlexService::class);
         $payment->shouldReceive('tryConvertToFlex')->once()->andReturn('Plain reply');
 
+        $alerts = Mockery::mock(LineReplyAlertService::class);
+        $alerts->shouldReceive('notifyUndelivered')->once();
+
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('LINE unavailable');
 
-        (new AggregatedMessageDeliveryService($line, $bubbles, $payment))
+        (new AggregatedMessageDeliveryService($line, $bubbles, $payment, $alerts))
             ->deliver($bot, $conversation, $message, 'U_test');
     }
 }

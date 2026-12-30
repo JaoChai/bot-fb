@@ -3,6 +3,7 @@
 namespace Tests\Unit\Services\LineWebhook;
 
 use App\Models\Bot;
+use App\Services\Chat\LineReplyAlertService;
 use App\Services\LINEService;
 use App\Services\LineWebhook\GateDecision;
 use App\Services\LineWebhook\LineWebhookGatingService;
@@ -47,7 +48,10 @@ class LineWebhookGatingServiceTest extends TestCase
         $line = Mockery::mock(LINEService::class);
         $line->shouldNotReceive('replyWithFallback');
 
-        $svc = new LineWebhookGatingService($rateLimit, $line);
+        $alerts = Mockery::mock(LineReplyAlertService::class);
+        $alerts->shouldNotReceive('notifyUndelivered');
+
+        $svc = new LineWebhookGatingService($rateLimit, $line, $alerts);
         $ctx = $this->makeContext($this->makeBot());
 
         $svc->check($ctx);
@@ -72,7 +76,10 @@ class LineWebhookGatingServiceTest extends TestCase
             ->once()
             ->with(Mockery::type(Bot::class), 'rt_123', 'U_abc', ['slow down'], 'rk');
 
-        $svc = new LineWebhookGatingService($rateLimit, $line);
+        $alerts = Mockery::mock(LineReplyAlertService::class);
+        $alerts->shouldNotReceive('notifyUndelivered');
+
+        $svc = new LineWebhookGatingService($rateLimit, $line, $alerts);
         $ctx = $this->makeContext($this->makeBot());
 
         $svc->check($ctx);
@@ -94,7 +101,10 @@ class LineWebhookGatingServiceTest extends TestCase
         $line->shouldNotReceive('replyWithFallback');
         $line->shouldNotReceive('generateRetryKey');
 
-        $svc = new LineWebhookGatingService($rateLimit, $line);
+        $alerts = Mockery::mock(LineReplyAlertService::class);
+        $alerts->shouldNotReceive('notifyUndelivered');
+
+        $svc = new LineWebhookGatingService($rateLimit, $line, $alerts);
         $ctx = $this->makeContext($this->makeBot());
 
         $svc->check($ctx);
@@ -118,7 +128,10 @@ class LineWebhookGatingServiceTest extends TestCase
             ->once()
             ->andThrow(new \RuntimeException('line api down'));
 
-        $svc = new LineWebhookGatingService($rateLimit, $line);
+        $alerts = Mockery::mock(LineReplyAlertService::class);
+        $alerts->shouldReceive('notifyUndelivered')->once();
+
+        $svc = new LineWebhookGatingService($rateLimit, $line, $alerts);
         $ctx = $this->makeContext($this->makeBot());
 
         // Must not throw — legacy swallows + logs

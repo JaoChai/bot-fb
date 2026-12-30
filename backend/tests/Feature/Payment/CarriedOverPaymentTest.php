@@ -393,6 +393,12 @@ class CarriedOverPaymentTest extends TestCase
 
     public function test_new_summary_in_same_second_as_acknowledged_payment_is_found(): void
     {
+        // ตรึงเวลา: ฉากนี้เกิด 2026-12-23 09:00 (วันที่เขียนเทสต์) หน้าต่าง
+        // 7 วันของใบสรุปค้างวัดจาก now() — ถ้าไม่ตรึงเวลา เทสต์จะหมดอายุ
+        // เมื่อเวลาจริงผ่าน 2026-12-30 09:00 (CI แดงบนโค้ดฐาน ไม่เกี่ยวกับ PR)
+        // Laravel คืนเวลาจริงเองใน tearDown
+        $this->travelTo('2026-12-23 09:00:00');
+
         // ทุกอย่างเกิดวินาทีเดียวกัน (อยู่ในหน้าต่าง 7 วัน) + ล้างบริบทที่วินาทีเดียวกัน
         $this->seedSummary('Item A 1', 1100, '2026-12-23 09:00:00');
         $this->addSlip($this->bot->id, $this->conversation->id, 'passed', '2026-12-23 09:00:00');

@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Exceptions\LINEException;
 use App\Models\Bot;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -149,23 +150,22 @@ class LINEService
     /**
      * Reply to a message using the reply token.
      *
+     * No X-Line-Retry-Key here on purpose: LINE docs say the header is only
+     * valid for push / multicast / narrowcast / broadcast — other APIs
+     * reject it with 400. The reply endpoint must never receive it (the push
+     * fallback below keeps its own key).
+     *
      * @param  Bot  $bot  The bot instance
      * @param  string  $replyToken  The reply token from webhook event
      * @param  array  $messages  Messages to send (max 5)
-     * @param  string|null  $retryKey  Optional X-Line-Retry-Key for idempotent retry
      *
      * @throws LINEException
      *
      * @see https://developers.line.biz/en/docs/messaging-api/retrying-api-request/
      */
-    public function reply(Bot $bot, string $replyToken, array $messages, ?string $retryKey = null): bool
+    public function reply(Bot $bot, string $replyToken, array $messages): bool
     {
-        $headers = [];
-        if ($retryKey) {
-            $headers['X-Line-Retry-Key'] = $retryKey;
-        }
-
-        $response = $this->client($bot, $headers)->post('/bot/message/reply', [
+        $response = $this->client($bot)->post('/bot/message/reply', [
             'replyToken' => $replyToken,
             'messages' => $this->formatMessages($messages),
         ]);
@@ -177,7 +177,6 @@ class LINEService
                 'status' => $response->status(),
                 'error' => $error,
                 'details' => $response->json('details'),
-                'retry_key' => $retryKey,
             ]);
 
             throw new LINEException(
@@ -245,7 +244,9 @@ class LINEService
      * @param  string|null  $replyToken  Reply token (null = use push directly)
      * @param  string  $userId  LINE user ID for fallback push
      * @param  array  $messages  Messages to send (max 5)
-     * @param  string|null  $retryKey  Optional retry key for idempotency
+     * @param  string|null  $retryKey  Optional retry key — applies to the PUSH
+     *                                 path only (LINE rejects X-Line-Retry-Key
+     *                                 on the reply endpoint with 400)
      * @return array ['method' => 'reply'|'push', 'success' => bool]
      *
      * @throws LINEException If both reply and push fail
@@ -273,8 +274,10 @@ class LINEService
         }
 
         try {
-            // Try reply first (free, doesn't count towards quota)
-            $this->reply($bot, $replyToken, $messages, $retryKey);
+            // Try reply first (free, doesn't count towards quota). No retry
+            // key: LINE only accepts X-Line-Retry-Key on push/multicast/
+            // narrowcast/broadcast — the reply endpoint rejects it with 400.
+            $this->reply($bot, $replyToken, $messages);
 
             return ['method' => 'reply', 'success' => true];
 
@@ -296,6 +299,88 @@ class LINEService
 
             // For other errors, re-throw
             throw $e;
+        }
+    }
+
+    /**
+     * Reply-first delivery for the aggregation path (2026-12-30 incident:
+     * the monthly push quota ran out and every reply died with 429 while
+     * reply messages — which do not count towards the quota — went unused).
+     *
+     * Contract:
+     * - no reply token           → push (legacy behavior)
+     * - token, reply accepted    → reply (quota-free)
+     * - token expired/used (400) → push ONCE: the reply was definitely
+     *                               rejected, so no duplicate risk
+     * - timeout / connection     → ['method' => 'unknown', 'success' => false]
+     *   failure                    the message MAY have been delivered;
+     *                               callers must NOT retry (duplicate risk)
+     *                               and should alert the owner instead
+     * - any other LINE error     → rethrown (caller decides)
+     *
+     * @param  Bot  $bot  The bot instance
+     * @param  string|null  $replyToken  Reply token from the webhook event (null = push)
+     * @param  string  $userId  LINE user ID for the push fallback
+     * @param  array  $messages  Messages to send (max 5)
+     * @param  string|null  $retryKey  Optional X-Line-Retry-Key — applies to
+     *                                 the PUSH path only (LINE rejects the
+     *                                 header on the reply endpoint with 400)
+     * @return array{method: string, success: bool} method: reply|push|unknown
+     *
+     * @throws LINEException
+     *
+     * @see https://developers.line.biz/en/docs/messaging-api/retrying-api-request/
+     */
+    public function replyOrPush(
+        Bot $bot,
+        ?string $replyToken,
+        string $userId,
+        array $messages,
+        ?string $retryKey = null
+    ): array {
+        try {
+            if (! $replyToken) {
+                $this->push($bot, $userId, $messages, $retryKey ?? $this->generateRetryKey());
+
+                return ['method' => 'push', 'success' => true];
+            }
+
+            try {
+                // Reply is quota-free — always preferred when a token exists.
+                // No retry key: LINE only accepts X-Line-Retry-Key on
+                // push/multicast/narrowcast/broadcast — the reply endpoint
+                // rejects it with 400.
+                $this->reply($bot, $replyToken, $messages);
+
+                return ['method' => 'reply', 'success' => true];
+            } catch (LINEException $e) {
+                if (! $e->isReplyTokenExpired()) {
+                    throw $e;
+                }
+
+                Log::info('LINE replyOrPush: reply token expired, falling back to push', [
+                    'bot_id' => $bot->id,
+                    'user_id' => $userId,
+                    'original_error' => $e->getMessage(),
+                ]);
+
+                // The token was rejected, so nothing was delivered — the push
+                // below is the only send and cannot duplicate anything.
+                $this->push($bot, $userId, $messages, $this->generateRetryKey());
+
+                return ['method' => 'push', 'success' => true];
+            }
+        } catch (ConnectionException $e) {
+            // Timeout / connection failure: the result is UNKNOWN. Pushing
+            // again risks a duplicate if the first request was accepted, so
+            // we report "unknown" and let the caller alert the owner.
+            Log::error('LINE replyOrPush: request timed out, result unknown — not retrying', [
+                'bot_id' => $bot->id,
+                'user_id' => $userId,
+                'error' => $e->getMessage(),
+            ]);
+
+            return ['method' => 'unknown', 'success' => false];
         }
     }
 

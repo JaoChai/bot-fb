@@ -8,6 +8,7 @@ use App\Models\Bot;
 use App\Models\Conversation;
 use App\Models\Message;
 use App\Services\Chat\ConversationContextService;
+use App\Services\Chat\LineReplyAlertService;
 use App\Services\FlowPluginService;
 use App\Services\LINEService;
 use App\Services\ModelCapabilityService;
@@ -57,6 +58,7 @@ class VisionHandler
         private readonly MultipleBubblesService $bubblesService,
         private readonly PaymentFlexService $paymentFlexService,
         private readonly FlowPluginService $flowPluginService,
+        private readonly LineReplyAlertService $alerts,
     ) {}
 
     /**
@@ -190,14 +192,35 @@ class VisionHandler
                 'last_active_at' => now(),
             ]);
 
-            // Send reply to LINE with fallback to push if token expired
+            // Send reply to LINE — reply-first (2026-12-30 incident): with a
+            // reply token the whole batch (≤5) goes out in ONE reply request
+            // (quota-free), the same path the aggregation delivery uses.
+            // Failure alerts the owner — the catch below swallows delivery
+            // exceptions ("fail silently"), so the owner must hear about it.
             if ($this->bubblesService->isEnabled($this->bot)) {
                 $bubbles = $this->bubblesService->parseIntoBubbles($responseContent, $this->bot);
-                $this->bubblesService->sendBubbles($this->bot, $userId, $replyToken, $bubbles, $conversation);
+                // fix4 (2026-12-30): capture the REAL failure via the out-param
+                // so the owner alert carries the actual reason (429 / timeout /
+                // rejection), not REASON_OTHER.
+                $failure = null;
+                $ok = $replyToken !== null
+                    ? $this->bubblesService->sendBubblesAsReplyBatch($this->bot, $userId, $replyToken, $bubbles, $conversation, $failure)
+                    : $this->bubblesService->sendBubbles($this->bot, $userId, null, $bubbles, $conversation, $failure);
+
+                if (! $ok) {
+                    $this->alerts->notifyUndelivered($this->bot, $conversation, $userId, LineReplyAlertService::reasonFor($failure));
+                }
             } else {
                 $transformed = $this->paymentFlexService->tryConvertToFlex($responseContent, $conversation);
                 $retryKey = $lineService->generateRetryKey();
-                $lineService->replyWithFallback($this->bot, $replyToken, $userId, [$transformed], $retryKey);
+
+                try {
+                    $lineService->replyWithFallback($this->bot, $replyToken, $userId, [$transformed], $retryKey);
+                } catch (\Exception $e) {
+                    $this->alerts->notifyUndelivered($this->bot, $conversation, $userId, LineReplyAlertService::reasonFor($e));
+
+                    throw $e;
+                }
             }
 
             // Refresh and broadcast

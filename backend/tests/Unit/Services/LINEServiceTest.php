@@ -632,8 +632,12 @@ class LINEServiceTest extends TestCase
         );
     }
 
-    public function test_reply_with_fallback_passes_retry_key(): void
+    public function test_reply_request_carries_no_retry_key(): void
     {
+        // LINE docs: X-Line-Retry-Key is only valid for push / multicast /
+        // narrowcast / broadcast — other APIs reject it with 400. The reply
+        // endpoint must therefore never receive the header, even when the
+        // caller passes a key for the push fallback.
         Http::fake([
             'api.line.me/v2/bot/message/reply' => Http::response([], 200),
         ]);
@@ -653,8 +657,37 @@ class LINEServiceTest extends TestCase
 
         $this->assertTrue($result['success']);
 
+        Http::assertSent(function ($request) {
+            return $request->url() === 'https://api.line.me/v2/bot/message/reply'
+                && ! $request->hasHeader('X-Line-Retry-Key');
+        });
+    }
+
+    public function test_push_request_keeps_retry_key(): void
+    {
+        // Push keeps the header exactly as before (idempotent retry).
+        Http::fake([
+            'api.line.me/v2/bot/message/push' => Http::response([], 200),
+        ]);
+
+        $bot = $this->createBotInstance([
+            'channel_access_token' => 'test_token',
+        ]);
+        $retryKey = $this->service->generateRetryKey();
+
+        $result = $this->service->replyWithFallback(
+            $bot,
+            null, // no reply token → direct push
+            'U1234567890',
+            ['Hello!'],
+            $retryKey
+        );
+
+        $this->assertTrue($result['success']);
+
         Http::assertSent(function ($request) use ($retryKey) {
-            return $request->hasHeader('X-Line-Retry-Key', $retryKey);
+            return $request->url() === 'https://api.line.me/v2/bot/message/push'
+                && $request->hasHeader('X-Line-Retry-Key', $retryKey);
         });
     }
 }
