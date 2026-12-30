@@ -57,7 +57,8 @@ class CheckLineQuotaCommandTest extends TestCase
         $telegram = $this->mock(TelegramAlertBotService::class);
         $telegram->shouldReceive('hasAlertTarget')->once()->andReturn(true);
         $telegram->shouldReceive('notifyLineQuota')->once()
-            ->with(Mockery::on(fn (Bot $b) => $b->id === $bot->id), '80', 8500, 10000);
+            ->with(Mockery::on(fn (Bot $b) => $b->id === $bot->id), '80', 8500, 10000)
+            ->andReturn(true);
 
         $this->artisan('line:quota-check')->assertSuccessful();
     }
@@ -72,7 +73,8 @@ class CheckLineQuotaCommandTest extends TestCase
         $telegram = $this->mock(TelegramAlertBotService::class);
         $telegram->shouldReceive('hasAlertTarget')->once()->andReturn(true);
         $telegram->shouldReceive('notifyLineQuota')->once()
-            ->with(Mockery::on(fn (Bot $b) => $b->id === $bot->id), 'full', 10000, 10000);
+            ->with(Mockery::on(fn (Bot $b) => $b->id === $bot->id), 'full', 10000, 10000)
+            ->andReturn(true);
 
         $this->artisan('line:quota-check')->assertSuccessful();
     }
@@ -87,7 +89,8 @@ class CheckLineQuotaCommandTest extends TestCase
         $telegram = $this->mock(TelegramAlertBotService::class);
         $telegram->shouldReceive('hasAlertTarget')->once()->andReturn(true);
         $telegram->shouldReceive('notifyLineQuota')->once()
-            ->with(Mockery::on(fn (Bot $b) => $b->id === $bot->id), 'full', 10500, 10000);
+            ->with(Mockery::on(fn (Bot $b) => $b->id === $bot->id), 'full', 10500, 10000)
+            ->andReturn(true);
 
         $this->artisan('line:quota-check')->assertSuccessful();
     }
@@ -116,7 +119,8 @@ class CheckLineQuotaCommandTest extends TestCase
         $telegram->shouldReceive('hasAlertTarget')->andReturn(true);
         // Two runs in the same month → one alert for the 80 level.
         $telegram->shouldReceive('notifyLineQuota')->once()
-            ->with(Mockery::on(fn (Bot $b) => $b->id === $bot->id), '80', 8500, 10000);
+            ->with(Mockery::on(fn (Bot $b) => $b->id === $bot->id), '80', 8500, 10000)
+            ->andReturn(true);
 
         $this->artisan('line:quota-check')->assertSuccessful();
         $this->artisan('line:quota-check')->assertSuccessful();
@@ -132,8 +136,8 @@ class CheckLineQuotaCommandTest extends TestCase
 
         $telegram = $this->mock(TelegramAlertBotService::class);
         $telegram->shouldReceive('hasAlertTarget')->andReturn(true);
-        $telegram->shouldReceive('notifyLineQuota')->once()->with(Mockery::on(fn (Bot $b) => $b->id === $bot->id), '80', 8500, 10000);
-        $telegram->shouldReceive('notifyLineQuota')->once()->with(Mockery::on(fn (Bot $b) => $b->id === $bot->id), 'full', 10000, 10000);
+        $telegram->shouldReceive('notifyLineQuota')->once()->with(Mockery::on(fn (Bot $b) => $b->id === $bot->id), '80', 8500, 10000)->andReturn(true);
+        $telegram->shouldReceive('notifyLineQuota')->once()->with(Mockery::on(fn (Bot $b) => $b->id === $bot->id), 'full', 10000, 10000)->andReturn(true);
 
         $this->artisan('line:quota-check')->assertSuccessful();
         $this->artisan('line:quota-check')->assertSuccessful();
@@ -204,7 +208,55 @@ class CheckLineQuotaCommandTest extends TestCase
         // must still fire (the skipped run must not burn the monthly slot).
         $telegram->shouldReceive('hasAlertTarget')->andReturn(false, true);
         $telegram->shouldReceive('notifyLineQuota')->once()
-            ->with(Mockery::on(fn (Bot $b) => $b->id === $bot->id), 'full', 10000, 10000);
+            ->with(Mockery::on(fn (Bot $b) => $b->id === $bot->id), 'full', 10000, 10000)
+            ->andReturn(true);
+
+        $this->artisan('line:quota-check')->assertSuccessful();
+        $this->artisan('line:quota-check')->assertSuccessful();
+    }
+
+    // -------------------------------------------------------------------------
+    // Criterion 6: the month slot is reserved ONLY after the alert actually
+    // went out — a Telegram failure must not silence the quota alert for the
+    // rest of the month, and a mid-month quota-limit change re-arms it.
+    // -------------------------------------------------------------------------
+
+    public function test_telegram_failure_does_not_burn_the_month_slot(): void
+    {
+        $bot = Bot::factory()->active()->line()->create();
+
+        $line = $this->mock(LINEService::class);
+        $line->shouldReceive('followUpQuota')->twice()->with(Mockery::type(Bot::class))->andReturn($this->quotaOk(10000, 10000));
+
+        $telegram = $this->mock(TelegramAlertBotService::class);
+        $telegram->shouldReceive('hasAlertTarget')->andReturn(true);
+        // Run 1: Telegram send fails → the slot must NOT be reserved.
+        // Run 2: the alert fires again (and this time goes out).
+        $telegram->shouldReceive('notifyLineQuota')->twice()
+            ->with(Mockery::on(fn (Bot $b) => $b->id === $bot->id), 'full', 10000, 10000)
+            ->andReturn(false, true);
+
+        $this->artisan('line:quota-check')->assertSuccessful();
+        $this->artisan('line:quota-check')->assertSuccessful();
+    }
+
+    public function test_quota_limit_change_midmonth_rearms_the_alert(): void
+    {
+        $bot = Bot::factory()->active()->line()->create();
+
+        $line = $this->mock(LINEService::class);
+        $line->shouldReceive('followUpQuota')->twice()->with(Mockery::type(Bot::class))
+            ->andReturn($this->quotaOk(10000, 8500), $this->quotaOk(20000, 17000));
+
+        $telegram = $this->mock(TelegramAlertBotService::class);
+        $telegram->shouldReceive('hasAlertTarget')->andReturn(true);
+        // Run 1: limit 10000 @ 85% → alert, slot reserved FOR THAT LIMIT.
+        // Run 2: limit raised to 20000 @ 85% → the key carries the limit,
+        // so the alert fires again against the new quota.
+        $telegram->shouldReceive('notifyLineQuota')->once()
+            ->with(Mockery::type(Bot::class), '80', 8500, 10000)->andReturn(true);
+        $telegram->shouldReceive('notifyLineQuota')->once()
+            ->with(Mockery::type(Bot::class), '80', 17000, 20000)->andReturn(true);
 
         $this->artisan('line:quota-check')->assertSuccessful();
         $this->artisan('line:quota-check')->assertSuccessful();

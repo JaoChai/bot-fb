@@ -5,6 +5,7 @@ namespace App\Services\Webhook\Channels\LINE;
 use App\Events\MessageSent;
 use App\Models\Bot;
 use App\Models\Conversation;
+use App\Services\Chat\LineReplyAlertService;
 use App\Services\LINEService;
 use App\Services\StickerReplyService;
 use Illuminate\Support\Facades\DB;
@@ -109,6 +110,25 @@ class StickerHandler
                 'mode' => $mode,
                 'error' => $e->getMessage(),
             ]);
+
+            // The customer got nothing and nobody knew (2026-12-30 incident
+            // class) — alert the owner, throttled per room, 30 min. The alert
+            // service is resolved from the container (not injected) so the
+            // handler's construction stays byte-compatible with existing
+            // call sites; notifyUndelivered never throws.
+            try {
+                app(LineReplyAlertService::class)->notifyUndelivered(
+                    $this->bot,
+                    $conversation,
+                    $userId,
+                    'sticker reply failed: '.$e->getMessage(),
+                );
+            } catch (\Throwable $alertError) {
+                Log::warning('StickerHandler alert failed', [
+                    'bot_id' => $this->bot->id,
+                    'error' => $alertError->getMessage(),
+                ]);
+            }
         }
     }
 }

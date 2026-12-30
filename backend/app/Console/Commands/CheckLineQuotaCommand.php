@@ -88,13 +88,36 @@ class CheckLineQuotaCommand extends Command
             return;
         }
 
-        // Once per level per bot per month: the key carries the year-month,
-        // so a new month starts fresh; the TTL only keeps the cache table
-        // from growing (end of month + 1h buffer).
-        $key = 'line_quota_alert:'.$bot->id.':'.$level.':'.now()->format('Y-m');
+        // Once per level per bot per month PER LIMIT: the key carries the
+        // year-month (a new month starts fresh) AND the quota limit — so a
+        // mid-month limit change re-arms the alert against the new quota.
+        // The TTL only keeps the cache table from growing (end of month + 1h
+        // buffer).
+        $key = 'line_quota_alert:'.$bot->id.':'.$level.':'.$limit.':'.now()->format('Y-m');
         $ttlSeconds = (int) now()->diffInSeconds(now()->endOfMonth()->addHour());
 
+        // Atomic reserve: Cache::add returns false when the slot is already
+        // taken (an alert for this level+limit already went out this month).
         if (! Cache::add($key, 1, $ttlSeconds)) {
+            return;
+        }
+
+        // Send the alert. If it does NOT go out (no target / Telegram down),
+        // RELEASE the slot so the next run retries — a failed send must not
+        // burn the month's alert (2026-12-30 incident class: the quota ran
+        // out and the owner was never told).
+        $sent = $telegram->notifyLineQuota($bot, $level, $used, $limit);
+
+        if (! $sent) {
+            Cache::forget($key);
+
+            Log::warning('LINE quota alert NOT sent — slot released, next run will retry', [
+                'bot_id' => $bot->id,
+                'level' => $level,
+                'used' => $used,
+                'limit' => $limit,
+            ]);
+
             return;
         }
 
@@ -104,7 +127,5 @@ class CheckLineQuotaCommand extends Command
             'used' => $used,
             'limit' => $limit,
         ]);
-
-        $telegram->notifyLineQuota($bot, $level, $used, $limit);
     }
 }

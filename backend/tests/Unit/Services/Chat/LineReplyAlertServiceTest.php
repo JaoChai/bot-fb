@@ -4,8 +4,11 @@ namespace Tests\Unit\Services\Chat;
 
 use App\Models\Bot;
 use App\Models\Conversation;
+use App\Models\CustomerProfile;
+use App\Models\User;
 use App\Services\Chat\LineReplyAlertService;
 use App\Services\Payment\TelegramAlertBotService;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Mockery;
 use Tests\TestCase;
@@ -17,6 +20,8 @@ use Tests\TestCase;
  */
 class LineReplyAlertServiceTest extends TestCase
 {
+    use RefreshDatabase;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -54,22 +59,104 @@ class LineReplyAlertServiceTest extends TestCase
         ]);
     }
 
-    public function test_alerts_telegram_with_room_id(): void
+    // -------------------------------------------------------------------------
+    // Criterion 5: the alert shows the CUSTOMER NAME (fallback: chat number)
+    // — never the LINE user id, which the owner cannot look up in LINE OA.
+    // -------------------------------------------------------------------------
+
+    public function test_alert_label_uses_customer_name(): void
     {
         $telegram = Mockery::mock(TelegramAlertBotService::class);
         $telegram->shouldReceive('hasAlertTarget')->once()->andReturn(true);
         $telegram->shouldReceive('notifyLineUndelivered')->once()
-            ->with(Mockery::type(Bot::class), 'U_room_123', 'push failed: 429');
+            ->with(Mockery::type(Bot::class), 'คุณสมชาย', 'push failed: 429');
 
         $service = new LineReplyAlertService($telegram);
         $service->notifyUndelivered(
             $this->makeBot(),
-            $this->makeConversation('U_room_123'),
-            'U_fallback',
+            $this->makePersistedConversation('U_room_123', 'คุณสมชาย'),
+            'U_room_123',
             'push failed: 429'
         );
 
         $this->addToAssertionCount(1);
+    }
+
+    public function test_alert_label_falls_back_to_chat_number_without_name(): void
+    {
+        $telegram = Mockery::mock(TelegramAlertBotService::class);
+        $telegram->shouldReceive('hasAlertTarget')->once()->andReturn(true);
+
+        // Conversation whose profile has NO display_name → chat number label.
+        // The id is auto-increment, so pin the expectation to the REAL id.
+        $conversation = $this->makePersistedConversation('U_room_123', null);
+
+        $telegram->shouldReceive('notifyLineUndelivered')->once()
+            ->with(Mockery::type(Bot::class), 'แชท #'.$conversation->id, 'push failed: 429');
+
+        $service = new LineReplyAlertService($telegram);
+        $service->notifyUndelivered(
+            $this->makeBot(),
+            $conversation,
+            'U_room_123',
+            'push failed: 429'
+        );
+
+        $this->addToAssertionCount(1);
+    }
+
+    public function test_alert_never_shows_the_line_user_id(): void
+    {
+        $telegram = Mockery::mock(TelegramAlertBotService::class);
+        $telegram->shouldReceive('hasAlertTarget')->andReturn(true);
+        $telegram->shouldReceive('notifyLineUndelivered')->twice()
+            ->with(
+                Mockery::type(Bot::class),
+                Mockery::on(fn ($label) => ! str_contains((string) $label, 'U_secret')
+                    && ! str_contains((string) $label, 'U_another')),
+                Mockery::type('string'),
+            );
+
+        $service = new LineReplyAlertService($telegram);
+
+        // With a conversation (no profile) ...
+        $service->notifyUndelivered(
+            $this->makeBot(),
+            $this->makePersistedConversation('U_secret', null),
+            'U_secret',
+            'reason 1'
+        );
+        // ... and without any conversation row at all.
+        $service->notifyUndelivered(
+            $this->makeBot(),
+            null,
+            'U_another',
+            'reason 2'
+        );
+
+        $this->addToAssertionCount(1);
+    }
+
+    private function makePersistedConversation(string $externalCustomerId, ?string $displayName): Conversation
+    {
+        // The conversation row needs a real bot (FK) — the label logic reads
+        // the conversation's profile, independent of the bot instance passed
+        // to notifyUndelivered().
+        $user = User::factory()->owner()->create();
+        $bot = Bot::factory()->active()->line()->create(['user_id' => $user->id]);
+
+        $profile = CustomerProfile::factory()->create([
+            'channel_type' => 'line',
+            'external_id' => $externalCustomerId,
+            'display_name' => $displayName,
+        ]);
+
+        return Conversation::factory()->line()->create([
+            'bot_id' => $bot->id,
+            'customer_profile_id' => $profile->id,
+            'external_customer_id' => $externalCustomerId,
+            'channel_type' => 'line',
+        ]);
     }
 
     public function test_throttles_per_room_within_ttl(): void

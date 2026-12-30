@@ -3,6 +3,8 @@
 namespace App\Jobs;
 
 use App\Models\Bot;
+use App\Models\Conversation;
+use App\Services\Chat\LineReplyAlertService;
 use App\Services\LINEService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -78,6 +80,13 @@ class SendDelayedBubbleJob implements ShouldQueue
 
     /**
      * Handle job failure after all retries exhausted.
+     *
+     * The bubble never reached the customer and nobody knew (2026-12-30
+     * incident class) — alert the owner, throttled per room. The room is
+     * resolved by bot + LINE user id; the label shown is the customer name /
+     * chat number, never the user id. The job payload must stay as it is
+     * (queued jobs serialize the constructor properties), so the alert
+     * service is resolved from the container here, not injected.
      */
     public function failed(\Throwable $exception): void
     {
@@ -88,5 +97,26 @@ class SendDelayedBubbleJob implements ShouldQueue
             'total_bubbles' => $this->totalBubbles,
             'error' => $exception->getMessage(),
         ]);
+
+        try {
+            $conversation = Conversation::query()
+                ->where('bot_id', $this->bot->id)
+                ->where('external_customer_id', $this->userId)
+                ->orderByDesc('id')
+                ->first();
+
+            app(LineReplyAlertService::class)->notifyUndelivered(
+                $this->bot,
+                $conversation,
+                $this->userId,
+                'delayed bubble failed permanently: '.mb_substr($exception->getMessage(), 0, 120),
+            );
+        } catch (\Throwable $e) {
+            // The alert itself failing must never crash the worker.
+            Log::warning('SendDelayedBubbleJob alert failed', [
+                'bot_id' => $this->bot->id,
+                'error' => $e->getMessage(),
+            ]);
+        }
     }
 }

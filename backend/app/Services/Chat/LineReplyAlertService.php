@@ -30,7 +30,8 @@ class LineReplyAlertService
     /**
      * @param  Bot  $bot  The bot that failed to deliver
      * @param  Conversation|null  $conversation  Room the reply was meant for
-     * @param  string  $userId  Fallback room label when no conversation row
+     * @param  string  $userId  LINE user id — throttle key only when there is
+     *                          no conversation row; NEVER shown to the owner
      * @param  string  $reason  Short human-readable failure reason
      */
     public function notifyUndelivered(Bot $bot, ?Conversation $conversation, string $userId, string $reason): void
@@ -43,12 +44,22 @@ class LineReplyAlertService
                 return;
             }
 
-            $roomLabel = (string) ($conversation?->external_customer_id ?? $userId);
-            $key = 'line_reply_undelivered:'.$bot->id.':'.$roomLabel;
+            // Throttle key stays INTERNAL (never displayed): conversation's
+            // customer id when known, else the LINE user id.
+            $roomKey = (string) ($conversation?->external_customer_id ?? $userId);
+            $key = 'line_reply_undelivered:'.$bot->id.':'.$roomKey;
 
             if (! Cache::add($key, 1, self::THROTTLE_SECONDS)) {
                 return;
             }
+
+            // Owner-facing label: customer name, else the chat number — never
+            // the LINE user id (the owner cannot look a user id up in LINE
+            // OA). Same pattern as AccountDeliveryService::customerLabel().
+            $roomLabel = $conversation?->customerProfile?->display_name
+                ?? ($conversation !== null
+                    ? "แชท #{$conversation->id}"
+                    : 'ห้อง LINE ไม่ระบุห้องแชท');
 
             $this->telegram->notifyLineUndelivered($bot, $roomLabel, mb_substr($reason, 0, 200));
         } catch (\Throwable $e) {

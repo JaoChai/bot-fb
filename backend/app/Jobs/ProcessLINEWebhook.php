@@ -12,6 +12,7 @@ use App\Models\Message;
 use App\Services\AIService;
 use App\Services\AutoAssignmentService;
 use App\Services\Chat\ConversationContextService;
+use App\Services\Chat\LineReplyAlertService;
 use App\Services\CircuitBreakerService;
 use App\Services\ConversationResponseLease;
 use App\Services\FlowPluginService;
@@ -364,6 +365,22 @@ class ProcessLINEWebhook implements ShouldQueue
                 'user_id' => $userId,
                 'error' => $e->getMessage(),
             ]);
+
+            // ลูกค้าไม่ได้รับข้อความสำรอง — แจ้งเจ้าของ (ห้องยังไม่มีแถวจึงระบุห้อง
+            // ไม่ได้ ใช้ป้ายกลาง; throttle ห้องละ 30 นาที)
+            try {
+                app(LineReplyAlertService::class)->notifyUndelivered(
+                    $this->bot,
+                    null,
+                    $userId,
+                    'circuit fallback push failed: '.$e->getMessage(),
+                );
+            } catch (\Throwable $alertError) {
+                Log::warning('circuitFallback alert failed', [
+                    'bot_id' => $this->bot->id,
+                    'error' => $alertError->getMessage(),
+                ]);
+            }
         }
     }
 
@@ -753,15 +770,15 @@ class ProcessLINEWebhook implements ShouldQueue
                         if (is_array($transformed)) {
                             // Flex detected on full text → send as single message
                             $retryKey = $lineService->generateRetryKey();
-                            $lineService->replyWithFallback($this->bot, $replyToken, $userId, [$transformed], $retryKey);
+                            $this->replyWithFallbackOrAlert($lineService, $replyToken, $userId, [$transformed], $retryKey, $conversation);
                         } elseif ($bubblesService->isEnabled($this->bot)) {
                             // No Flex match → normal bubble flow
                             $bubbles = $bubblesService->parseIntoBubbles($botMessage->content, $this->bot);
-                            $bubblesService->sendBubbles($this->bot, $userId, $replyToken, $bubbles, $conversation);
+                            $this->deliverBubbles($bubblesService, $userId, $replyToken, $bubbles, $conversation);
                         } else {
                             // No Flex, no bubbles → send as plain text
                             $retryKey = $lineService->generateRetryKey();
-                            $lineService->replyWithFallback($this->bot, $replyToken, $userId, [$botMessage->content], $retryKey);
+                            $this->replyWithFallbackOrAlert($lineService, $replyToken, $userId, [$botMessage->content], $retryKey, $conversation);
                         }
                     }
                 });
@@ -956,6 +973,66 @@ class ProcessLINEWebhook implements ShouldQueue
     }
 
     /**
+     * Reply with fallback, alerting the owner when the reply could NOT be
+     * delivered (2026-12-30 incident class: the customer got nothing and
+     * nobody knew). Re-throws — job semantics unchanged; the owner just
+     * learns about it (throttled per room, 30 min).
+     *
+     * The alert service is resolved from the container (not injected) so the
+     * job payload stays byte-compatible with jobs already in the queue.
+     */
+    private function replyWithFallbackOrAlert(
+        LINEService $lineService,
+        ?string $replyToken,
+        string $userId,
+        array $messages,
+        ?string $retryKey,
+        Conversation $conversation
+    ): void {
+        try {
+            $lineService->replyWithFallback($this->bot, $replyToken, $userId, $messages, $retryKey);
+        } catch (\Exception $e) {
+            app(LineReplyAlertService::class)->notifyUndelivered(
+                $this->bot,
+                $conversation,
+                $userId,
+                'reply delivery failed: '.$e->getMessage()
+            );
+
+            throw $e;
+        }
+    }
+
+    /**
+     * Bubble delivery, reply-first (2026-12-30 incident): with a reply token
+     * the whole batch goes out in ONE reply request (quota-free) — the same
+     * path the aggregation delivery uses. Without a token the legacy
+     * per-bubble push path keeps working. Failure (false return) alerts the
+     * owner — MultipleBubblesService swallows per-bubble exceptions and
+     * reports failure by return value only.
+     */
+    private function deliverBubbles(
+        MultipleBubblesService $bubblesService,
+        string $userId,
+        ?string $replyToken,
+        array $bubbles,
+        Conversation $conversation
+    ): void {
+        $ok = $replyToken !== null
+            ? $bubblesService->sendBubblesAsReplyBatch($this->bot, $userId, $replyToken, $bubbles, $conversation)
+            : $bubblesService->sendBubbles($this->bot, $userId, null, $bubbles, $conversation);
+
+        if (! $ok) {
+            app(LineReplyAlertService::class)->notifyUndelivered(
+                $this->bot,
+                $conversation,
+                $userId,
+                'bubble delivery failed (see logs)'
+            );
+        }
+    }
+
+    /**
      * Handle rate limit exceeded.
      * Sends custom message if configured, otherwise stays silent.
      */
@@ -984,6 +1061,15 @@ class ProcessLINEWebhook implements ShouldQueue
                 'status' => $status,
                 'error' => $e->getMessage(),
             ]);
+
+            // ลูกค้าไม่ได้รับข้อความ — แจ้งเจ้าของ (ห้องยังไม่มีแถวจึงระบุห้องไม่ได้
+            // ใช้ป้ายกลาง 'ห้อง LINE ไม่ระบุห้องแชท' แทน; throttle ห้องละ 30 นาที)
+            app(LineReplyAlertService::class)->notifyUndelivered(
+                $this->bot,
+                null,
+                $userId,
+                'rate-limit notice failed: '.$e->getMessage(),
+            );
         }
     }
 

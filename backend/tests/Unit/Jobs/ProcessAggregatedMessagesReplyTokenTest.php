@@ -92,12 +92,48 @@ class ProcessAggregatedMessagesReplyTokenTest extends TestCase
         $this->assertSame(1500, $job->intendedDebounceMs);
     }
 
-    public function test_old_payload_shape_without_token_defaults_to_null(): void
+    public function test_old_payload_without_reply_token_key_unserializes_and_still_delivers(): void
     {
-        // Old queued jobs were serialized with the 4-argument constructor.
-        $job = new ProcessAggregatedMessages($this->bot, $this->conversation, 'g1', 'U_test');
+        $group = $this->startGroup($this->userMessage('hello'));
 
-        $this->assertNull($job->replyToken);
+        // A job queued by the pre-deploy build (df3c6a08) has NO replyToken
+        // property at all — its serialized payload simply lacks the key.
+        // Reproduce that exact payload: build the job, drop the property so
+        // serialize() omits it (uninitialized typed properties are skipped),
+        // then round-trip through a REAL serialize/unserialize.
+        $job = new ProcessAggregatedMessages($this->bot, $this->conversation, $group['group_id'], 'U_test', 1500, 'rt_gone');
+        unset($job->replyToken);
+
+        $payload = serialize($job);
+        $this->assertStringNotContainsString('replyToken', $payload, 'the old-shape payload must not carry the token key');
+
+        $restored = unserialize($payload);
+
+        // On the buggy build (replyToken declared as a constructor-promoted
+        // property) this access throws "Error: Typed property ...::$replyToken
+        // must not be accessed before initialization" — the real production
+        // symptom: the job dies AFTER the reply row was saved, the customer
+        // gets nothing and no alert goes out (handle() catches \Exception
+        // only, so the Error escapes unalerted).
+        $this->assertNull($restored->replyToken);
+
+        // The restored old-shape job must still deliver — via the legacy push
+        // path (null token), exactly like a df3c6a08-queued job would.
+        // NOTE: unserialize() recreates the bot/conversation as NEW model
+        // instances, so match by TYPE (not the setUp instances) and pin the
+        // two arguments that prove the contract: the LINE user id and the
+        // null reply token (legacy push path).
+        $delivery = Mockery::mock(AggregatedMessageDeliveryService::class);
+        $delivery->shouldReceive('deliver')->once()
+            ->with(
+                Mockery::type(Bot::class),
+                Mockery::type(Conversation::class),
+                Mockery::type(Message::class),
+                'U_test',
+                null,
+            );
+
+        $restored->handle(app(MessageAggregationService::class), $this->aiReplyingOnce(), $delivery);
     }
 
     public function test_job_passes_reply_token_to_delivery(): void

@@ -2,6 +2,7 @@
 
 namespace App\Services\LineWebhook;
 
+use App\Services\Chat\LineReplyAlertService;
 use App\Services\LINEService;
 use App\Services\RateLimitService;
 use Illuminate\Support\Facades\Log;
@@ -11,6 +12,7 @@ class LineWebhookGatingService
     public function __construct(
         private readonly RateLimitService $rateLimit,
         private readonly LINEService $line,
+        private readonly ?LineReplyAlertService $alerts = null,
     ) {}
 
     public function check(WebhookContext $ctx): void
@@ -53,6 +55,15 @@ class LineWebhookGatingService
                 'status' => $status,
                 'error' => $e->getMessage(),
             ]);
+
+            // The customer got nothing and nobody knew (2026-12-30 incident
+            // class) — alert the owner, throttled per room, 30 min.
+            $this->alerts?->notifyUndelivered(
+                $ctx->bot,
+                $ctx->conversation,
+                $userId,
+                'rate-limit notice failed: '.$e->getMessage(),
+            );
         }
     }
 }

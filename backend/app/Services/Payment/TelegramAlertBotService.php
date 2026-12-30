@@ -172,14 +172,18 @@ class TelegramAlertBotService
      * ต่อเดือนต่อบอท (การกันแจ้งซ้ำทำที่ผู้เรียก) ข้อความตอบลูกค้าผ่าน reply
      * ยังใช้ได้ (ไม่กินโควต้า) แต่ push จะถูกปฏิเสธ
      * ไม่มีทางโยน exception — ไม่มี plugin / config หาย / API ล่ม = log แล้วจบ
+     *
+     * @return bool true = ส่งเข้า Telegram สำเร็จ (ผู้เรียกจองสล็อตกันแจ้งซ้ำได้);
+     *              false = ไม่ได้ส่ง (ไม่มีเป้าหมาย / API ล้ม) — ผู้เรียกต้องไม่จองสล็อต
+     *              ให้รอบถัดไปลองใหม่
      */
-    public function notifyLineQuota(Bot $bot, string $level, int $used, int $limit): void
+    public function notifyLineQuota(Bot $bot, string $level, int $used, int $limit): bool
     {
         try {
             $targets = $this->alertTargets($bot, 'LINE quota alert');
 
             if ($targets === null) {
-                return;
+                return false;
             }
             [$token, $chatId] = $targets;
 
@@ -191,13 +195,15 @@ class TelegramAlertBotService
                 .'ใช้ไป '.self::esc((string) $used).' จาก '.self::esc((string) $limit).' ข้อความเดือนนี้'."\n"
                 .'ข้อความตอบลูกค้าผ่าน reply ยังใช้ได้ (ไม่กินโควต้า) — แต่การส่งแบบ push จะถูกปฏิเสธ';
 
-            $this->sendMessage($token, $chatId, $text);
+            return $this->sendMessage($token, $chatId, $text) !== null;
         } catch (\Throwable $e) {
             Log::warning('LINE quota alert failed', [
                 'bot_id' => $bot->id,
                 'level' => $level,
                 'error' => $e->getMessage(),
             ]);
+
+            return false;
         }
     }
 

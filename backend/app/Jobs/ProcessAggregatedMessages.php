@@ -77,12 +77,24 @@ class ProcessAggregatedMessages implements ShouldQueue
     private const MAX_LEASE_RETRY_SECONDS = 10;
 
     /**
-     * Create a new job instance.
+     * The triggering message's reply token — rides in the job payload
+     * (serialized with the job) so delivery can use the quota-free LINE
+     * reply instead of push.
      *
-     * $replyToken rides in the job payload (serialized with the job) so the
-     * delivery can use the quota-free LINE reply instead of push. Old queued
-     * jobs serialized before this field existed deserialize with null and
-     * keep the legacy push path.
+     * Declared as a NORMAL property with a default (like $leaseWaitAttempts
+     * above), NOT constructor-promoted: a promoted property is left
+     * UNINITIALIZED when a job payload serialized by the pre-deploy build
+     * (df3c6a08, which had no such field) is unserialized, and every read
+     * then throws "Error: Typed property ... must not be accessed before
+     * initialization" — which handle()'s \Exception-only catch cannot
+     * catch, so the job dies after the reply was saved with no alert.
+     * A declared default makes old payloads deserialize to null and keep
+     * the legacy push path.
+     */
+    public ?string $replyToken = null;
+
+    /**
+     * Create a new job instance.
      */
     public function __construct(
         public Bot $bot,
@@ -90,12 +102,13 @@ class ProcessAggregatedMessages implements ShouldQueue
         public string $groupId,
         public string $externalUserId,
         ?int $intendedDebounceMs = null,
-        public ?string $replyToken = null,
+        ?string $replyToken = null,
         int $leaseWaitAttempts = 0
     ) {
         $this->intendedDebounceMs = $intendedDebounceMs;
         $this->queuedAtMs = ReplyPhaseTimingCollector::clock();
         $this->leaseWaitAttempts = $leaseWaitAttempts;
+        $this->replyToken = $replyToken;
     }
 
     /**
