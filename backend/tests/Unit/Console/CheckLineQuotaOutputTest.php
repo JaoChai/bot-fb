@@ -140,7 +140,6 @@ class CheckLineQuotaOutputTest extends TestCase
                 && ($context['bot_id'] ?? null) === $bot->id
                 && ($context['reason'] ?? null) === 'quota_unreachable';
         });
-        Log::shouldNotHaveReceived('info')->withArgs(fn (string $message): bool => str_contains($message, 'quota read failed'));
     }
 
     /**

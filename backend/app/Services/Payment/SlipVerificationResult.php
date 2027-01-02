@@ -22,6 +22,11 @@ class SlipVerificationResult
         public readonly ?OrderReconstruction $reconstruction = null,
         /** true = ผลรวมรายการขัดกับยอดโอน — รับเงินได้ แต่ห้ามส่งของอัตโนมัติ */
         public readonly bool $itemsUnreliable = false,
+        /**
+         * true = ตัวช่วยตัดสินรูป (classifySlipImage) ถูกถามแล้วในรอบนี้ —
+         * ปลายทางห้ามถามซ้ำต่อรูปเดียวกัน (เกณฑ์ "ไม่เรียกตัวช่วยซ้ำสองครั้ง")
+         */
+        public readonly bool $slipCheckAsked = false,
     ) {}
 
     public function status(): string

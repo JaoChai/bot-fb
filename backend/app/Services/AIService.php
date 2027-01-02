@@ -13,6 +13,7 @@ use App\Services\Guardrail\LeakTailGuard;
 use App\Services\Guardrail\OffTopicCircuitBreaker;
 use App\Services\Guardrail\OffTopicSignalExtractor;
 use App\Services\Payment\OrderPayloadExtractor;
+use App\Services\Payment\TelegramAlertBotService;
 use App\Services\SupportRouter\SupportRouterService;
 use App\Support\OutageMessageText;
 use Illuminate\Support\Facades\Log;
@@ -346,6 +347,34 @@ class AIService
         // into message metadata the same way as stock_guard.
         if ($routerDecision !== null) {
             $result['support_router'] = $routerDecision;
+
+            // Brief 2027-01-02 item 4: the router scored the message high but did
+            // NOT hand over (the buying gate blocked it), yet the bot's own reply
+            // still points the customer at the Support link — nobody told the
+            // team. The handover alert (SupportRouterService) does not fire in
+            // this case and the image path has its own alert; this covers the
+            // text paths — generateAndSaveResponse and ProcessAggregatedMessages
+            // (the job calls generateResponse once, so one alert per reply, no
+            // duplicates). An alert failure must never break the customer reply.
+            $finalContent = (string) ($result['content'] ?? '');
+            if (($routerDecision['mode'] ?? null) === 'on'
+                && ! ($routerDecision['handover'] ?? false)
+                && (float) ($routerDecision['score'] ?? 0) >= (float) config('services.openrouter.support_router_threshold', 0.7)
+                && $this->replyContainsHandoverUrl($bot, $finalContent)) {
+                try {
+                    app(TelegramAlertBotService::class)->notifySupportAlert(
+                        $bot,
+                        'คะแนน '.number_format((float) $routerDecision['score'], 2),
+                        $finalContent,
+                    );
+                } catch (\Throwable $e) {
+                    Log::warning('Support alert failed (high score, no handover)', [
+                        'bot_id' => $bot->id,
+                        'conversation_id' => $conversation->id,
+                        'error' => $e->getMessage(),
+                    ]);
+                }
+            }
         }
 
         return $result;
@@ -613,6 +642,26 @@ class AIService
         preg_match_all('/https?:\/\/\S+/', $handoverMessage, $matches);
 
         return array_values(array_unique($matches[0]));
+    }
+
+    /**
+     * True when the final reply contains any URL from the bot's
+     * support_handover_message — same matching as the image path's
+     * visionReplyTargetsSupport (checks existing text, no extra model call).
+     */
+    private function replyContainsHandoverUrl(Bot $bot, string $content): bool
+    {
+        if ($content === '') {
+            return false;
+        }
+
+        foreach ($this->handoverUrls($bot) as $url) {
+            if (str_contains($content, $url)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

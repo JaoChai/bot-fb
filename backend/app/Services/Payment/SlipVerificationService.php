@@ -418,17 +418,26 @@ class SlipVerificationService
             //   false = รูปทั่วไป (เช่น screenshot อื่น) → ไป vision ตอบตามบริบท ไม่ alert
             //   true/null (ไม่แน่ใจ/เรียกไม่ได้) = ถือเป็นสลิปอ่านไม่ได้ → alert แอดมิน (fail-safe)
             // ไม่มีออเดอร์ค้าง → เป็นรูปทั่วไป → พฤติกรรมเดิม (ไป vision, ไม่บันทึก)
+            // slipCheckAsked = ถามตัวช่วยไปแล้วรอบนี้ — ปลายทาง (ร้านปิด) จะไม่ถามซ้ำต่อรูป
             $configured = (string) ($bot->settings?->slip_receiver_account ?? '');
-            if (($this->findExpectedPayment($conversationHistory, $configured) !== null
-                    || ($conversation !== null
-                        && $this->findCarriedOverPayment($bot, $conversation, null, false) !== null))
-                && ! $this->visionSaysNotSlip($isSlipCheck)) {
+            $hasPendingPayment = $this->findExpectedPayment($conversationHistory, $configured) !== null
+                || ($conversation !== null
+                    && $this->findCarriedOverPayment($bot, $conversation, null, false) !== null);
+
+            $asked = false;
+            $saysNotSlip = false;
+            if ($hasPendingPayment && $isSlipCheck !== null) {
+                $asked = true;
+                $saysNotSlip = $isSlipCheck() === false;
+            }
+
+            if ($hasPendingPayment && ! $saysNotSlip) {
                 return $this->record($bot, $conversation, $message, $response->json(), new SlipVerificationResult(
-                    isSlip: true, passed: false, failReason: 'unreadable',
+                    isSlip: true, passed: false, failReason: 'unreadable', slipCheckAsked: $asked,
                 ));
             }
 
-            return new SlipVerificationResult(isSlip: false, passed: false);
+            return new SlipVerificationResult(isSlip: false, passed: false, slipCheckAsked: $asked);
         }
 
         if ($response->status() === 404) {
@@ -554,18 +563,6 @@ class SlipVerificationService
     }
 
     /**
-     * นโยบาย fail-safe กลางของทุก branch ที่ EasySlip บอกอะไรเราไม่ได้ — เขียนที่เดียว
-     * เพราะทั้ง branch 400 และ apiUnavailable ต้องตัดสินเรื่องเดียวกันเสมอ
-     * true = สายตายืนยันว่าไม่ใช่สลิป (เงียบได้) เท่านั้น; ไม่แน่ใจ/ถามไม่ได้ = เข้าข้างเงิน
-     *
-     * @param  (\Closure(): ?bool)|null  $isSlipCheck
-     */
-    private function visionSaysNotSlip(?\Closure $isSlipCheck): bool
-    {
-        return $isSlipCheck !== null && $isSlipCheck() === false;
-    }
-
-    /**
      * EasySlip ให้คำตอบเรื่องรูปนี้ไม่ได้เลย (token หาย / API ล่ม / ตอบเพี้ยน)
      * → ระบบไม่รู้ด้วยซ้ำว่ารูปเป็นสลิปไหม จึงถามสายตา ($isSlipCheck) ก่อนกวนเจ้าของ
      *   false ชัดเจน = รูปทั่วไป (เช่น screenshot หน้าเพจ) → เงียบ ไม่ record ไม่ alert ปล่อยไป vision
@@ -579,12 +576,18 @@ class SlipVerificationService
         string $failReason,
         ?\Closure $isSlipCheck,
     ): SlipVerificationResult {
-        if ($this->visionSaysNotSlip($isSlipCheck)) {
-            return new SlipVerificationResult(isSlip: false, passed: false);
+        // ถามสายตาคันเดียว (ถ้ามีตัวช่วย) และจำว่าถามแล้ว — ปลายทาง (ร้านปิด)
+        // จะไม่ถามซ้ำต่อรูปเดียวกัน แม้คำตอบจะไม่ใช่สลิป (failReason remains null)
+        $asked = false;
+        if ($isSlipCheck !== null) {
+            $asked = true;
+            if ($isSlipCheck() === false) {
+                return new SlipVerificationResult(isSlip: false, passed: false, slipCheckAsked: true);
+            }
         }
 
         return $this->record($bot, $conversation, $message, $rawResponse, new SlipVerificationResult(
-            isSlip: false, passed: false, failReason: $failReason,
+            isSlip: false, passed: false, failReason: $failReason, slipCheckAsked: $asked,
         ));
     }
 
