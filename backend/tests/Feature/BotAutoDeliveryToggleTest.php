@@ -41,4 +41,20 @@ class BotAutoDeliveryToggleTest extends TestCase
         $response->assertOk()->assertJsonPath('data.bot.auto_delivery_enabled', true);
         $this->assertTrue($bot->fresh()->auto_delivery_enabled);
     }
+
+    public function test_auto_send_mode_defaults_to_off_and_is_independent_of_auto_delivery_enabled(): void
+    {
+        $user = User::factory()->owner()->create();
+        $bot = Bot::factory()->create(['user_id' => $user->id, 'auto_delivery_enabled' => true]);
+
+        $this->assertSame('off', $bot->fresh()->auto_send_mode);
+
+        $this->actingAs($user)->putJson("/api/bots/{$bot->id}", ['auto_send_mode' => 'shadow'])
+            ->assertOk()
+            ->assertJsonPath('data.bot.auto_send_mode', 'shadow')
+            ->assertJsonPath('data.bot.auto_delivery_enabled', true);
+
+        $this->actingAs($user)->putJson("/api/bots/{$bot->id}", ['auto_send_mode' => 'invalid'])
+            ->assertUnprocessable();
+    }
 }

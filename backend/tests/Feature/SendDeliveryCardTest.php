@@ -75,6 +75,19 @@ class SendDeliveryCardTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_job_skips_when_the_card_was_already_sent(): void
+    {
+        // 1 งาน = 1 การ์ด: ถ้าประทับ card_message_id แล้ว การ์ดออกไปแล้ว
+        // queue retry (หรือ ProcessAutoDelivery ยิงซ้ำ) ต้องไม่สร้างปุ่มชุดที่สอง (แผน §1.4)
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true])]);
+        $delivery = $this->makeDelivery();
+        $delivery->update(['card_message_id' => 123]);
+
+        (new SendDeliveryCard($delivery->id))->handle(app(AccountDeliveryService::class));
+
+        Http::assertNothingSent();
+    }
+
     public function test_backoff_window_outlasts_the_outage_that_caused_the_incident(): void
     {
         // ค่านี้คือข้ออ้างหลักของทั้งแผน ถ้า attribute เพี้ยนหรือถูกลบ Laravel จะตกไปใช้

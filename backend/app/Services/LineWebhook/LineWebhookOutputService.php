@@ -4,8 +4,10 @@ namespace App\Services\LineWebhook;
 
 use App\Events\ConversationUpdated;
 use App\Events\MessageSent;
+use App\Models\Bot;
 use App\Models\Conversation;
 use App\Models\Message;
+use App\Services\Chat\LineReplyAlertService;
 use App\Services\FlowPluginService;
 use App\Services\LeadRecoveryService;
 use App\Services\LINEService;
@@ -25,7 +27,59 @@ class LineWebhookOutputService
         private readonly MultipleBubblesService $bubbles,
         private readonly PaymentFlexService $paymentFlex,
         private readonly FlowPluginService $flowPlugin,
+        private readonly LineReplyAlertService $alerts,
     ) {}
+
+    /**
+     * Reply with fallback, alerting the owner when the reply could NOT be
+     * delivered (2026-12-30 incident class: the customer got nothing and
+     * nobody knew). Re-throws — job semantics unchanged, the owner just
+     * learns about it (throttled per room, 30 min).
+     */
+    private function replyWithFallbackOrAlert(
+        Bot $bot,
+        ?string $replyToken,
+        string $userId,
+        array $messages,
+        ?string $retryKey,
+        Conversation $conv
+    ): void {
+        try {
+            $this->line->replyWithFallback($bot, $replyToken, $userId, $messages, $retryKey);
+        } catch (\Exception $e) {
+            $this->alerts->notifyUndelivered($bot, $conv, $userId, LineReplyAlertService::reasonFor($e));
+
+            throw $e;
+        }
+    }
+
+    /**
+     * Bubble delivery, reply-first (2026-12-30 incident): with a reply token
+     * the whole batch goes out in ONE reply request (quota-free) — the same
+     * path the aggregation delivery uses. Without a token the legacy
+     * per-bubble push path keeps working. Failure (false return) alerts the
+     * owner — MultipleBubblesService swallows per-bubble exceptions and
+     * reports failure by return value only.
+     */
+    private function deliverBubbles(
+        Bot $bot,
+        string $userId,
+        ?string $replyToken,
+        array $bubbles,
+        Conversation $conv
+    ): void {
+        // fix4 (2026-12-30): capture the REAL failure via the out-param so the
+        // owner alert carries the actual reason (429 / timeout / rejection),
+        // not REASON_OTHER.
+        $failure = null;
+        $ok = $replyToken !== null
+            ? $this->bubbles->sendBubblesAsReplyBatch($bot, $userId, $replyToken, $bubbles, $conv, $failure)
+            : $this->bubbles->sendBubbles($bot, $userId, null, $bubbles, $conv, $failure);
+
+        if (! $ok) {
+            $this->alerts->notifyUndelivered($bot, $conv, $userId, LineReplyAlertService::reasonFor($failure));
+        }
+    }
 
     /**
      * Stage 4: Dispatch output side-effects after Stage 3 response generation.
@@ -111,15 +165,15 @@ class LineWebhookOutputService
                     if (is_array($transformed)) {
                         // Flex detected → send as Flex message
                         $retryKey = $this->line->generateRetryKey();
-                        $this->line->replyWithFallback($bot, $ctx->replyToken(), $ctx->userId(), [$transformed], $retryKey);
+                        $this->replyWithFallbackOrAlert($bot, $ctx->replyToken(), $ctx->userId(), [$transformed], $retryKey, $conv);
                     } elseif ($this->bubbles->isEnabled($bot)) {
-                        // Bubbles enabled → parse + sendBubbles
+                        // Bubbles enabled → parse + send (reply batch when a token exists)
                         $bubbleList = $this->bubbles->parseIntoBubbles($content, $bot);
-                        $this->bubbles->sendBubbles($bot, $ctx->userId(), $ctx->replyToken(), $bubbleList, $conv);
+                        $this->deliverBubbles($bot, $ctx->userId(), $ctx->replyToken(), $bubbleList, $conv);
                     } else {
                         // Plain text
                         $retryKey = $this->line->generateRetryKey();
-                        $this->line->replyWithFallback($bot, $ctx->replyToken(), $ctx->userId(), [$content], $retryKey);
+                        $this->replyWithFallbackOrAlert($bot, $ctx->replyToken(), $ctx->userId(), [$content], $retryKey, $conv);
                     }
                 });
             }
@@ -189,7 +243,7 @@ class LineWebhookOutputService
 
         // Push (legacy line 922-924) — note: T8 saved first, push is second (inverted vs legacy)
         $retryKey = $this->line->generateRetryKey();
-        $this->line->replyWithFallback($bot, $ctx->replyToken(), $ctx->userId(), [$content], $retryKey);
+        $this->replyWithFallbackOrAlert($bot, $ctx->replyToken(), $ctx->userId(), [$content], $retryKey, $conv);
 
         // Stats — sticker-specific DB::raw (legacy lines 939-947)
         $conv->update([
@@ -249,11 +303,11 @@ class LineWebhookOutputService
         // Push (legacy lines 1106-1116)
         if ($this->bubbles->isEnabled($bot)) {
             $bubbleList = $this->bubbles->parseIntoBubbles($content, $bot);
-            $this->bubbles->sendBubbles($bot, $ctx->userId(), $ctx->replyToken(), $bubbleList, $conv);
+            $this->deliverBubbles($bot, $ctx->userId(), $ctx->replyToken(), $bubbleList, $conv);
         } else {
             $transformed = $this->paymentFlex->tryConvertToFlex($content, $conv);
             $retryKey = $this->line->generateRetryKey();
-            $this->line->replyWithFallback($bot, $ctx->replyToken(), $ctx->userId(), [$transformed], $retryKey);
+            $this->replyWithFallbackOrAlert($bot, $ctx->replyToken(), $ctx->userId(), [$transformed], $retryKey, $conv);
         }
 
         // Broadcasts (legacy lines 1118-1128)

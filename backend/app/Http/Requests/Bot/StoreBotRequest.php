@@ -45,6 +45,7 @@ class StoreBotRequest extends FormRequest
 
             // Auto account delivery
             'auto_delivery_enabled' => ['nullable', 'boolean'],
+            'auto_send_mode' => ['sometimes', 'in:off,shadow,on'],
 
             // Support nested api_keys format
             'api_keys' => ['nullable', 'array'],

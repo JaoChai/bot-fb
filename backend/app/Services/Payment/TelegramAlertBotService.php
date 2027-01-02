@@ -3,6 +3,7 @@
 namespace App\Services\Payment;
 
 use App\Models\Bot;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -137,6 +138,89 @@ class TelegramAlertBotService
     }
 
     /**
+     * แจ้งเจ้าของว่า "ข้อความตอบลูกค้าผ่าน LINE ส่งไม่สำเร็จ" (เหตุการณ์ 30 ธ.ค. 2026:
+     * โควต้า push หมด + MultipleBubblesService กลบ exception → งานขึ้น DONE แต่ลูกค้า
+     * ไม่ได้ข้อความ) — fix5: หัวข้อและบรรทัดท้ายไม่ชวนให้ตอบซ้ำเมื่อไม่รู้ผล
+     * (ดู $unknownResult: หมดเวลา / 5xx → "ไม่รู้ว่าถึงหรือไม่" + ชวนเปิดแชทดูก่อน)
+     * ไม่มีทางโยน exception — ไม่มี plugin / config หาย / API ล่ม = log แล้วจบ
+     *
+     * @param  bool  $unknownResult  ผลการส่งไม่รู้ (timeout / LINE 5xx) → หัวข้อ "ไม่รู้ว่าถึงหรือไม่"
+     * @return bool true = ส่งเข้า Telegram สำเร็จ (ผู้เรียกกันแจ้งซ้ำได้);
+     *              false = ไม่ได้ส่ง (ไม่มีเป้าหมาย / API ล้ม) — ผู้เรียกต้องคืนช่อง
+     *              throttle ให้เหตุการณ์ถัดไปลองใหม่ (fix3 criterion 3)
+     */
+    public function notifyLineUndelivered(Bot $bot, string $roomLabel, string $reason, bool $unknownResult = false): bool
+    {
+        try {
+            $targets = $this->alertTargets($bot, 'LINE undelivered alert');
+
+            if ($targets === null) {
+                return false;
+            }
+            [$token, $chatId] = $targets;
+
+            $header = $unknownResult
+                ? '🚨 <b>LINE ไม่รู้ว่าข้อความถึงลูกค้าหรือไม่</b>'
+                : '🚨 <b>LINE ข้อความถึงลูกค้าไม่สำเร็จ</b>';
+
+            $text = $header.' ('.self::esc($bot->name).")\n"
+                .'ห้อง: '.self::esc($roomLabel)."\n"
+                .'เหตุผล: '.self::esc($reason)."\n"
+                .'เปิดแชทใน LINE OA ดูก่อน ถ้าลูกค้ายังไม่ได้คำตอบครบ ค่อยตอบเอง';
+
+            return $this->sendMessage($token, $chatId, $text) !== null;
+        } catch (\Throwable $e) {
+            Log::warning('LINE undelivered alert failed', [
+                'bot_id' => $bot->id,
+                'error' => $e->getMessage(),
+            ]);
+
+            return false;
+        }
+    }
+
+    /**
+     * แจ้งเจ้าของว่าโควต้าส่งข้อความรายเดือนของ LINE ใกล้เต็ม (80%) หรือเต็มแล้ว
+     * (เหตุการณ์ 30 ธ.ค. 2026: โควต้าหมดเงียบ ๆ หลายชั่วโมง) — แจ้งระดับเดียว
+     * ต่อเดือนต่อบอท (การกันแจ้งซ้ำทำที่ผู้เรียก) ข้อความตอบลูกค้าผ่าน reply
+     * ยังใช้ได้ (ไม่กินโควต้า) แต่ push จะถูกปฏิเสธ
+     * ไม่มีทางโยน exception — ไม่มี plugin / config หาย / API ล่ม = log แล้วจบ
+     *
+     * @return bool true = ส่งเข้า Telegram สำเร็จ (ผู้เรียกจองสล็อตกันแจ้งซ้ำได้);
+     *              false = ไม่ได้ส่ง (ไม่มีเป้าหมาย / API ล้ม) — ผู้เรียกต้องไม่จองสล็อต
+     *              ให้รอบถัดไปลองใหม่
+     */
+    public function notifyLineQuota(Bot $bot, string $level, int $used, int $limit): bool
+    {
+        try {
+            $targets = $this->alertTargets($bot, 'LINE quota alert');
+
+            if ($targets === null) {
+                return false;
+            }
+            [$token, $chatId] = $targets;
+
+            $header = $level === 'full'
+                ? '🚨 <b>LINE โควต้าส่งข้อความเดือนนี้เต็มแล้ว</b>'
+                : '🔶 <b>LINE โควต้าส่งข้อความใกล้เต็ม (80%)</b>';
+
+            $text = $header.' ('.self::esc($bot->name).")\n"
+                .'ใช้ไป '.self::esc((string) $used).' จาก '.self::esc((string) $limit).' ข้อความเดือนนี้'."\n"
+                .'ข้อความตอบลูกค้าผ่าน reply ยังใช้ได้ (ไม่กินโควต้า) — แต่การส่งแบบ push จะถูกปฏิเสธ';
+
+            return $this->sendMessage($token, $chatId, $text) !== null;
+        } catch (\Throwable $e) {
+            Log::warning('LINE quota alert failed', [
+                'bot_id' => $bot->id,
+                'level' => $level,
+                'error' => $e->getMessage(),
+            ]);
+
+            return false;
+        }
+    }
+
+    /**
      * token + chat_id ของ plugin telegram ที่เปิดใช้อยู่ใน default flow ของบอท
      * คืน null เมื่อไม่มี plugin หรือ config ไม่ครบ (log ทิ้ง label ของ alert นั้นๆ)
      *
@@ -216,7 +300,9 @@ class TelegramAlertBotService
 
             return $res->successful() && ($res->json('ok') === true);
         } catch (\Throwable $e) {
-            Log::warning('Telegram alert setWebhook failed', ['error' => $e->getMessage()]);
+            // The exception message can carry the full request URL (token
+            // included) — log the error TYPE only (fix3 criterion 5).
+            Log::warning('Telegram alert setWebhook failed', ['error' => get_class($e)]);
 
             return false;
         }
@@ -234,10 +320,11 @@ class TelegramAlertBotService
             $res = Http::timeout(self::TIMEOUT_SECONDS)->retry(2, 500)->post(self::BASE.$token.'/'.$method, $params);
 
             if (! $res->successful() || $res->json('ok') === false) {
+                // No URL / body / key in the log — only method + status (fix3
+                // criterion 5).
                 Log::warning('Telegram alert API non-OK response', [
                     'method' => $method,
                     'status' => $res->status(),
-                    'body' => $res->body(),
                 ]);
 
                 return null;
@@ -247,7 +334,19 @@ class TelegramAlertBotService
 
             return is_array($result) ? $result : [];
         } catch (\Throwable $e) {
-            Log::warning('Telegram alert API call failed', ['method' => $method, 'error' => $e->getMessage()]);
+            // The exception message can carry the full request URL (token
+            // included) — log the error TYPE only (fix3 criterion 5). fix4
+            // criterion 4: a non-2xx answer is thrown as a RequestException
+            // (retry() exhausts and calls throw()), so ALSO log the HTTP
+            // STATUS — otherwise a bad key (401) is indistinguishable from
+            // rate limiting (429). Still no URL / key / body / message.
+            $context = ['method' => $method, 'error' => get_class($e)];
+
+            if ($e instanceof RequestException && $e->response !== null) {
+                $context['status'] = $e->response->status();
+            }
+
+            Log::warning('Telegram alert API call failed', $context);
 
             return null;
         }

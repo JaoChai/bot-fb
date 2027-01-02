@@ -5,8 +5,10 @@ namespace Tests\Unit\Services\LineWebhook;
 use App\Events\ConversationUpdated;
 use App\Events\MessageSent;
 use App\Models\Bot;
+use App\Models\BotSetting;
 use App\Models\Conversation;
 use App\Models\Message;
+use App\Services\Chat\LineReplyAlertService;
 use App\Services\FlowPluginService;
 use App\Services\LeadRecoveryService;
 use App\Services\LINEService;
@@ -18,6 +20,7 @@ use App\Services\PaymentFlexService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Http;
 use Mockery;
 use Tests\TestCase;
 
@@ -137,6 +140,7 @@ class LineWebhookOutputServiceTest extends TestCase
         ?MultipleBubblesService $bubbles = null,
         ?PaymentFlexService $paymentFlex = null,
         ?FlowPluginService $flowPlugin = null,
+        ?LineReplyAlertService $alerts = null,
     ): LineWebhookOutputService {
         return new LineWebhookOutputService(
             line: $line ?? Mockery::mock(LINEService::class),
@@ -144,6 +148,7 @@ class LineWebhookOutputServiceTest extends TestCase
             bubbles: $bubbles ?? Mockery::mock(MultipleBubblesService::class),
             paymentFlex: $paymentFlex ?? Mockery::mock(PaymentFlexService::class),
             flowPlugin: $flowPlugin ?? Mockery::mock(FlowPluginService::class),
+            alerts: $alerts ?? Mockery::mock(LineReplyAlertService::class),
         );
     }
 
@@ -218,9 +223,13 @@ class LineWebhookOutputServiceTest extends TestCase
         $bubbles->shouldReceive('parseIntoBubbles')
             ->with('Multi-bubble reply', $bot)
             ->andReturn([['type' => 'bubble']]);
-        $bubbles->shouldReceive('sendBubbles')
+        // The event carries a reply token → the whole batch goes out in ONE
+        // reply request (quota-free), same path as the aggregation delivery.
+        $bubbles->shouldReceive('sendBubblesAsReplyBatch')
             ->once()
-            ->with($bot, 'U_test', 'rt_test', [['type' => 'bubble']], $conv);
+            ->withAndOthers($bot, 'U_test', 'rt_test', [['type' => 'bubble']], $conv)
+            ->andReturn(true);
+        $bubbles->shouldNotReceive('sendBubbles');
 
         $paymentFlex = Mockery::mock(PaymentFlexService::class);
         $paymentFlex->shouldReceive('tryConvertToFlex')
@@ -325,6 +334,9 @@ class LineWebhookOutputServiceTest extends TestCase
         $bubbles = Mockery::mock(MultipleBubblesService::class);
         $bubbles->shouldReceive('isEnabled')->andReturn(false);
 
+        $alerts = Mockery::mock(LineReplyAlertService::class);
+        $alerts->shouldReceive('notifyUndelivered')->once();
+
         $ctx = new WebhookContext($bot, $this->makeTextEvent());
         $ctx->conversation = $conv;
         $ctx->userMessage = $userMessage;
@@ -332,7 +344,7 @@ class LineWebhookOutputServiceTest extends TestCase
         $ctx->metadata['bot_message'] = $botMessage;
         $ctx->metadata['is_new_conversation'] = false;
 
-        $svc = $this->makeService(line: $line, bubbles: $bubbles, paymentFlex: $paymentFlex);
+        $svc = $this->makeService(line: $line, bubbles: $bubbles, paymentFlex: $paymentFlex, alerts: $alerts);
 
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('LINE API error');
@@ -393,9 +405,12 @@ class LineWebhookOutputServiceTest extends TestCase
         $bubbles->shouldReceive('parseIntoBubbles')
             ->with('Image reply', $bot)
             ->andReturn([['type' => 'bubble']]);
-        $bubbles->shouldReceive('sendBubbles')
+        // Token present → one reply request for the whole batch (no push).
+        $bubbles->shouldReceive('sendBubblesAsReplyBatch')
             ->once()
-            ->with($bot, 'U_test', 'rt_image', [['type' => 'bubble']], $conv);
+            ->withAndOthers($bot, 'U_test', 'rt_image', [['type' => 'bubble']], $conv)
+            ->andReturn(true);
+        $bubbles->shouldNotReceive('sendBubbles');
 
         $flowPlugin = Mockery::mock(FlowPluginService::class);
         $flowPlugin->shouldReceive('executePlugins')->once();
@@ -461,6 +476,137 @@ class LineWebhookOutputServiceTest extends TestCase
         $svc->dispatch($ctx);
 
         Event::assertDispatched(MessageSent::class);
+    }
+
+    // =========================================================================
+    // Test 8b: Bubble batch fails (returns false) → owner alert goes out.
+    // MultipleBubblesService swallows per-bubble exceptions and reports
+    // failure by return value only — the site must surface it, not let the
+    // job die silently (2026-12-30 incident class).
+    // =========================================================================
+
+    public function test_bubble_batch_failure_alerts_owner(): void
+    {
+        Event::fake();
+
+        $bot = $this->makeBot();
+        $conv = $this->makeConversationMock($bot);
+        $botMessage = $this->makeMessage(9999, 'bot', 'A|||B');
+        $userMessage = $this->makeMessage(9999, 'user', 'hi');
+
+        $bubbles = Mockery::mock(MultipleBubblesService::class);
+        $bubbles->shouldReceive('isEnabled')->with($bot)->andReturn(true);
+        $bubbles->shouldReceive('parseIntoBubbles')
+            ->with('A|||B', $bot)
+            ->andReturn(['A', 'B']);
+        $bubbles->shouldReceive('sendBubblesAsReplyBatch')
+            ->once()
+            ->withAndOthers($bot, 'U_test', 'rt_test', ['A', 'B'], $conv)
+            ->andReturn(false);
+        $bubbles->shouldNotReceive('sendBubbles');
+
+        $alerts = Mockery::mock(LineReplyAlertService::class);
+        $alerts->shouldReceive('notifyUndelivered')->once()
+            ->with(Mockery::type(Bot::class), $conv, 'U_test', LineReplyAlertService::REASON_OTHER);
+
+        $paymentFlex = Mockery::mock(PaymentFlexService::class);
+        $paymentFlex->shouldReceive('tryConvertToFlex')
+            ->with('A|||B', $conv)
+            ->andReturn('A|||B'); // no Flex match
+
+        $flowPlugin = Mockery::mock(FlowPluginService::class);
+        $flowPlugin->shouldReceive('executePlugins')->once();
+
+        $leadRecovery = Mockery::mock(LeadRecoveryService::class);
+        $leadRecovery->shouldReceive('markCustomerResponded')->once();
+
+        $ctx = new WebhookContext($bot, $this->makeTextEvent());
+        $ctx->conversation = $conv;
+        $ctx->userMessage = $userMessage;
+        $ctx->response = ResponseEnvelope::text('A|||B');
+        $ctx->metadata['bot_message'] = $botMessage;
+        $ctx->metadata['is_new_conversation'] = false;
+
+        $svc = $this->makeService(
+            bubbles: $bubbles,
+            paymentFlex: $paymentFlex,
+            flowPlugin: $flowPlugin,
+            leadRecovery: $leadRecovery,
+            alerts: $alerts,
+        );
+        $svc->dispatch($ctx);
+
+        $this->addToAssertionCount(1); // Mockery verifies the alert expectation
+    }
+
+    // =========================================================================
+    // Test 8c: HTTP-level — with a reply token the whole batch (≤5) goes out
+    // in ONE reply request and NO push request is made. On the old code
+    // bubble 2+ was pushed individually (the 2026-12-30 incident: push died
+    // with 429 once the monthly quota ran out).
+    // =========================================================================
+
+    public function test_text_bubbles_with_token_send_single_reply_and_no_push(): void
+    {
+        Event::fake();
+
+        $bot = $this->makeBot();
+        $bot->forceFill([
+            'channel_access_token' => 'test_access_token',
+            'channel_secret' => 'test_secret',
+        ])->save();
+        $bot->setRelation('settings', new BotSetting([
+            'multiple_bubbles_enabled' => true,
+            'multiple_bubbles_min' => 1,
+            'multiple_bubbles_max' => 5,
+            'multiple_bubbles_delimiter' => '|||',
+            'wait_multiple_bubbles_enabled' => false,
+        ]));
+
+        $conv = $this->makeConversationMock($bot);
+        $botMessage = $this->makeMessage(9999, 'bot', 'Bubble one|||Bubble two');
+        $userMessage = $this->makeMessage(9999, 'user', 'hi');
+
+        Http::fake([
+            'api.line.me/v2/bot/message/reply' => Http::response([], 200),
+            'api.line.me/v2/bot/message/push' => Http::response([], 200),
+        ]);
+
+        // Real transport services — the assertion is about the actual HTTP
+        // requests, not about mock call counts.
+        $line = new LINEService;
+        $paymentFlex = Mockery::mock(PaymentFlexService::class);
+        $paymentFlex->shouldReceive('tryConvertToFlex')
+            ->andReturnUsing(fn (string $content) => $content);
+        $bubbles = new MultipleBubblesService($line, $paymentFlex);
+
+        $flowPlugin = Mockery::mock(FlowPluginService::class);
+        $flowPlugin->shouldReceive('executePlugins')->once();
+
+        $leadRecovery = Mockery::mock(LeadRecoveryService::class);
+        $leadRecovery->shouldReceive('markCustomerResponded')->once();
+
+        $ctx = new WebhookContext($bot, $this->makeTextEvent());
+        $ctx->conversation = $conv;
+        $ctx->userMessage = $userMessage;
+        $ctx->response = ResponseEnvelope::text('Bubble one|||Bubble two');
+        $ctx->metadata['bot_message'] = $botMessage;
+        $ctx->metadata['is_new_conversation'] = false;
+
+        $svc = $this->makeService(
+            line: $line,
+            bubbles: $bubbles,
+            paymentFlex: $paymentFlex,
+            flowPlugin: $flowPlugin,
+            leadRecovery: $leadRecovery,
+        );
+        $svc->dispatch($ctx);
+
+        // ONE request, to /reply, carrying BOTH bubbles — and no push at all.
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => str_contains($request->url(), '/message/reply')
+            && count($request['messages']) === 2);
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), '/message/push'));
     }
 
     // =========================================================================

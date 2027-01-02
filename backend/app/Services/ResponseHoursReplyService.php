@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Bot;
 use App\Models\Conversation;
+use App\Services\Chat\LineReplyAlertService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -47,7 +48,7 @@ class ResponseHoursReplyService
             return false;
         }
 
-        return $this->sendOfflineMessage($bot, $replyToken, $userId, $lineService, $offlineMessage);
+        return $this->sendOfflineMessage($bot, $replyToken, $userId, $lineService, $offlineMessage, $conversation);
     }
 
     /**
@@ -109,6 +110,15 @@ class ResponseHoursReplyService
                 'error' => $e->getMessage(),
             ]);
 
+            // ลูกค้าไม่ได้รับข้อความวันหยุด — แจ้งเจ้าของ (throttle ห้องละ 30 นาที)
+            // resolve จากคอนเทนเนอร์เพื่อคงลายเซ็นเมธอดเดิม
+            app(LineReplyAlertService::class)->notifyUndelivered(
+                $bot,
+                $conversation,
+                $userId,
+                LineReplyAlertService::reasonFor($e),
+            );
+
             return false;
         }
     }
@@ -116,7 +126,7 @@ class ResponseHoursReplyService
     /**
      * ข้อความนอกเวลาปกติ — verbatim จาก handleOutsideResponseHours/dispatchOfflineMessage เดิม
      */
-    private function sendOfflineMessage(Bot $bot, ?string $replyToken, string $userId, LINEService $lineService, ?string $offlineMessage): bool
+    private function sendOfflineMessage(Bot $bot, ?string $replyToken, string $userId, LINEService $lineService, ?string $offlineMessage, ?Conversation $conversation = null): bool
     {
         Log::info('Message received outside response hours', [
             'bot_id' => $bot->id,
@@ -135,6 +145,14 @@ class ResponseHoursReplyService
                 'bot_id' => $bot->id,
                 'error' => $e->getMessage(),
             ]);
+
+            // ลูกค้าไม่ได้รับข้อความนอกเวลา — แจ้งเจ้าของ (throttle ห้องละ 30 นาที)
+            app(LineReplyAlertService::class)->notifyUndelivered(
+                $bot,
+                $conversation,
+                $userId,
+                LineReplyAlertService::reasonFor($e),
+            );
 
             return false;
         }

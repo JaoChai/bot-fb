@@ -47,6 +47,7 @@ class UpdateBotRequest extends FormRequest
 
             // Auto account delivery
             'auto_delivery_enabled' => ['sometimes', 'boolean'],
+            'auto_send_mode' => ['sometimes', 'in:off,shadow,on'],
 
             // LLM Settings
             'system_prompt' => ['nullable', 'string', 'max:50000'],

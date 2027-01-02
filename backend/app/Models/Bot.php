@@ -46,6 +46,7 @@ class Bot extends Model
         // Auto handover setting
         'auto_handover',
         'auto_delivery_enabled',
+        'auto_send_mode',
         // Stats
         'total_conversations',
         'total_messages',
