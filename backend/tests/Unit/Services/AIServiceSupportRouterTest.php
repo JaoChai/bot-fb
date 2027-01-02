@@ -8,11 +8,14 @@ use App\Models\Conversation;
 use App\Models\Message;
 use App\Models\User;
 use App\Services\AIService;
+use App\Services\Payment\TelegramAlertBotService;
 use App\Services\RAGService;
 use App\Services\StockGuardService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
+use Mockery;
 use PHPUnit\Framework\Attributes\Test;
+use RuntimeException;
 use Tests\TestCase;
 
 class AIServiceSupportRouterTest extends TestCase
@@ -488,5 +491,211 @@ class AIServiceSupportRouterTest extends TestCase
             'openai/gpt-6-luna-decisions-20261006',
             $botMessage->metadata['support_router']['resolved_model'],
         );
+    }
+
+    // -------------------------------------------------------------------------
+    // ช่องเงียบข้อ 4 ของใบสั่ง 2027-01-02: router ให้คะแนนสูงแต่ไม่ได้ส่งต่อ
+    // (ด่านซื้อบล็อก) และคำตอบบอทพาลูกค้าไปหาลิงก์ Support เอง — เดิมไม่มีใคร
+    // แจ้งทีมเลย (การแจ้งมีเฉพาะตอน handover จริง)
+    // -------------------------------------------------------------------------
+
+    private const HANDOVER_WITH_URL = 'ติดต่อทีมซัพพอร์ตได้ครับ https://support.example.com/handover ครับ';
+
+    /**
+     * เกณฑ์ข้อ 11: โหมด on + ไม่ได้ส่งต่อ + คะแนน ≥ 0.7 + คำตอบมีลิงก์จาก
+     * support_handover_message → notifySupportAlert หนึ่งครั้งต่อคำตอบ พร้อมคะแนน
+     */
+    #[Test]
+    public function test_on_mode_high_score_without_handover_alerts_team_once_with_score(): void
+    {
+        [$bot, $conversation] = $this->makeBotWithConversation([
+            'support_router_mode' => 'on',
+            'support_router_model' => 'openai/gpt-6-luna-decisions',
+            'support_handover_message' => self::HANDOVER_WITH_URL,
+        ]);
+        $this->seedHistory($conversation, 'บัญชีโดนแบนครับ');
+        // คะแนนสูงแต่ด่านซื้อบล็อก (0.75 ≥ 0.5) → handover = false
+        $this->fakeDecisionBlocked(0.75);
+
+        $this->mockRagReply('มีลิงก์ให้ครับ https://support.example.com/handover');
+        $this->mock(StockGuardService::class, function ($m) {
+            $m->shouldReceive('validate')->andReturn(['blocked' => false]);
+        });
+
+        $telegram = $this->mock(TelegramAlertBotService::class);
+        $telegram->shouldReceive('notifySupportAlert')->once()
+            ->with(
+                Mockery::on(fn (Bot $b) => $b->id === $bot->id),
+                Mockery::on(fn (string $detail) => str_contains($detail, '0.75')),
+                Mockery::on(fn (string $message) => str_contains($message, 'https://support.example.com/handover')),
+            );
+
+        $result = app(AIService::class)->generateResponse($bot, 'บัญชีโดนแบนครับ', $conversation);
+
+        $this->assertSame('มีลิงก์ให้ครับ https://support.example.com/handover', $result['content']);
+        $this->assertFalse($result['support_router']['handover']);
+        $this->assertSame(0.75, $result['support_router']['score']);
+    }
+
+    /**
+     * เกณฑ์ข้อ 12: คะแนนต่ำกว่าเกณฑ์ → ไม่แจ้ง (เทสต์นี้ผ่านทั้งก่อนและหลังแก้)
+     */
+    #[Test]
+    public function test_score_below_threshold_without_handover_does_not_alert(): void
+    {
+        [$bot, $conversation] = $this->makeBotWithConversation([
+            'support_router_mode' => 'on',
+            'support_router_model' => 'openai/gpt-6-luna-decisions',
+            'support_handover_message' => self::HANDOVER_WITH_URL,
+        ]);
+        $this->seedHistory($conversation, 'BM ราคาเท่าไหร่ครับ');
+        $this->fakeDecision(0.3);
+
+        $this->mockRagReply('มีลิงก์ให้ครับ https://support.example.com/handover');
+        $this->mock(StockGuardService::class, function ($m) {
+            $m->shouldReceive('validate')->andReturn(['blocked' => false]);
+        });
+
+        $telegram = $this->mock(TelegramAlertBotService::class);
+        $telegram->shouldNotReceive('notifySupportAlert');
+
+        $result = app(AIService::class)->generateResponse($bot, 'BM ราคาเท่าไหร่ครับ', $conversation);
+
+        $this->assertSame('มีลิงก์ให้ครับ https://support.example.com/handover', $result['content']);
+        $this->assertFalse($result['support_router']['handover']);
+    }
+
+    /**
+     * เกณฑ์ข้อ 12: คำตอบไม่มีลิงก์ → ไม่แจ้ง แม้คะแนนจะสูงและไม่ได้ส่งต่อ
+     */
+    #[Test]
+    public function test_high_score_without_handover_without_link_does_not_alert(): void
+    {
+        [$bot, $conversation] = $this->makeBotWithConversation([
+            'support_router_mode' => 'on',
+            'support_router_model' => 'openai/gpt-6-luna-decisions',
+            'support_handover_message' => self::HANDOVER_WITH_URL,
+        ]);
+        $this->seedHistory($conversation, 'บัญชีโดนแบนครับ');
+        $this->fakeDecisionBlocked(0.75);
+
+        $this->mockRagReply('คำตอบปกติที่ไม่มีลิงก์ครับ');
+        $this->mock(StockGuardService::class, function ($m) {
+            $m->shouldReceive('validate')->andReturn(['blocked' => false]);
+        });
+
+        $telegram = $this->mock(TelegramAlertBotService::class);
+        $telegram->shouldNotReceive('notifySupportAlert');
+
+        $result = app(AIService::class)->generateResponse($bot, 'บัญชีโดนแบนครับ', $conversation);
+
+        $this->assertSame('คำตอบปกติที่ไม่มีลิงก์ครับ', $result['content']);
+    }
+
+    /**
+     * เกณฑ์ข้อ 12: โหมด shadow → ไม่แจ้ง (เทสต์นี้ผ่านทั้งก่อนและหลังแก้)
+     */
+    #[Test]
+    public function test_shadow_mode_high_score_with_link_does_not_alert(): void
+    {
+        [$bot, $conversation] = $this->makeBotWithConversation([
+            'support_router_mode' => 'shadow',
+            'support_router_model' => 'openai/gpt-6-luna-decisions',
+            'support_handover_message' => self::HANDOVER_WITH_URL,
+        ]);
+        $this->seedHistory($conversation, 'บัญชีโดนแบนครับ');
+        $this->fakeDecision(0.8);
+
+        $this->mockRagReply('มีลิงก์ให้ครับ https://support.example.com/handover');
+        $this->mock(StockGuardService::class, function ($m) {
+            $m->shouldReceive('validate')->andReturn(['blocked' => false]);
+        });
+
+        $telegram = $this->mock(TelegramAlertBotService::class);
+        $telegram->shouldNotReceive('notifySupportAlert');
+
+        $result = app(AIService::class)->generateResponse($bot, 'บัญชีโดนแบนครับ', $conversation);
+
+        $this->assertSame('มีลิงก์ให้ครับ https://support.example.com/handover', $result['content']);
+        $this->assertSame('shadow', $result['support_router']['mode']);
+    }
+
+    /**
+     * เกณฑ์ข้อ 12: ส่งต่อแล้ว (handover จริง) → มีการแจ้งเดิมของ router ครั้งเดียว
+     * ไม่แจ้งซ้ำจากทางใหม่ (เทสต์นี้ผ่านทั้งก่อนและหลังแก้)
+     */
+    #[Test]
+    public function test_handover_path_alerts_once_not_twice(): void
+    {
+        [$bot, $conversation] = $this->makeBotWithConversation([
+            'support_router_mode' => 'on',
+            'support_router_model' => 'openai/gpt-6-luna-decisions',
+            'support_handover_message' => self::HANDOVER_WITH_URL,
+        ]);
+        $this->seedHistory($conversation, 'บัญชีโดนแบนครับ');
+        $this->fakeDecision(0.9); // buying 0.25 < 0.5 → handover = true
+
+        $this->mock(RAGService::class, function ($m) {
+            $m->shouldReceive('generateResponse')->never();
+        });
+
+        $telegram = $this->mock(TelegramAlertBotService::class);
+        $telegram->shouldReceive('notifySupportAlert')->once();
+
+        $result = app(AIService::class)->generateResponse($bot, 'บัญชีโดนแบนครับ', $conversation);
+
+        $this->assertSame(self::HANDOVER_WITH_URL, $result['content']);
+        $this->assertTrue($result['support_router']['handover']);
+    }
+
+    /**
+     * เกณฑ์ข้อ 13: การแจ้งล้มต้องไม่กระทบคำตอบลูกค้า — notifySupportAlert
+     * โยน (สมมติ Worst case) แล้วคำตอบจาก RAG ต้องถึงลูกค้าเหมือนเดิม
+     */
+    #[Test]
+    public function test_alert_failure_does_not_break_customer_reply(): void
+    {
+        [$bot, $conversation] = $this->makeBotWithConversation([
+            'support_router_mode' => 'on',
+            'support_router_model' => 'openai/gpt-6-luna-decisions',
+            'support_handover_message' => self::HANDOVER_WITH_URL,
+        ]);
+        $this->seedHistory($conversation, 'บัญชีโดนแบนครับ');
+        $this->fakeDecisionBlocked(0.75);
+
+        $this->mockRagReply('มีลิงก์ให้ครับ https://support.example.com/handover');
+        $this->mock(StockGuardService::class, function ($m) {
+            $m->shouldReceive('validate')->andReturn(['blocked' => false]);
+        });
+
+        $telegram = $this->mock(TelegramAlertBotService::class);
+        $telegram->shouldReceive('notifySupportAlert')->once()->andThrow(new RuntimeException('telegram down'));
+
+        $result = app(AIService::class)->generateResponse($bot, 'บัญชีโดนแบนครับ', $conversation);
+
+        $this->assertSame('มีลิงก์ให้ครับ https://support.example.com/handover', $result['content']);
+    }
+
+    /**
+     * ตัวช่วยเหมือน fakeDecision แต่ด่านซื้อตอบ 0.75 (≥ 0.5 = บล็อกการส่งต่อ)
+     * เพื่อให้ได้ เคสคะแนนสูง+ไม่ได้ส่งต่อ ตามเกณฑ์ข้อ 11
+     */
+    private function fakeDecisionBlocked(float $support): void
+    {
+        Http::fake([
+            self::DECISIONS_URL => function ($request) use ($support) {
+                if (isset($request->data()['questions']['buying'])) {
+                    return Http::response([
+                        'model' => 'openai/gpt-6-luna-decisions-20261006',
+                        'answers' => ['buying' => ['type' => 'noul', 'noul' => 0.75]],
+                        'usage' => ['input_tokens' => 31, 'output_tokens' => 0, 'cost' => 0.0000021],
+                        'id' => 'gen-dec-buy',
+                        'provider' => 'OpenAI',
+                    ]);
+                }
+
+                return Http::response($this->decisionPayload($support));
+            },
+        ]);
     }
 }

@@ -88,10 +88,16 @@ Schedule::command('profiles:refresh-line-pictures')
 // month. Reply messages are quota-free; only push counts.
 // expiresAt 10: two GETs per active LINE bot (30s HTTP cap each, LINEService
 // client()) plus at most one Telegram send per alerting bot.
+// Output goes to the scheduler's stderr (-> container log) so the per-round
+// summary line and the read-failure warning are visible: Laravel's
+// CommandBuilder sends Schedule::command output to /dev/null by default, and
+// runInBackground() wraps the command in a subshell redirected to /dev/null,
+// which also swallows /dev/stderr — so this entry runs in the foreground and
+// redirects explicitly. A hung round is bounded by the 30s HTTP caps above.
 Schedule::command('line:quota-check')
     ->everyThirtyMinutes()
     ->withoutOverlapping(10)
-    ->runInBackground();
+    ->sendOutputTo('/dev/stderr');
 
 // Prune expired cache entries - daily at 02:00
 Schedule::command('cache:prune-stale-tags')->daily()->at('02:00')

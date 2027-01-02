@@ -51,8 +51,10 @@ class CheckLineQuotaCommand extends Command
         $quota = $line->followUpQuota($bot);
 
         if (! $quota['ok']) {
-            // A failed read must never produce a false alert.
-            Log::info('LINE quota check skipped: quota read failed', [
+            // A failed read must never produce a false alert. LOG_LEVEL=warning
+            // on the container swallows Log::info — the failure must be a
+            // warning so it reaches the container log (brief item 2).
+            Log::warning('LINE quota check skipped: quota read failed', [
                 'bot_id' => $bot->id,
                 'reason' => $quota['reason'] ?? 'unknown',
             ]);
@@ -72,7 +74,12 @@ class CheckLineQuotaCommand extends Command
             return;
         }
 
+        // One line per bot per round (brief item 2): bot id, used/total and
+        // percent — no secrets, no customer data. Goes to the command output,
+        // which the schedule entry redirects to /dev/stderr → container log.
         $percent = $used / $limit * 100;
+        $this->line(sprintf('line:quota-check bot=%d used=%d/%d (%s%%)', $bot->id, $used, $limit, number_format($percent, 1)));
+
         $level = $percent >= 100 ? self::LEVEL_FULL : ($percent >= 80 ? self::LEVEL_80 : null);
 
         if ($level === null) {

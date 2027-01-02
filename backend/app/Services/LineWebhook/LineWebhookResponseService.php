@@ -693,6 +693,22 @@ class LineWebhookResponseService
             }
 
             if (! $result->isSlip) {
+                // ร้านปิด + EasySlip ตอบอะไรเราไม่ได้ (400/API ล่ม) + ไม่มีออเดอร์ค้าง →
+                // verify() ไม่เคยถามตัวช่วย (ถามเฉพาะเมื่อมีออเดอร์ค้าง) → ถามที่นี่ครั้งเดียว
+                // ถ้าเป็นสลิปหรือไม่แน่ใจ → แจ้งทีมแบบสลิปอ่านไม่ได้ (fail-safe เข้าข้างเงิน)
+                // และแนบสลิปต้นทาง (กฎ A10) — ลูกค้ายังได้แค่ข้อความปิดร้านจาก Stage 4
+                // (ร้านเปิด: กิ่งนี้ไม่ทำงาน — vision ตอบตามเดิมรวมจำนวนครั้งที่เรียก)
+                if ($closed && $result->failReason === null && ! $result->slipCheckAsked) {
+                    $isSlip = $this->classifySlipImage($ctx, $imageUrl, $history);
+
+                    if ($isSlip !== false) {
+                        $this->slipVerification->notifyAdmin($ctx->bot, $ctx->conversation, new SlipVerificationResult(
+                            isSlip: true, passed: false, failReason: 'unreadable',
+                        ));
+                        $this->markClosedPaymentClaim($ctx);
+                    }
+                }
+
                 return false; // รูปทั่วไป → vision เดิม (เวลาร้านเปิด) / เงียบพร้อมข้อความปิดร้าน (ปิดร้าน)
             }
 

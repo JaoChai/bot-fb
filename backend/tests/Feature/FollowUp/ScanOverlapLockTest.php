@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Services\FollowUp\FollowUpReservationService;
 use App\Services\FollowUp\FollowUpSalesProjector;
 use App\Services\FollowUp\FollowUpTelegramService;
+use Carbon\Carbon;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
@@ -44,13 +45,30 @@ class ScanOverlapLockTest extends TestCase
     {
         parent::setUp();
 
-        // middleware ของ queue ใช้ default cache store — ทดสอบบน file store
-        // เหมือน production (CACHE_STORE=file) ทั้งสอง worker เห็นดิสก์เดียวกัน
+        // ปุ่มเวลาไม่ขึ้นกับนาฬิกาจริง: ประตูสแกน (FollowUpCapabilities
+        // SEND_START/END) เปิดเฉพาะ 08:00-22:00 กรุงเทพฯ — ถ้าไม่ตรึงนาฬิกา
+        // ผลเทสต์จะขึ้นกับเวลาจริงที่รัน (ล้มทุกครั้งที่รันหลัง 22:00/ก่อน 08:00)
+        // ตรึงเฉพาะช่วงที่สแกนใช้นาฬิกา (Seed + dispatchAndWork) ที่เที่ยงวัน
+        // กรุงเทพฯ (ในหน้าต่าง) ส่วนการถือล็อก/หมดอายุของ file store ทดสอบ
+        // บนนาฬิกาจริงเหมือนเดิม — ล็อกที่เขียนตอนนาฬิกาตรึงมีวันหมดอายุ
+        // 2026 จึงหมดอายุเองทันทีเมื่อนาฬิกาจริงเดินต่อ (ไม่ค้างข้ามเทสต์)
         config(['cache.default' => 'file', 'queue.default' => 'database']);
-        $this->seedScannableBot();
+        $this->withFrozenClock(fn () => $this->seedScannableBot());
 
         // เคลียร์ล็อกค้างจากเทสต์ก่อนหน้า (file store ไม่โดน RefreshDatabase)
         Cache::store('file')->forget('file-store-lock:'.$this->lockKey());
+    }
+
+    /** ตรึงนาฬิกาที่เที่ยงวันกรุงเทพฯ (ในหน้าต่างสแกน) เฉพาะช่วงของ $callback */
+    private function withFrozenClock(callable $callback): void
+    {
+        Carbon::setTestNow('2026-12-30 12:00:00', 'Asia/Bangkok');
+
+        try {
+            $callback();
+        } finally {
+            Carbon::setTestNow();
+        }
     }
 
     #[Test]
@@ -185,11 +203,15 @@ class ScanOverlapLockTest extends TestCase
     /** ส่งงานเข้าคิว database แล้วประมวลผลด้วย worker จริง 1 งาน (pipeline เต็ม) */
     private function dispatchAndWork(): void
     {
-        dispatch(new ProcessCustomerFollowUps);
-        $this->assertSame(1, DB::table('jobs')->where('queue', 'low')->count(), 'งานต้องลงคิว low ก่อน worker รัน');
+        // สแกนอ่านนาฬิกาจริงใน handle() — ต้องอยู่ในหน้าต่าง 08:00-22:00
+        // กรุงเทพฯ เสมอ จึงตรึงนาฬิกาเฉพาะช่วงนี้ (ดู setUp)
+        $this->withFrozenClock(function (): void {
+            dispatch(new ProcessCustomerFollowUps);
+            $this->assertSame(1, DB::table('jobs')->where('queue', 'low')->count(), 'งานต้องลงคิว low ก่อน worker รัน');
 
-        $this->artisan('queue:work', ['connection' => 'database', '--queue' => 'low', '--once' => true])
-            ->assertExitCode(0);
+            $this->artisan('queue:work', ['connection' => 'database', '--queue' => 'low', '--once' => true])
+                ->assertExitCode(0);
+        });
     }
 
     private function seedScannableBot(): void
